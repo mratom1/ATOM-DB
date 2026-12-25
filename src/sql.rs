@@ -2,7 +2,7 @@
 //! Explicitly unsupported statements fail; a script is atomic unless wrapped in ROLLBACK.
 use crate::{
     Error, Result,
-    relational::{Column, RelDb, RelTx, Row, Schema, Type, Value},
+    relational::{CheckOp,TableConstraints,Column, RelDb, RelTx, Row, Schema, Type, Value},
 };
 #[path="sql_analytics.rs"]
 mod analytics;
@@ -89,6 +89,7 @@ enum Literal {
     Bool(bool),
     Blob(Vec<u8>),
     Bound(Value),
+    Default,
 }
 impl Literal {
     fn id(&self) -> Result<u64> {
@@ -152,7 +153,7 @@ enum Stmt {
     Begin,
     Commit,
     Rollback,
-    Create(String, Schema),
+    Create(String, Schema, TableConstraints),
     CreateUnique(String,String,String),
     CreateIndex(String,String,String),
     CreateComposite(String,String,Vec<String>,bool),
@@ -162,7 +163,7 @@ enum Stmt {
     DropIndex(String),
     RebuildIndex(String),
     Explain(Box<Stmt>),
-    Insert(String, Vec<Vec<Literal>>),
+    Insert(String, Option<Vec<String>>, Vec<Vec<Literal>>),
     Select {
         table: String,
         projection: Vec<String>,
@@ -397,6 +398,7 @@ impl Parser {
             self.need("key")?;
             self.expect(',')?;
             let mut columns = Vec::new();
+            let mut defaults=Vec::new();let mut checks=Vec::new();
             loop {
                 let name = self.ident()?;
                 let ty = match self.ident()?.as_str() {
@@ -408,13 +410,30 @@ impl Parser {
                     "blob" => Type::Blob,
                     _ => return Err(Error::Invalid("unsupported column type")),
                 };
-                let nullable = if self.kw("not") {
-                    self.need("null")?;
-                    false
-                } else {
-                    self.kw("null");
-                    true
-                };
+                if columns.len()>=256{return Err(Error::Invalid("column count limit"));}
+                let index=columns.len()as u16;
+                let mut nullable=true;let mut seen_null=false;let mut seen_default=false;
+                loop{
+                    if self.kw("not"){
+                        if seen_null{return Err(Error::Invalid("duplicate nullability"));}
+                        self.need("null")?;nullable=false;seen_null=true;
+                    }else if self.kw("null"){
+                        if seen_null{return Err(Error::Invalid("duplicate nullability"));}
+                        seen_null=true;
+                    }else if self.kw("default"){
+                        if seen_default{return Err(Error::Invalid("duplicate DEFAULT"));}
+                        defaults.push((index,self.literal()?.typed(ty)?));seen_default=true;
+                    }else if self.kw("check"){
+                        if checks.len()>=256{return Err(Error::Invalid("CHECK count limit"));}
+                        self.expect('(')?;let checked=self.ident()?;
+                        if checked!=name{return Err(Error::Invalid("CHECK must reference its own column"));}
+                        let op=if self.sym('='){CheckOp::Eq}
+                            else if self.sym('<'){if self.sym('='){CheckOp::Le}else{CheckOp::Lt}}
+                            else if self.sym('>'){if self.sym('='){CheckOp::Ge}else{CheckOp::Gt}}
+                            else{return Err(Error::Invalid("unsupported CHECK comparison"));};
+                        let value=self.literal()?.typed(ty)?;self.expect(')')?;checks.push((index,op,value));
+                    }else{break;}
+                }
                 columns.push(Column {
                     name,
                     data_type: ty,
@@ -425,18 +444,22 @@ impl Parser {
                 }
                 self.expect(',')?;
             }
-            return Ok(Stmt::Create(name, Schema { columns }));
+            let schema=Schema{columns};let constraints=TableConstraints::new(&schema,defaults,checks)?;
+            return Ok(Stmt::Create(name,schema,constraints));
         }
         if self.kw("insert") {
             self.need("into")?;
             let table = self.ident()?;
+            let names=if self.sym('('){
+                let mut names=vec![self.ident()?];while self.sym(','){if names.len()>=257{return Err(Error::Invalid("INSERT column limit"));}names.push(self.ident()?);}self.expect(')')?;Some(names)
+            }else{None};
             self.need("values")?;
             let mut rows = Vec::new();
             loop {
                 self.expect('(')?;
                 let mut row = Vec::new();
                 loop {
-                    row.push(self.literal()?);
+                    row.push(if self.kw("default"){Literal::Default}else{self.literal()?});
                     if self.sym(')') {
                         break;
                     }
@@ -447,7 +470,7 @@ impl Parser {
                     break;
                 }
             }
-            return Ok(Stmt::Insert(table, rows));
+            return Ok(Stmt::Insert(table,names,rows));
         }
         if self.kw("select") {
             let distinct=self.kw("distinct");
@@ -730,27 +753,33 @@ fn execute(
             let label=if let Some((index,_))=covering{format!("COVERING UNIQUE B+ INDEX-ONLY EQUALITY LOOKUP {index}")}else{plan_label(&choose_plan(&t,&filter,count,order_by_id)?)};
             out(Event::Columns(vec!["plan".into()]))?;out(Event::Row(vec![Value::Text(label)]))
         }
-        Stmt::Create(n, s) => {
-            tx.create_table(&n, s)?;
+        Stmt::Create(n, s, constraints) => {
+            tx.create_table_with_constraints(&n,s,constraints)?;
             out(Event::Affected(0))
         }
-        Stmt::Insert(n, rows) => {
-            let t = tx.table(&n)?;
-            let schema = t.schema;
-            let iter = rows.into_iter().map(|r| {
-                if r.len() != schema.columns.len() + 1 {
-                    return Err(Error::Invalid("INSERT requires id and all columns"));
+        Stmt::Insert(n, names, rows) => {
+            let t=tx.table(&n)?;
+            let schema=&t.schema;
+            let positions=if let Some(names)=names{
+                let mut seen=std::collections::BTreeSet::new();let mut pos=Vec::with_capacity(names.len());
+                for name in names{
+                    let i=if name=="id"{0}else{schema.column_index(&name)?+1};
+                    if !seen.insert(i){return Err(Error::Invalid("duplicate INSERT column"));}pos.push(i);
                 }
-                let id = r[0].id()?;
-                let values = r[1..]
-                    .iter()
-                    .zip(&schema.columns)
-                    .map(|(l, c)| l.typed(c.data_type))
-                    .collect::<Result<Vec<_>>>()?;
-                Ok(Row { id, values })
+                if !seen.contains(&0){return Err(Error::Invalid("INSERT requires explicit primary ID"));}
+                pos
+            }else{(0..schema.columns.len()+1).collect()};
+            let iter=rows.into_iter().map(|r|{
+                if r.len()!=positions.len(){return Err(Error::Invalid("INSERT value/column count mismatch"));}
+                let mut values=vec![None;schema.columns.len()];let mut id=None;
+                for (literal,pos) in r.iter().zip(&positions){
+                    if *pos==0{id=Some(literal.id()?);}
+                    else if !matches!(literal,Literal::Default){values[*pos-1]=Some(literal.typed(schema.columns[*pos-1].data_type)?);}
+                }
+                let values=t.materialize_values(values)?;
+                Ok(Row{id:id.ok_or(Error::Invalid("INSERT requires explicit primary ID"))?,values})
             });
-            let n = tx.insert_many(&n, iter)?;
-            out(Event::Affected(n))
+            let n=tx.insert_many(&n,iter)?;out(Event::Affected(n))
         }
         Stmt::Update(n, assign, id) => {
             let t = tx.table(&n)?;
@@ -1004,7 +1033,7 @@ impl PreparedStatement {
         let (table,write)=match &stmt{
             Stmt::Select{table,..}=>(table.as_str(),false),
             Stmt::Explain(inner)=>match inner.as_ref(){Stmt::Select{table,..}=>(table.as_str(),false),_=>return Err(Error::Invalid("remote SQL statement denied"))},
-            Stmt::Insert(table,_)|Stmt::Update(table,_,_)|Stmt::Delete(table,_)=>(table.as_str(),true),
+            Stmt::Insert(table,_,_)|Stmt::Update(table,_,_)|Stmt::Delete(table,_)=>(table.as_str(),true),
             _=>return Err(Error::Invalid("remote SQL statement denied")),
         };
         let mut tx=db.transaction()?;

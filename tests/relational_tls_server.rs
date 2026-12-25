@@ -25,7 +25,7 @@ impl Fixture{
     fn new()->Self{
         let d=tempfile::tempdir().unwrap();let (ca,crt,key)=certs(d.path());
         let mut local=RelDb::create_encrypted(d.path().join("data.atomdb"),4096,b"fixture storage",None).unwrap();
-        sql::execute_script(&mut local,"CREATE TABLE public_data (id UNSIGNED PRIMARY KEY, word TEXT, n INTEGER, raw BLOB); CREATE TABLE private_data (id UNSIGNED PRIMARY KEY, word TEXT); INSERT INTO public_data VALUES(0,'မြန်မာ',-4,x'00ff'),(18446744073709551615,'😀',7,x'01'); INSERT INTO private_data VALUES(1,'private fixture'); CREATE INDEX ix_word ON public_data(word); CREATE INDEX ix_n_one ON public_data(n) WHERE n=1;",|_|Ok(())).unwrap();
+        sql::execute_script(&mut local,"CREATE TABLE public_data (id UNSIGNED PRIMARY KEY, word TEXT, n INTEGER DEFAULT 0 CHECK(n>=-100), raw BLOB); CREATE TABLE private_data (id UNSIGNED PRIMARY KEY, word TEXT); INSERT INTO public_data VALUES(0,'မြန်မာ',-4,x'00ff'),(18446744073709551615,'😀',7,x'01'); INSERT INTO private_data VALUES(1,'private fixture'); CREATE INDEX ix_word ON public_data(word); CREATE INDEX ix_n_one ON public_data(n) WHERE n=1;",|_|Ok(())).unwrap();
         let db=SharedRelDb::new(local).unwrap();
         // bounded result tests: 12 small rows and one larger than frame budget
         for i in 1..=12{db.prepared("INSERT INTO public_data VALUES (?, ?, ?, ?)",&[Value::Unsigned(i),Value::Text(format!("row{i}")),Value::Integer(i as i64),Value::Blob(vec![0,1])],|_|Ok(())).unwrap();}
@@ -106,6 +106,13 @@ fn actual_relational_tls_ast_table_acl_and_typed_injection_no_bypass(){
     let mut legacy=f.client("legacy",b"legacy fixture password");denied(&mut legacy,"SELECT * FROM public_data",&[]);legacy.quit().unwrap();drop(legacy);
     let mut other=f.client("other",OTHER);denied(&mut other,"SELECT * FROM public_data",&[]);assert_eq!(execute(&mut other,"SELECT word FROM private_data",&[]).0,server::OK);other.quit().unwrap();drop(other);
     let mut writer=f.client("writer",WRITE);
+    denied(&mut writer,"INSERT INTO private_data(id,word) VALUES(80,'no')",&[]);
+    invalid(&mut writer,"INSERT INTO public_data(id,n) VALUES(81,-101)",&[]);
+    assert_eq!(execute(&mut writer,"INSERT INTO public_data(id,word) VALUES(81,'default')",&[]).0,server::OK);
+    let (st,events)=execute(&mut writer,"SELECT n FROM public_data WHERE id=81",&[]);
+    assert_eq!(st,server::OK);assert_eq!(events.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Integer(0)]);
+    invalid(&mut writer,"UPDATE public_data SET n=-101 WHERE id=81",&[]);
+    assert_eq!(execute(&mut writer,"DELETE FROM public_data WHERE id=81",&[]).0,server::OK);
     let injection="'; DELETE FROM private_data; -- မြန်မာ😀";
     assert_eq!(execute(&mut writer,"INSERT INTO public_data VALUES (?, ?, ?, ?)",&[Value::Unsigned(80),Value::Text(injection.into()),Value::Integer(-99),Value::Blob(vec![0,255])]).0,server::OK);
     let (st,rows)=execute(&mut writer,"SELECT word,n,raw FROM public_data WHERE id=?",&[Value::Unsigned(80)]);

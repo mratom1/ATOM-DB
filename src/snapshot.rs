@@ -179,7 +179,7 @@ impl RelSnapshot{
             valid_snapshot(&db.db,self.m)?;
             let t=relational::lookup(&mut db.db,self.m,table)?;
             db.db.get_at(relational::table_meta(self.m,&t),key)?
-                .map(|v|relational::decode_row(&t.schema,key,&v)).transpose()
+                .map(|v|relational::decode_checked_row(&t,key,&v)).transpose()
         })
     }
     /// Old schema/table rows remain readable after later catalog changes or
@@ -192,7 +192,7 @@ impl RelSnapshot{
             let rows=locked(&self.owner,|db|batch(&mut db.db,m,start,high))?;
             if rows.is_empty(){break;}
             next=rows.last().and_then(|(key,_)|key.checked_add(1));
-            for (key,v) in rows{if !visit(relational::decode_row(&t.schema,key,&v)?)?{return Ok(());}}
+            for (key,v) in rows{if !visit(relational::decode_checked_row(&t,key,&v)?)?{return Ok(());}}
         }
         Ok(())
     }

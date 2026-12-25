@@ -12,6 +12,10 @@ const TEXT_CAT_MAGIC:&[u8;8]=b"ATCAT005";
 const COMPOSITE_CAT_MAGIC:&[u8;8]=b"ATCAT006";
 const PARTIAL_CAT_MAGIC:&[u8;8]=b"ATCAT007";
 const COVER_CAT_MAGIC:&[u8;8]=b"ATCAT008";
+#[path="constraints.rs"]
+mod constraints;
+pub use constraints::{CheckOp,TableConstraints};
+use constraints::CONSTRAINT_MAGIC;
 const FULLTEXT_CAT_MAGIC:&[u8;8]=b"ATCAT009";
 const MAX_INCLUDE:usize=8;
 const MAX_COVER_BYTES:usize=64*1024;
@@ -101,7 +105,21 @@ pub struct TableInfo {
     pub schema: Schema,
     pub rows: u64,
     pub indexes: Vec<IndexInfo>,
+    pub constraints:TableConstraints,
     root: u64,
+}
+impl TableInfo{
+    /// None = omitted/default; Some(Value::Null) = explicit NULL.
+    /// Dense Rust Row APIs continue requiring every value explicitly.
+    pub fn materialize_values(&self,values:Vec<Option<Value>>)->Result<Vec<Value>>{
+        if values.len()!=self.schema.columns.len(){return Err(Error::Invalid("INSERT value/column count mismatch"));}
+        values.into_iter().enumerate().map(|(i,v)|match v{
+            Some(v)=>Ok(v),
+            None=>if let Some(default)=self.constraints.default_value(i){Ok(default.clone())}
+                else if self.schema.columns[i].nullable{Ok(Value::Null)}
+                else{Err(Error::Invalid("missing NOT NULL INSERT column without DEFAULT"))},
+        }).collect()
+    }
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
@@ -190,7 +208,16 @@ fn predicate_bytes(columns:&[Column],p:&IndexPredicate)->Result<Vec<u8>>{
     if bytes.len()>MAX_PREDICATE_BYTES{return Err(Error::Invalid("partial predicate bytes"));}
     Ok(bytes)
 }
-fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
+fn cat_encode(t:&TableInfo)->Result<Vec<u8>>{
+    let base=cat_encode_base(t)?;
+    if t.constraints.is_empty(){return Ok(base);}
+    let constraints=t.constraints.encode(&t.schema)?;
+    let len=u32::try_from(base.len()).map_err(|_|Error::Invalid("catalog length"))?;
+    let mut b=Vec::new();b.extend_from_slice(CONSTRAINT_MAGIC);b.extend_from_slice(&len.to_le_bytes());b.extend_from_slice(&base);b.extend_from_slice(&constraints);
+    if b.len()>crate::MAX_VALUE{return Err(Error::Invalid("constrained catalog exceeds value limit"));}
+    Ok(b)
+}
+fn cat_encode_base(t: &TableInfo) -> Result<Vec<u8>> {
     t.schema.validate()?;
     let mut b = Vec::new();
     let fulltext=t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::FullTextHash);
@@ -241,7 +268,16 @@ fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
     }
     Ok(b)
 }
-fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<TableInfo> {
+fn cat_decode(id:u64,mut b:&[u8],catalog_root:u64,pages:u64)->Result<TableInfo>{
+    if b.starts_with(CONSTRAINT_MAGIC){
+        take(&mut b,8)?;let len=get_u32(&mut b)? as usize;let inner=take(&mut b,len)?;
+        // Base decoder rejects nested ATCAT010; recursion and unbounded descriptors impossible.
+        let mut table=cat_decode_base(id,inner,catalog_root,pages)?;
+        table.constraints=TableConstraints::decode(&table.schema,b)?;
+        Ok(table)
+    }else{cat_decode_base(id,b,catalog_root,pages)}
+}
+fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<TableInfo> {
     let magic=take(&mut b,8)?;
     if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC && magic!=POSTING_CAT_MAGIC && magic!=TEXT_CAT_MAGIC && magic!=COMPOSITE_CAT_MAGIC && magic!=PARTIAL_CAT_MAGIC && magic!=COVER_CAT_MAGIC && magic!=FULLTEXT_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
     let indexed=magic!=CAT_MAGIC;
@@ -354,8 +390,16 @@ fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<Ta
         schema,
         rows,
         indexes,
+        constraints:TableConstraints::default(),
         root,
     })
+}
+fn encode_checked_row(table:&TableInfo,values:&[Value])->Result<Vec<u8>>{
+    let bytes=encode_row(&table.schema,values)?;table.constraints.enforce(values)?;Ok(bytes)
+}
+pub(crate) fn decode_checked_row(table:&TableInfo,id:u64,bytes:&[u8])->Result<Row>{
+    let row=decode_row(&table.schema,id,bytes)?;
+    table.constraints.enforce(&row.values).map_err(|_|Error::Corrupt("stored row violates CHECK constraint"))?;Ok(row)
 }
 fn encode_row(schema: &Schema, values: &[Value]) -> Result<Vec<u8>> {
     if values.len() != schema.columns.len() {
@@ -552,7 +596,7 @@ impl RelDb {
         let m = table_meta(self.db.m, &t);
         self.db
             .get_at(m, id)?
-            .map(|v| decode_row(&t.schema, id, &v))
+            .map(|v| decode_checked_row(&t, id, &v))
             .transpose()
     }
     pub fn scan(
@@ -566,7 +610,7 @@ impl RelDb {
         let m = table_meta(self.db.m, &t);
         if lo <= hi && m.root != 0 {
             self.db.walk(m.root, m.pages, 0, lo, hi, &mut |k, v| {
-                f(decode_row(&t.schema, k, v)?)
+                f(decode_checked_row(&t, k, v)?)
             })?;
         }
         Ok(())
@@ -583,16 +627,21 @@ impl RelDb {
         if m.count > MAX_TABLES {
             return Err(Error::Corrupt("catalog size"));
         }
-        let mut tables = Vec::new();
-        let n = self.db.verify_each(|id, b| {
-            tables.push(cat_decode(id, b, m.root, m.pages)?);
-            Ok(())
-        })?;
+        // Validate the catalog tree first, then load descriptors one at a time.
+        // In particular, do not retain all tables' DEFAULT/CHECK metadata.
+        let n = self.db.verify_each(|id, b| {cat_decode(id,b,m.root,m.pages)?;Ok(())})?;
         let mut names = BTreeSet::new();
         let mut index_names=BTreeSet::new();
         let mut roots = BTreeSet::new();
         let mut total = 0u64;
-        for t in tables {
+        let mut next=if m.root==0{None}else{Some(0u64)};
+        while let Some(lo)=next{
+            let mut ids=Vec::with_capacity(INDEX_BATCH);
+            self.db.walk(m.root,m.pages,0,lo,u64::MAX,&mut|id,_|{ids.push(id);Ok(ids.len()<INDEX_BATCH)})?;
+            next=if ids.len()==INDEX_BATCH{ids.last().and_then(|id|id.checked_add(1))}else{None};
+            for id in ids{
+            let bytes=self.db.get_at(m,id)?.ok_or(Error::Corrupt("missing catalog descriptor"))?;
+            let t=cat_decode(id,&bytes,m.root,m.pages)?;
             if !names.insert(t.name.clone()) || t.root != 0 && !roots.insert(t.root) {
                 return Err(Error::Corrupt("duplicate catalog name/root"));
             }
@@ -601,7 +650,7 @@ impl RelDb {
             } else {
                 self.db
                     .verify_tree(t.root, 0, None, None, &mut |k, v| {
-                        decode_row(&t.schema, k, v)?;
+                        decode_checked_row(&t, k, v)?;
                         Ok(())
                     })?
                     .0
@@ -618,6 +667,7 @@ impl RelDb {
             total = total
                 .checked_add(rows)
                 .ok_or(Error::Corrupt("total row overflow"))?;
+            }
         }
         Ok((n, total))
     }
@@ -648,11 +698,12 @@ impl RelTx<'_> {
         let m = self.tx.m;
         lookup(self.tx.db, m, name)
     }
-    pub fn create_table(&mut self, name: &str, mut schema: Schema) -> Result<u64> {
+    pub fn create_table(&mut self,name:&str,schema:Schema)->Result<u64>{self.create_table_with_constraints(name,schema,TableConstraints::default())}
+    pub fn create_table_with_constraints(&mut self, name: &str, mut schema: Schema,constraints:TableConstraints) -> Result<u64> {
         self.ensure()?;
         let result = (|| {
             let name = ident(name)?;
-            schema.validate()?;
+            schema.validate()?;constraints.validate(&schema)?;
             for c in &mut schema.columns {
                 c.name = ident(&c.name)?
             }
@@ -683,6 +734,7 @@ impl RelTx<'_> {
                 schema,
                 rows: 0,
                 indexes: Vec::new(),
+                constraints,
                 root: 0,
             };
             self.tx.insert(id, &cat_encode(&t)?)?;
@@ -694,7 +746,7 @@ impl RelTx<'_> {
     fn with_table<T>(
         &mut self,
         name: &str,
-        op: impl FnOnce(&mut Tx<'_>, &Schema) -> Result<T>,
+        op: impl FnOnce(&mut Tx<'_>, &TableInfo) -> Result<T>,
     ) -> Result<T> {
         self.ensure()?;
         let result = (|| {
@@ -702,7 +754,7 @@ impl RelTx<'_> {
             if !t.indexes.is_empty(){return Err(Error::Invalid("indexed table mutation must maintain unique indexes"));}
             let cat = self.tx.m;
             self.tx.m = table_meta(cat, &t);
-            let out = op(&mut self.tx, &t.schema)?;
+            let out = op(&mut self.tx, &t)?;
             self.tx.flush_staged()?;
             t.root = self.tx.m.root;
             t.rows = self.tx.m.count;
@@ -717,9 +769,13 @@ impl RelTx<'_> {
     fn is_indexed(&mut self,name:&str)->Result<bool>{
         let result=self.find(name).map(|t|!t.indexes.is_empty());self.fail(result)
     }
+    pub fn insert_with_defaults(&mut self,name:&str,id:u64,values:Vec<Option<Value>>)->Result<()>{
+        let result=(||{let table=self.find(name)?;let values=table.materialize_values(values)?;self.insert(name,Row{id,values})})();
+        self.fail(result)
+    }
     pub fn insert(&mut self, name: &str, row: Row) -> Result<()> {
         if !self.is_indexed(name)?{
-            self.with_table(name, |tx, schema| tx.insert(row.id,&encode_row(schema,&row.values)?))
+            self.with_table(name, |tx, schema| tx.insert(row.id,&encode_checked_row(schema,&row.values)?))
         }else{self.indexed_change(name,row.id,Some(row),Change::Insert).map(|_|())}
     }
     pub fn insert_many(
@@ -735,7 +791,7 @@ impl RelTx<'_> {
             let mut n = 0u64;
             for row in rows {
                 let r = row?;
-                tx.insert(r.id, &encode_row(schema, &r.values)?)?;
+                tx.insert(r.id, &encode_checked_row(schema, &r.values)?)?;
                 n = n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
             }
             Ok(n)
@@ -753,13 +809,13 @@ impl RelTx<'_> {
         self.with_table(name, |tx, schema| {
             tx.bulk_load_sorted(rows.into_iter().map(|r| {
                 let r = r?;
-                Ok((r.id, encode_row(schema, &r.values)?))
+                Ok((r.id, encode_checked_row(schema, &r.values)?))
             }))
         })
     }
     pub fn update(&mut self, name: &str, row: Row) -> Result<()> {
         if !self.is_indexed(name)?{
-            self.with_table(name, |tx, schema| tx.update(row.id,&encode_row(schema,&row.values)?))
+            self.with_table(name, |tx, schema| tx.update(row.id,&encode_checked_row(schema,&row.values)?))
         }else{self.indexed_change(name,row.id,Some(row),Change::Update).map(|_|())}
     }
     pub fn delete(&mut self, name: &str, id: u64) -> Result<bool> {
@@ -772,7 +828,7 @@ impl RelTx<'_> {
         self.tx
             .db
             .get_at(m, id)?
-            .map(|b| decode_row(&t.schema, id, &b))
+            .map(|b| decode_checked_row(&t, id, &b))
             .transpose()
     }
     pub fn table(&mut self, name: &str) -> Result<TableInfo> {
@@ -789,7 +845,7 @@ impl RelTx<'_> {
         let m = table_meta(self.tx.m, &t);
         if lo <= hi && m.root != 0 {
             self.tx.db.walk(m.root, m.pages, 0, lo, hi, &mut |k, v| {
-                f(decode_row(&t.schema, k, v)?)
+                f(decode_checked_row(&t, k, v)?)
             })?;
         }
         Ok(())
@@ -820,6 +876,7 @@ mod tests {
             schema: schema.clone(),
             rows: 1,
             indexes: Vec::new(),
+            constraints:TableConstraints::default(),
             root: 2,
         };
         let b = cat_encode(&t).unwrap();
@@ -1171,7 +1228,7 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
         let b = destination.db.get(id)?.ok_or(Error::Corrupt("missing destination catalog record"))?;
         let a = cat_decode(id, &a, source_meta.root, source_meta.pages)?;
         let b = cat_decode(id, &b, dest_meta.root, dest_meta.pages)?;
-        if a.id != b.id || a.name != b.name || a.schema != b.schema || a.rows != b.rows {
+        if a.id != b.id || a.name != b.name || a.schema != b.schema || a.constraints!=b.constraints || a.rows != b.rows {
             return Err(Error::Corrupt("compacted table schema or identity mismatch"));
         }
         crate::compact::compare_cursors(
@@ -1281,7 +1338,7 @@ fn row_key_batch(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex,start:u64)->Resul
     let mut last=None;let mut deferred=None;let mut n=0usize;
     if t.root!=0{
         db.walk(t.root,m.pages,0,start,u64::MAX,&mut |id,b|{
-            let r=decode_row(&t.schema,id,b)?;
+            let r=decode_checked_row(&t,id,b)?;
             if i.key_kind==IndexKeyKind::FullTextHash{
                 let hashes=fulltext_keys(i,Some(&r))?;
                 if keys.len().checked_add(hashes.len()).is_none_or(|x|x>INDEX_BATCH){
@@ -1311,7 +1368,7 @@ fn verify_index(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex)->Result<()>{
             if i.included.is_empty(){if payload_id(&found)?!=id{return Err(Error::Corrupt("unique index row mismatch"));}}
             else{
                 let raw=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("covering source row missing"))?;
-                let row=decode_row(&t.schema,id,&raw)?;
+                let row=decode_checked_row(&t,id,&raw)?;
                 if cover_payload(t,i,&row)?!=found{return Err(Error::Corrupt("covering payload/table mismatch"));}
             }
             count=count.checked_add(1).ok_or(Error::Corrupt("index count overflow"))?;
@@ -1344,7 +1401,7 @@ pub(crate) fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Va
     let Some(bytes)=db.get_at(index_meta(m,i),key)? else{return Ok(None);};
     let id=payload_id(&bytes)?;
     let row=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("unique index points to missing row"))?;
-    let row=decode_row(&t.schema,id,&row)?;
+    let row=decode_checked_row(&t,id,&row)?;
     if row_key(t,i,Some(&row))?!=Some(key){return Err(Error::Corrupt("unique index key mismatch"));}
     Ok(Some(row))
 }
@@ -1359,7 +1416,7 @@ fn unique_range(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut 
         next=if items.len()==INDEX_BATCH{items.last().and_then(|(k,_)|k.checked_add(1)).filter(|k|*k<=high)}else{None};
         for (key,id) in items{
             let row=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("unique index points to missing row"))?;
-            let row=decode_row(&t.schema,id,&row)?;
+            let row=decode_checked_row(&t,id,&row)?;
             if row_key(t,i,Some(&row))?!=Some(key){return Err(Error::Corrupt("unique index key mismatch"));}
             if !visit(row)?{return Ok(());}
         }
@@ -1398,7 +1455,7 @@ impl RelTx<'_>{
                 if i.included.is_empty(){self.tx.insert(k,&id.to_le_bytes())?;}
                 else{
                     let raw=self.tx.db.get_at(table_meta(cat,t),id)?.ok_or(Error::Corrupt("covering build row missing"))?;
-                    let row=decode_row(&t.schema,id,&raw)?;self.tx.insert(k,&cover_payload(t,i,&row)?)?;
+                    let row=decode_checked_row(&t,id,&raw)?;self.tx.insert(k,&cover_payload(t,i,&row)?)?;
                 }
             }
             next=following;
@@ -1508,14 +1565,14 @@ impl RelTx<'_>{
         let result=(||{
             let mut t=self.find(name)?;
             let mut cat=self.tx.m;
-            let old=self.tx.db.get_at(table_meta(cat,&t),id)?.map(|b|decode_row(&t.schema,id,&b)).transpose()?;
+            let old=self.tx.db.get_at(table_meta(cat,&t),id)?.map(|b|decode_checked_row(&t,id,&b)).transpose()?;
             match change{
                 Change::Insert if old.is_some()=>return Err(Error::Exists),
                 Change::Update if old.is_none()=>return Err(Error::NotFound),
                 Change::Delete if old.is_none()=>return Ok(false),
                 _=>{}
             }
-            let encoded=row.as_ref().map(|r|encode_row(&t.schema,&r.values)).transpose()?;
+            let encoded=row.as_ref().map(|r|encode_checked_row(&t,&r.values)).transpose()?;
             for idx in 0..t.indexes.len(){
                 let mut i=t.indexes[idx].clone();
                 if i.key_kind==IndexKeyKind::FullTextHash{
@@ -1714,7 +1771,7 @@ fn scan_partial_numeric(db:&mut Db,m:Meta,t:&TableInfo,index:&str,value:&Value,m
     if i.unique{
         if let Some(b)=db.get_at(index_meta(m,i),key)?{
             let id=payload_id(&b)?;let raw=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("partial index row missing"))?;
-            let row=decode_row(&t.schema,id,&raw)?;
+            let row=decode_checked_row(&t,id,&raw)?;
             if row_key(t,i,Some(&row))?!=Some(key){return Err(Error::Corrupt("partial index eligibility/key mismatch"));}
             visit(row)?;
         }
@@ -1776,7 +1833,7 @@ fn visit_posting(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,p:Posting,v
         lo=if ids.len()==INDEX_BATCH{ids.last().and_then(|k|k.checked_add(1))}else{None};
         for id in ids{
             let bytes=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("posting points to missing row"))?;
-            let row=decode_row(&t.schema,id,&bytes)?;
+            let row=decode_checked_row(&t,id,&bytes)?;
             let valid=if i.key_kind==IndexKeyKind::FullTextHash{fulltext_keys(i,Some(&row))?.contains(&key)}else{row_key(t,i,Some(&row))?==Some(key)};
             if !valid{return Err(Error::Corrupt("posting row key mismatch"));}
             seen=seen.checked_add(1).ok_or(Error::Corrupt("posting count overflow"))?;
@@ -1905,7 +1962,7 @@ fn scan_hash_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,expected:&[&Value
     match bucket{
         TextBucket::Single(id)=>{
             let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("missing hash singleton row"))?;
-            let r=decode_row(&t.schema,id,&b)?;
+            let r=decode_checked_row(&t,id,&b)?;
             if row_key(t,i,Some(&r))?!=Some(key){return Err(Error::Corrupt("hash singleton key mismatch"));}
             if matches(&r){visit(r)?;}
         }
@@ -1927,7 +1984,7 @@ fn scan_fulltext(db:&mut Db,m:Meta,t:&TableInfo,column:&str,query:&str,mut visit
     match bucket{
         TextBucket::Single(id)=>{
             let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("missing full-text singleton row"))?;
-            let r=decode_row(&t.schema,id,&b)?;
+            let r=decode_checked_row(&t,id,&b)?;
             if !fulltext_keys(i,Some(&r))?.contains(&key){return Err(Error::Corrupt("full-text singleton hash mismatch"));}
             if exact(&r)?{visit(r)?;}
         }
@@ -2024,7 +2081,7 @@ impl RelTx<'_>{
             // equality establishes uniqueness, including a key spanning chunks.
             for id in ids{
                 let b=self.tx.db.get_at(table_meta(source,t),*id)?.ok_or(Error::Corrupt("missing hash build row"))?;
-                let r=decode_row(&t.schema,*id,&b)?;
+                let r=decode_checked_row(&t,*id,&b)?;
                 let expected=i.columns.iter().map(|c|&r.values[*c as usize]).collect::<Vec<_>>();
                 ensure_hash_unique(self.tx.db,*cat,t,i,&expected,*id)?;
                 mutate_text_bucket(&mut self.tx,cat,i,key,None,&[*id])?;
@@ -2109,7 +2166,7 @@ fn verify_text_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo)->Result<()>{
                 // against other members. Bounded streaming, no whole bucket strings.
                 if matches!(text_bucket_for(db,m,i,key)?,Some(TextBucket::Multi(_))){
                     let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("missing text integrity row"))?;
-                    let r=decode_row(&t.schema,id,&b)?;
+                    let r=decode_checked_row(&t,id,&b)?;
                     let expected=i.columns.iter().map(|c|&r.values[*c as usize]).collect::<Vec<_>>();
                     match ensure_hash_unique(db,m,t,i,&expected,id){Err(Error::Exists)=>return Err(Error::Corrupt("duplicate exact text in unique index")),x=>x?,}
                 }
@@ -2129,7 +2186,7 @@ mod seeded_relational_fuzz{
     #[test]
     fn seeded_composite_catalog_descriptor_mutations(){
         let schema=Schema{columns:vec![Column{name:"a".into(),data_type:Type::Text,nullable:true},Column{name:"b".into(),data_type:Type::Unsigned,nullable:false},Column{name:"c".into(),data_type:Type::Boolean,nullable:false}]};
-        let table=TableInfo{id:1,name:"t".into(),schema,rows:4,root:20,indexes:vec![
+        let table=TableInfo{id:1,name:"t".into(),schema,rows:4,root:20,constraints:TableConstraints::default(),indexes:vec![
             IndexInfo{name:"single".into(),column:1,columns:vec![1],predicate:None,included:vec![],unique:false,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:3},
             IndexInfo{name:"composite".into(),column:0,columns:vec![0,1,2],predicate:None,included:vec![],unique:true,key_kind:IndexKeyKind::CompositeHash,root:22,entries:4,distinct_values:4},
         ]};
@@ -2155,7 +2212,7 @@ mod seeded_relational_fuzz{
         ]};
         let values=vec![Value::Integer(-9),Value::Unsigned(u64::MAX),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1]),Value::Boolean(true),Value::Real(3.25)];
         let row=encode_row(&schema,&values).unwrap();
-        let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,indexes:vec![
+        let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,constraints:TableConstraints::default(),indexes:vec![
             IndexInfo{name:"ix_u".into(),column:1,columns:vec![1],predicate:None,included:vec![],unique:true,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:4},
             IndexInfo{name:"ix_word".into(),column:2,columns:vec![2],predicate:None,included:vec![],unique:false,key_kind:IndexKeyKind::TextHash,root:22,entries:4,distinct_values:2},
         ]};

@@ -75,3 +75,16 @@ fn bad_buffers_flags_and_lengths_are_rejected(){
  assert_eq!(unsafe{atomdb_sql(0,ptr::null(),0,ptr::null(),usize::MAX,None,ptr::null_mut())},INVALID);
  assert_eq!(unsafe{atomdb_check(0,ptr::null_mut(),ptr::null_mut())},INVALID);
 }
+
+#[test]
+fn native_abi_enforces_default_and_check_atomically(){
+ let dir=tempfile::tempdir().unwrap();let p=dir.path().join("constraints.atomdb");let (rc,h)=open(p.to_str().unwrap(),CREATE|RELATIONAL,b"",b"");assert_eq!(rc,OK);
+ let mut d=SqlData::default();let user=&mut d as *mut _ as *mut c_void;
+ assert_eq!(sql(h,"CREATE TABLE t(id UNSIGNED PRIMARY KEY, n INTEGER NOT NULL DEFAULT 7 CHECK(n>=0))",&[],Some(events),user),OK);
+ assert_eq!(sql(h,"INSERT INTO t(id) VALUES(1)",&[],Some(events),user),OK);
+ assert_eq!(sql(h,"INSERT INTO t(id,n) VALUES(2,1),(3,-1)",&[],Some(events),user),INVALID);
+ assert_eq!(sql(h,"UPDATE t SET n=-1 WHERE id=1",&[],Some(events),user),INVALID);
+ assert_eq!(sql(h,"SELECT n FROM t WHERE id=1",&[],Some(events),user),OK);
+ assert_eq!(d.rows,vec![vec![(INTEGER,"7".into())]]);
+ let mut tables=0;let mut count=0;assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut count)},OK);assert_eq!((tables,count),(1,1));assert_eq!(atomdb_close(h),OK);
+}
