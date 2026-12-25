@@ -10,6 +10,8 @@ const INDEX_CAT_MAGIC: &[u8; 8] = b"ATCAT003";
 const POSTING_CAT_MAGIC: &[u8;8]=b"ATCAT004";
 const TEXT_CAT_MAGIC:&[u8;8]=b"ATCAT005";
 const COMPOSITE_CAT_MAGIC:&[u8;8]=b"ATCAT006";
+const PARTIAL_CAT_MAGIC:&[u8;8]=b"ATCAT007";
+const MAX_PREDICATE_BYTES:usize=4096;
 const MAX_COMPOSITE:usize=8;
 const INDEX_BATCH: usize = 1024;
 const ROW_MAGIC: &[u8; 8] = b"ATROW002";
@@ -67,12 +69,18 @@ pub struct Schema {
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum IndexKeyKind{Numeric,TextHash,CompositeHash}
+#[derive(Debug,Clone,PartialEq)]
+pub struct IndexPredicate{pub column:u16,value:Value}
+// Value is private and validated to exclude NULL and nonfinite REAL at construction/decode.
+impl Eq for IndexPredicate{}
+impl IndexPredicate{pub fn value(&self)->&Value{&self.value}}
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct IndexInfo {
     pub name:String,
     pub column:u16,
     /// Ordered indexed columns; one element for legacy single-column indexes.
     pub columns:Vec<u16>,
+    pub predicate:Option<IndexPredicate>,
     pub entries:u64,
     pub unique:bool,
     pub distinct_values:u64,
@@ -164,13 +172,27 @@ fn get_name(b: &mut &[u8]) -> Result<String> {
     }
     Ok(x)
 }
+fn make_predicate(columns:&[Column],column:u16,mut value:Value)->Result<IndexPredicate>{
+    let ty=columns.get(column as usize).ok_or(Error::Invalid("partial predicate column"))?.data_type;
+    if matches!(value,Value::Null)||!typed_component(&value,ty){return Err(Error::Invalid("partial predicate requires nonnull exact typed value"));}
+    if let Value::Real(v)=&mut value{if !v.is_finite(){return Err(Error::Invalid("nonfinite partial predicate"));}if *v==0.{*v=0.;}}
+    if match &value{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),_=>0}>MAX_PREDICATE_BYTES{return Err(Error::Invalid("partial predicate bytes"));}
+    let p=IndexPredicate{column,value};predicate_bytes(columns,&p)?;Ok(p)
+}
+fn predicate_bytes(columns:&[Column],p:&IndexPredicate)->Result<Vec<u8>>{
+    let col=columns.get(p.column as usize).ok_or(Error::Invalid("partial predicate column"))?.clone();
+    let bytes=encode_row(&Schema{columns:vec![col]},std::slice::from_ref(&p.value))?;
+    if bytes.len()>MAX_PREDICATE_BYTES{return Err(Error::Invalid("partial predicate bytes"));}
+    Ok(bytes)
+}
 fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
     t.schema.validate()?;
     let mut b = Vec::new();
-    let composite=t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::CompositeHash);
+    let partial=t.indexes.iter().any(|i|i.predicate.is_some());
+    let composite=partial||t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::CompositeHash);
     let text=composite||t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::TextHash);
     let posting=text||t.indexes.iter().any(|i|!i.unique);
-    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else if composite{COMPOSITE_CAT_MAGIC}else if text{TEXT_CAT_MAGIC}else if posting{POSTING_CAT_MAGIC}else{INDEX_CAT_MAGIC});
+    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else if partial{PARTIAL_CAT_MAGIC}else if composite{COMPOSITE_CAT_MAGIC}else if text{TEXT_CAT_MAGIC}else if posting{POSTING_CAT_MAGIC}else{INDEX_CAT_MAGIC});
     b.extend_from_slice(&t.root.to_le_bytes());
     b.extend_from_slice(&t.rows.to_le_bytes());
     put_name(&mut b, &t.name)?;
@@ -194,15 +216,26 @@ fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
                 if i.columns.is_empty()||i.columns.len()>MAX_COMPOSITE{return Err(Error::Invalid("composite index descriptor count"));}
                 b.push(i.columns.len()as u8);for c in &i.columns{b.extend_from_slice(&c.to_le_bytes());}
             }
+            if partial{
+                match &i.predicate{
+                    None=>b.push(0),
+                    Some(p)=>{
+                        b.push(1);b.extend_from_slice(&p.column.to_le_bytes());
+                        let encoded=predicate_bytes(&t.schema.columns,p)?;
+                        b.extend_from_slice(&(encoded.len()as u16).to_le_bytes());b.extend_from_slice(&encoded);
+                    }
+                }
+            }
         }
     }
     Ok(b)
 }
 fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<TableInfo> {
     let magic=take(&mut b,8)?;
-    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC && magic!=POSTING_CAT_MAGIC && magic!=TEXT_CAT_MAGIC && magic!=COMPOSITE_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
+    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC && magic!=POSTING_CAT_MAGIC && magic!=TEXT_CAT_MAGIC && magic!=COMPOSITE_CAT_MAGIC && magic!=PARTIAL_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
     let indexed=magic!=CAT_MAGIC;
-    let composite=magic==COMPOSITE_CAT_MAGIC;
+    let partial=magic==PARTIAL_CAT_MAGIC;
+    let composite=magic==COMPOSITE_CAT_MAGIC||partial;
     let text=magic==TEXT_CAT_MAGIC||composite;
     let posting=magic==POSTING_CAT_MAGIC||text;
     let root = get_u64(&mut b)?;
@@ -257,15 +290,34 @@ fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<Ta
                     IndexKeyKind::TextHash=>parts.len()==1&&columns.get(column as usize).is_some_and(|c|c.data_type==Type::Text),
                     IndexKeyKind::CompositeHash=>parts.len()>=2,
                 };
-            if !names.insert(name.clone())||!positions.insert(parts.clone())||!valid_parts||
+            let predicate=if partial{
+                match take(&mut b,1)?[0]{
+                    0=>None,
+                    1=>{
+                        let c=get_u16(&mut b)?;let len=get_u16(&mut b)?as usize;
+                        if len==0||len>MAX_PREDICATE_BYTES{return Err(Error::Corrupt("partial predicate length"));}
+                        let raw=take(&mut b,len)?;
+                        let col=columns.get(c as usize).ok_or(Error::Corrupt("partial predicate column"))?.clone();
+                        let mut row=decode_row(&Schema{columns:vec![col]},0,raw)?;
+                        let val=row.values.pop().ok_or(Error::Corrupt("partial predicate value"))?;
+                        let p=make_predicate(&columns,c,val).map_err(|_|Error::Corrupt("partial predicate invalid"))?;
+                        if predicate_bytes(&columns,&p)?!=raw{return Err(Error::Corrupt("noncanonical partial predicate"));}
+                        Some(p)
+                    },
+                    _=>return Err(Error::Corrupt("partial predicate flag")),
+                }
+            }else{None};
+            let signature=predicate.as_ref().map(|p|predicate_bytes(&columns,p).map(|b|(p.column,b))).transpose()?;
+            if !names.insert(name.clone())||!positions.insert((parts.clone(),signature))||!valid_parts||predicate.is_some()&&key_kind!=IndexKeyKind::Numeric||
                 entries>rows||distinct_values>entries||(key_kind==IndexKeyKind::Numeric&&unique&&distinct_values!=entries)||
                 (entries==0&&distinct_values!=0)||(entries!=0&&distinct_values==0)||(index_root==0&&distinct_values!=0)||index_root>pages||(index_root!=0&&(index_root>=catalog_root||!roots.insert(index_root))){
                 return Err(Error::Corrupt("invalid unique index descriptor"));
             }
-            indexes.push(IndexInfo{name,column,columns:parts,entries,unique,distinct_values,key_kind,root:index_root});
+            indexes.push(IndexInfo{name,column,columns:parts,predicate,entries,unique,distinct_values,key_kind,root:index_root});
         }
     }
-    if composite&&!indexes.iter().any(|i|i.key_kind==IndexKeyKind::CompositeHash){return Err(Error::Corrupt("noncanonical composite catalog descriptor"));}
+    if partial&&!indexes.iter().any(|i|i.predicate.is_some()){return Err(Error::Corrupt("noncanonical partial catalog descriptor"));}
+    if composite&&!partial&&!indexes.iter().any(|i|i.key_kind==IndexKeyKind::CompositeHash){return Err(Error::Corrupt("noncanonical composite catalog descriptor"));}
     if text&&!composite&&!indexes.iter().any(|i|i.key_kind==IndexKeyKind::TextHash){return Err(Error::Corrupt("noncanonical text catalog descriptor"));}
     if posting&&!text&&!indexes.iter().any(|i|!i.unique){return Err(Error::Corrupt("noncanonical posting catalog descriptor"));}
     if !b.is_empty() {return Err(Error::Corrupt("catalog trailing bytes"));}
@@ -786,6 +838,24 @@ mod tests {
         assert!(matches!(db.lookup_unique("t","number",&Value::Unsigned(30)),Err(Error::Corrupt(_))));
     }
     #[test]
+    fn partial_semantic_corruption_and_predicate_descriptor_bounds(){
+        let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("p.atomdb"),4096).unwrap();
+        let mut tx=db.transaction().unwrap();tx.create_table("t",Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false},Column{name:"active".into(),data_type:Type::Boolean,nullable:false}]}).unwrap();
+        tx.insert("t",Row{id:1,values:vec![Value::Unsigned(7),Value::Boolean(true)]}).unwrap();tx.insert("t",Row{id:2,values:vec![Value::Unsigned(7),Value::Boolean(false)]}).unwrap();
+        tx.create_partial_index("ix","t","n","active",Value::Boolean(true),true).unwrap();tx.commit().unwrap();
+        let mut table=db.table("t").unwrap();let m=db.db.m;let catalog=cat_encode(&table).unwrap();assert_eq!(&catalog[..8],PARTIAL_CAT_MAGIC);
+        let mut rng=crate::fuzz_regression::Rng(0x7137ad020702d9ef);let mut valid=0;
+        for _ in 0..100_000{
+            let b=crate::fuzz_regression::mutate(&mut rng,catalog.clone(),true);
+            if let Ok(t)=cat_decode(table.id,&b,m.root,m.pages){valid+=1;assert_eq!(cat_decode(table.id,&cat_encode(&t).unwrap(),m.root,m.pages).unwrap(),t);}
+        }
+        assert!(valid>0&&valid<100_000);
+        let mut tx=db.db.transaction().unwrap();let cat=tx.m;tx.m=index_meta(cat,&table.indexes[0]);tx.put(7,&2u64.to_le_bytes()).unwrap();tx.flush_staged().unwrap();
+        table.indexes[0].root=tx.m.root;tx.m=Meta{pages:tx.m.pages,..cat};tx.put(table.id,&cat_encode(&table).unwrap()).unwrap();tx.commit().unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+        assert!(matches!(db.scan_partial_eq("t","ix",&Value::Unsigned(7),|_|Ok(true)),Err(Error::Corrupt(_))));
+    }
+    #[test]
     fn composite_descriptor_and_semantic_bucket_corruption_rejected(){
         let d=tempfile::tempdir().unwrap();let p=d.path().join("semantic.atomdb");let mut db=RelDb::create(&p,4096).unwrap();
         let mut tx=db.transaction().unwrap();tx.create_table("t",Schema{columns:vec![Column{name:"a".into(),data_type:Type::Text,nullable:false},Column{name:"b".into(),data_type:Type::Unsigned,nullable:false}]}).unwrap();
@@ -1042,7 +1112,7 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
         )?;
         if a.indexes.len()!=b.indexes.len(){return Err(Error::Corrupt("compacted index count mismatch"));}
         for (x,y) in a.indexes.iter().zip(&b.indexes){
-            if x.name!=y.name||x.column!=y.column||x.columns!=y.columns||x.entries!=y.entries||x.unique!=y.unique||x.distinct_values!=y.distinct_values||x.key_kind!=y.key_kind{return Err(Error::Corrupt("compacted index descriptor mismatch"));}
+            if x.name!=y.name||x.column!=y.column||x.columns!=y.columns||x.predicate!=y.predicate||x.entries!=y.entries||x.unique!=y.unique||x.distinct_values!=y.distinct_values||x.key_kind!=y.key_kind{return Err(Error::Corrupt("compacted index descriptor mismatch"));}
             if x.key_kind!=IndexKeyKind::Numeric{
                 let mut next=Some(0);
                 while let Some(start)=next{
@@ -1099,6 +1169,7 @@ fn index_key(value:&Value,ty:Type)->Result<Option<u64>>{
 fn row_key(t:&TableInfo,i:&IndexInfo,row:Option<&Row>)->Result<Option<u64>>{
     match row{
         None=>Ok(None),
+        Some(r) if i.predicate.as_ref().is_some_and(|p|r.values[p.column as usize]!=p.value)=>Ok(None),
         Some(r) if i.key_kind==IndexKeyKind::CompositeHash=>tuple_hash(i.columns.iter().map(|c|&r.values[*c as usize])),
         Some(r)=>index_key(&r.values[i.column as usize],t.schema.columns[i.column as usize].data_type)
     }
@@ -1150,7 +1221,7 @@ fn find_index_owner(db:&mut Db,m:Meta,name:&str)->Result<Option<TableInfo>>{
 }
 pub(crate) fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value)->Result<Option<Row>>{
     let col=t.schema.column_index(column)?;
-    let i=t.indexes.iter().find(|i|i.unique&&i.columns.len()==1&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
+    let i=t.indexes.iter().find(|i|i.predicate.is_none()&&i.unique&&i.columns.len()==1&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
     if i.key_kind!=IndexKeyKind::Numeric{
         let mut out=None;
         scan_text(db,m,t,column,value,|r|{if out.is_some(){return Err(Error::Corrupt("unique text index duplicate exact value"));}out=Some(r);Ok(true)})?;
@@ -1166,7 +1237,7 @@ pub(crate) fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Va
 }
 fn unique_range(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let col=t.schema.column_index(column)?;
-    let i=t.indexes.iter().find(|i|i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
+    let i=t.indexes.iter().find(|i|i.predicate.is_none()&&i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
     let mut next=Some(low);
     if i.root==0||low>high{return Ok(());}
     while let Some(start)=next{
@@ -1231,8 +1302,8 @@ impl RelTx<'_>{
             let mut t=self.find(table)?;
             let col=t.schema.column_index(column)?;
             let key_kind=match t.schema.columns[col].data_type{Type::Integer|Type::Unsigned=>IndexKeyKind::Numeric,Type::Text=>IndexKeyKind::TextHash,_=>return Err(Error::Invalid("indexes currently require INTEGER/UNSIGNED/TEXT"))};
-            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.columns==[col as u16])||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
-            let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],entries:0,distinct_values:0,unique,key_kind,root:0};
+            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.predicate.is_none()&&i.columns==[col as u16])||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
+            let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate:None,entries:0,distinct_values:0,unique,key_kind,root:0};
             if key_kind!=IndexKeyKind::Numeric{self.build_text(&t,&mut i)?;}
             else if unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}
             t.indexes.push(i);self.save_table(&t)
@@ -1246,11 +1317,25 @@ impl RelTx<'_>{
             if !(2..=MAX_COMPOSITE).contains(&columns.len()){return Err(Error::Invalid("composite index needs 2..8 columns"));}
             let parts=columns.iter().map(|c|t.schema.column_index(c).map(|i|i as u16)).collect::<Result<Vec<_>>>()?;
             if parts.iter().copied().collect::<BTreeSet<_>>().len()!=parts.len(){return Err(Error::Invalid("duplicate composite index columns"));}
-            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.columns==parts)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
-            let mut i=IndexInfo{name,column:parts[0],columns:parts,entries:0,distinct_values:0,unique,key_kind:IndexKeyKind::CompositeHash,root:0};
+            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.predicate.is_none()&&i.columns==parts)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
+            let mut i=IndexInfo{name,column:parts[0],columns:parts,predicate:None,entries:0,distinct_values:0,unique,key_kind:IndexKeyKind::CompositeHash,root:0};
             self.build_text(&t,&mut i)?;t.indexes.push(i);self.save_table(&t)
         })();
         self.fail(result)
+    }
+    /// One numeric indexed column with a non-null equality predicate on one table column.
+    pub fn create_partial_index(&mut self,name:&str,table:&str,column:&str,filter_column:&str,value:Value,unique:bool)->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            let name=ident(name)?;let mut t=self.find(table)?;
+            let col=t.schema.column_index(column)?;
+            if !matches!(t.schema.columns[col].data_type,Type::Integer|Type::Unsigned){return Err(Error::Invalid("partial index currently requires numeric indexed column"));}
+            let filter=t.schema.column_index(filter_column)?;let predicate=Some(make_predicate(&t.schema.columns,filter as u16,value)?);
+            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.columns==[col as u16]&&i.predicate==predicate)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
+            let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate,entries:0,distinct_values:0,unique,key_kind:IndexKeyKind::Numeric,root:0};
+            if unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}
+            t.indexes.push(i);self.save_table(&t)
+        })();self.fail(result)
     }
     pub fn drop_index(&mut self,name:&str)->Result<()>{
         self.ensure()?;
@@ -1421,6 +1506,30 @@ impl RelTx<'_>{
         Ok(())
     }
 }
+fn scan_partial_numeric(db:&mut Db,m:Meta,t:&TableInfo,index:&str,value:&Value,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+    let name=ident(index)?;
+    let i=t.indexes.iter().find(|i|i.name==name&&i.predicate.is_some()&&i.key_kind==IndexKeyKind::Numeric).ok_or(Error::Invalid("partial numeric index not found"))?;
+    let Some(key)=numeric_key(value,t.schema.columns[i.column as usize].data_type)? else{return Ok(());};
+    if i.unique{
+        if let Some(b)=db.get_at(index_meta(m,i),key)?{
+            let id=payload_id(&b)?;let raw=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("partial index row missing"))?;
+            let row=decode_row(&t.schema,id,&raw)?;
+            if row_key(t,i,Some(&row))?!=Some(key){return Err(Error::Corrupt("partial index eligibility/key mismatch"));}
+            visit(row)?;
+        }
+    }else if let Some(p)=posting_for(db,m,i,key)?{visit_posting(db,m,t,i,key,p,&mut visit)?;}
+    Ok(())
+}
+impl RelTx<'_>{
+    pub fn scan_partial_eq(&mut self,table:&str,index:&str,value:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.find(table)?;scan_partial_numeric(self.tx.db,self.tx.m,&t,index,value,visit)
+    }
+}
+impl RelDb{
+    pub fn scan_partial_eq(&mut self,table:&str,index:&str,value:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.table(table)?;let m=self.db.m;scan_partial_numeric(&mut self.db,m,&t,index,value,visit)
+    }
+}
 fn posting_batch(db:&mut Db,m:Meta,i:&IndexInfo,start:u64,high:u64)->Result<(Vec<(u64,Posting)>,Option<u64>)>{
     let mut items=Vec::with_capacity(INDEX_BATCH);
     if i.root!=0&&start<=high{
@@ -1478,7 +1587,7 @@ fn visit_posting(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,p:Posting,v
 }
 pub(crate) fn scan_postings(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let col=t.schema.column_index(column)?;
-    let i=t.indexes.iter().find(|i|!i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no nonunique numeric index"))?;
+    let i=t.indexes.iter().find(|i|i.predicate.is_none()&&!i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no nonunique numeric index"))?;
     let mut next=Some(low);
     while let Some(start)=next{
         let (items,following)=posting_batch(db,m,i,start,high)?;
@@ -1792,8 +1901,8 @@ mod seeded_relational_fuzz{
     fn seeded_composite_catalog_descriptor_mutations(){
         let schema=Schema{columns:vec![Column{name:"a".into(),data_type:Type::Text,nullable:true},Column{name:"b".into(),data_type:Type::Unsigned,nullable:false},Column{name:"c".into(),data_type:Type::Boolean,nullable:false}]};
         let table=TableInfo{id:1,name:"t".into(),schema,rows:4,root:20,indexes:vec![
-            IndexInfo{name:"single".into(),column:1,columns:vec![1],unique:false,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:3},
-            IndexInfo{name:"composite".into(),column:0,columns:vec![0,1,2],unique:true,key_kind:IndexKeyKind::CompositeHash,root:22,entries:4,distinct_values:4},
+            IndexInfo{name:"single".into(),column:1,columns:vec![1],predicate:None,unique:false,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:3},
+            IndexInfo{name:"composite".into(),column:0,columns:vec![0,1,2],predicate:None,unique:true,key_kind:IndexKeyKind::CompositeHash,root:22,entries:4,distinct_values:4},
         ]};
         let catalog=cat_encode(&table).unwrap();assert_eq!(&catalog[..8],COMPOSITE_CAT_MAGIC);assert_eq!(cat_decode(1,&catalog,50,100).unwrap(),table);
         let mut rng=Rng(0xcca4d0067fdac931);let mut valid=0;
@@ -1818,8 +1927,8 @@ mod seeded_relational_fuzz{
         let values=vec![Value::Integer(-9),Value::Unsigned(u64::MAX),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1]),Value::Boolean(true),Value::Real(3.25)];
         let row=encode_row(&schema,&values).unwrap();
         let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,indexes:vec![
-            IndexInfo{name:"ix_u".into(),column:1,columns:vec![1],unique:true,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:4},
-            IndexInfo{name:"ix_word".into(),column:2,columns:vec![2],unique:false,key_kind:IndexKeyKind::TextHash,root:22,entries:4,distinct_values:2},
+            IndexInfo{name:"ix_u".into(),column:1,columns:vec![1],predicate:None,unique:true,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:4},
+            IndexInfo{name:"ix_word".into(),column:2,columns:vec![2],predicate:None,unique:false,key_kind:IndexKeyKind::TextHash,root:22,entries:4,distinct_values:2},
         ]};
         let catalog=cat_encode(&table).unwrap();
         let mut rng=Rng(0x9981ba4f260cde73);

@@ -25,7 +25,7 @@ impl Fixture{
     fn new()->Self{
         let d=tempfile::tempdir().unwrap();let (ca,crt,key)=certs(d.path());
         let mut local=RelDb::create_encrypted(d.path().join("data.atomdb"),4096,b"fixture storage",None).unwrap();
-        sql::execute_script(&mut local,"CREATE TABLE public_data (id UNSIGNED PRIMARY KEY, word TEXT, n INTEGER, raw BLOB); CREATE TABLE private_data (id UNSIGNED PRIMARY KEY, word TEXT); INSERT INTO public_data VALUES(0,'မြန်မာ',-4,x'00ff'),(18446744073709551615,'😀',7,x'01'); INSERT INTO private_data VALUES(1,'private fixture'); CREATE INDEX ix_word ON public_data(word);",|_|Ok(())).unwrap();
+        sql::execute_script(&mut local,"CREATE TABLE public_data (id UNSIGNED PRIMARY KEY, word TEXT, n INTEGER, raw BLOB); CREATE TABLE private_data (id UNSIGNED PRIMARY KEY, word TEXT); INSERT INTO public_data VALUES(0,'မြန်မာ',-4,x'00ff'),(18446744073709551615,'😀',7,x'01'); INSERT INTO private_data VALUES(1,'private fixture'); CREATE INDEX ix_word ON public_data(word); CREATE INDEX ix_n_one ON public_data(n) WHERE n=1;",|_|Ok(())).unwrap();
         let db=SharedRelDb::new(local).unwrap();
         // bounded result tests: 12 small rows and one larger than frame budget
         for i in 1..=12{db.prepared("INSERT INTO public_data VALUES (?, ?, ?, ?)",&[Value::Unsigned(i),Value::Text(format!("row{i}")),Value::Integer(i as i64),Value::Blob(vec![0,1])],|_|Ok(())).unwrap();}
@@ -77,6 +77,8 @@ fn actual_relational_tls_ast_table_acl_and_typed_injection_no_bypass(){
     assert_eq!(st,server::OK);
     let row=events.iter().find(|e|e.kind==remote_sql::ROW).unwrap();
     assert_eq!(row.values,vec![Value::Unsigned(u64::MAX),Value::Text("😀".into()),Value::Integer(7),Value::Blob(vec![1])]);
+    assert_eq!(execute(&mut reader,"SELECT word FROM public_data WHERE n=1",&[]).1.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Text("row1".into())]);
+    assert_eq!(execute(&mut reader,"SELECT word FROM public_data WHERE n=2",&[]).1.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Text("row2".into())]);
     denied(&mut reader,"SELECT SUM(n) FROM public_data",&[]);
     denied(&mut reader,"SELECT word FROM public_data WHERE n=1 AND word='row1'",&[]);
     denied(&mut reader,"EXPLAIN SELECT word FROM public_data WHERE n=1 AND word='row1'",&[]);
