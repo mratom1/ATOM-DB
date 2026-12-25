@@ -339,6 +339,14 @@ impl RelDb {
         }
         Ok(Self { db })
     }
+    pub fn create_encrypted(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        Ok(Self{db:Db::create_encrypted_mode(path,ps,REL_VERSION,password,key)?})
+    }
+    pub fn open_encrypted(path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        let db=Db::open_encrypted_mode(path,REL_VERSION,password,key)?;
+        if db.m.count>MAX_TABLES{return Err(Error::Corrupt("catalog size"));}
+        Ok(Self{db})
+    }
     pub fn stats(&self) -> Result<crate::Stats> {
         self.db.stats()
     }

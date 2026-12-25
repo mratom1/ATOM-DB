@@ -1,0 +1,248 @@
+//! Authenticated random-access backing storage. Native logical page layout unchanged.
+use crate::{Error, Result, DATA_BASE, HEADER_SLOT, valid_page_size, lock_file};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
+use chacha20poly1305::{XChaCha20Poly1305, KeyInit, XNonce, Tag, aead::AeadInPlace};
+use std::{fs::{File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::Path};
+use zeroize::Zeroizing;
+
+const MAGIC: &[u8;8] = b"ATOMENC1";
+const ENVELOPE: u64 = 4096;
+const OVERHEAD: u64 = 40;
+const HDR_FRAME: u64 = HEADER_SLOT + OVERHEAD;
+const PAGE_BASE: u64 = ENVELOPE + 2 * HDR_FRAME;
+const AUTH_END: usize = ENVELOPE as usize - 16;
+
+fn crypto_error() -> Error { Error::Corrupt("encrypted database authentication failed") }
+fn cipher_for(password: &[u8], key: Option<&[u8;32]>, salt: &[u8]) -> Result<XChaCha20Poly1305> {
+    if password.is_empty() || password.len()>1024 { return Err(Error::Invalid("password length must be 1..1024 bytes")); }
+    let params = Params::new(65_536,3,1,Some(32)).map_err(|_| Error::Invalid("invalid KDF parameters"))?;
+    let mut blocks=Zeroizing::new(Vec::new());
+    let count=params.block_count();
+    blocks.try_reserve_exact(count).map_err(|_| Error::Invalid("insufficient KDF memory"))?;
+    blocks.resize(count,Block::default());
+    let kdf=Argon2::new_with_secret(key.map(|k|&k[..]).unwrap_or(&[]),Algorithm::Argon2id,Version::V0x13,params).map_err(|_| Error::Invalid("invalid KDF secret"))?;
+    let mut derived=Zeroizing::new([0u8;32]);
+    kdf.hash_password_into_with_memory(password,salt,&mut *derived,&mut *blocks).map_err(|_| Error::Invalid("key derivation failed"))?;
+    XChaCha20Poly1305::new_from_slice(&*derived).map_err(|_| Error::Invalid("key size"))
+}
+fn random(bytes:&mut [u8]) -> Result<()> { getrandom::getrandom(bytes).map_err(|_| Error::Invalid("secure randomness unavailable")) }
+
+pub(crate) enum Backing {
+    Plain(File),
+    Encrypted(EncryptedFile),
+}
+pub(crate) struct EncryptedFile {
+    file: File,
+    pos: u64,
+    cipher: XChaCha20Poly1305,
+    identity: [u8;16],
+    mode: u8,
+    ps: u32,
+}
+#[derive(Clone,Copy)]
+struct Location {
+    kind: u8,
+    id: u64,
+    logical: u64,
+    physical: u64,
+    size: usize,
+}
+fn checked_add(a: u64,b:u64)->Result<u64>{a.checked_add(b).ok_or(Error::Corrupt("encrypted offset overflow"))}
+fn checked_mul(a: u64,b:u64)->Result<u64>{a.checked_mul(b).ok_or(Error::Corrupt("encrypted offset overflow"))}
+
+impl EncryptedFile {
+    fn create(mut file: File, mode:u32, ps:u32, password:&[u8], key:Option<&[u8;32]>) -> Result<Self> {
+        if !matches!(mode,1|2)||!valid_page_size(ps){ return Err(Error::Invalid("invalid encrypted database mode/page size")); }
+        let mut h=[0u8;ENVELOPE as usize];
+        h[..8].copy_from_slice(MAGIC);
+        h[8]=mode as u8;
+        h[9]=u8::from(key.is_some());
+        h[12..16].copy_from_slice(&ps.to_le_bytes());
+        // Random KDF salt, file identity, envelope nonce.
+        random(&mut h[16..72])?;
+        let cipher=cipher_for(password,key,&h[16..32])?;
+        let tag=cipher.encrypt_in_place_detached(XNonce::from_slice(&h[48..72]),&h[..AUTH_END],&mut []).map_err(|_|crypto_error())?;
+        h[AUTH_END..].copy_from_slice(&tag);
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&h)?;
+        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:mode as u8,ps})
+    }
+    fn open(mut file:File,expected_mode:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        let mut h=[0;ENVELOPE as usize];
+        file.read_exact(&mut h)?;
+        if &h[..8]!=MAGIC || !matches!(h[8],1|2) || h[9]>1 || h[10..12]!=[0,0] || h[72..AUTH_END].iter().any(|&x|x!=0) {
+            return Err(Error::Corrupt("invalid/unsupported encrypted database envelope"));
+        }
+        let ps=u32::from_le_bytes(h[12..16].try_into().unwrap());
+        if !valid_page_size(ps) || h[9]!=u8::from(key.is_some()) {return Err(crypto_error());}
+        let cipher=cipher_for(password,key,&h[16..32])?;
+        cipher.decrypt_in_place_detached(XNonce::from_slice(&h[48..72]),&h[..AUTH_END],&mut [],Tag::from_slice(&h[AUTH_END..])).map_err(|_|crypto_error())?;
+        if h[8] as u32!=expected_mode {return Err(Error::Invalid("encrypted raw/relational mode mismatch"));}
+        if file.metadata()?.len()<PAGE_BASE {return Err(Error::Corrupt("truncated encrypted superblocks"));}
+        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:h[8],ps})
+    }
+    fn locate(&self,pos:u64)->Result<Location>{
+        if pos<DATA_BASE {
+            let id=pos/HEADER_SLOT;
+            Ok(Location{kind:1,id,logical:id*HEADER_SLOT,physical:ENVELOPE+id*HDR_FRAME,size:HEADER_SLOT as usize})
+        }else{
+            let ps=self.ps as u64;
+            let idx=(pos-DATA_BASE)/ps;
+            Ok(Location{kind:2,id:checked_add(idx,1)?,logical:checked_add(DATA_BASE,checked_mul(idx,ps)?)?,
+                physical:checked_add(PAGE_BASE,checked_mul(idx,ps+OVERHEAD)?)?,size:ps as usize})
+        }
+    }
+    fn aad(&self,l:Location)->[u8;46]{
+        let mut a=[0;46];
+        a[..8].copy_from_slice(MAGIC);
+        a[8..24].copy_from_slice(&self.identity);
+        a[24]=self.mode;
+        a[25]=l.kind;
+        a[26..30].copy_from_slice(&self.ps.to_le_bytes());
+        a[30..38].copy_from_slice(&l.id.to_le_bytes());
+        a[38..46].copy_from_slice(&l.logical.to_le_bytes());
+        a
+    }
+    fn read_block(&mut self,l:Location)->Result<Zeroizing<Vec<u8>>>{
+        let mut block=Zeroizing::new(vec![0u8;l.size+OVERHEAD as usize]);
+        self.file.seek(SeekFrom::Start(l.physical))?;
+        self.file.read_exact(&mut block)?;
+        let (nonce,rest)=block.split_at_mut(24);
+        let (data,tag)=rest.split_at_mut(l.size);
+        self.cipher.decrypt_in_place_detached(XNonce::from_slice(nonce),&self.aad(l),data,Tag::from_slice(tag)).map_err(|_|crypto_error())?;
+        Ok(block)
+    }
+    fn read_exact(&mut self,mut out:&mut [u8])->Result<()> {
+        while !out.is_empty() {
+            let l=self.locate(self.pos)?;
+            let block=self.read_block(l)?;
+            let offset=(self.pos-l.logical) as usize;
+            let n=out.len().min(l.size-offset);
+            out[..n].copy_from_slice(&block[24+offset..24+offset+n]);
+            self.pos=checked_add(self.pos,n as u64)?;
+            out=&mut out[n..];
+        }
+        Ok(())
+    }
+    fn write_all(&mut self,data:&[u8])->Result<()>{
+        let l=self.locate(self.pos)?;
+        if self.pos!=l.logical || data.len()!=l.size {return Err(Error::Invalid("encrypted writes must be full aligned blocks"));}
+        let mut frame=Zeroizing::new(vec![0u8;l.size+OVERHEAD as usize]);
+        let (nonce,rest)=frame.split_at_mut(24);
+        random(nonce)?; // new random nonce every write, including aborted/reused page IDs and alternating headers
+        let (body,tag)=rest.split_at_mut(l.size);
+        body.copy_from_slice(data);
+        let auth=self.cipher.encrypt_in_place_detached(XNonce::from_slice(nonce),&self.aad(l),body).map_err(|_|crypto_error())?;
+        tag.copy_from_slice(&auth);
+        self.file.seek(SeekFrom::Start(l.physical))?;
+        self.file.write_all(&frame)?;
+        self.pos=checked_add(self.pos,data.len() as u64)?;
+        Ok(())
+    }
+    fn logical_len(&self)->Result<u64>{
+        let actual=self.file.metadata()?.len();
+        if actual<PAGE_BASE{return Err(Error::Corrupt("truncated encrypted superblocks"));}
+        // Ignore incomplete uncommitted physical tail; caller compares with committed logical range.
+        checked_add(DATA_BASE,checked_mul((actual-PAGE_BASE)/(self.ps as u64+OVERHEAD),self.ps as u64)?)
+    }
+}
+impl Backing {
+    pub(crate) fn create_plain(path:&Path)->Result<Self>{
+        let f=OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+        lock_file(&f)?;
+        Ok(Self::Plain(f))
+    }
+    pub(crate) fn open_plain(path:&Path)->Result<Self>{
+        let mut f=OpenOptions::new().read(true).write(true).open(path)?;
+        lock_file(&f)?;
+        let mut magic=[0u8;8];
+        f.read_exact(&mut magic)?;
+        if &magic==MAGIC{return Err(Error::Invalid("encrypted database requires explicit credentials"));}
+        f.seek(SeekFrom::Start(0))?;
+        Ok(Self::Plain(f))
+    }
+    pub(crate) fn create_encrypted(path:&Path,mode:u32,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        let mut opts=OpenOptions::new(); opts.read(true).write(true).create_new(true);
+        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+        let f=opts.open(path)?;
+        Self::init_encrypted(f,mode,ps,password,key)
+    }
+    pub(crate) fn init_encrypted(f:File,mode:u32,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        lock_file(&f)?;
+        Ok(Self::Encrypted(EncryptedFile::create(f,mode,ps,password,key)?))
+    }
+    pub(crate) fn open_encrypted(path:&Path,mode:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        let f=OpenOptions::new().read(true).write(true).open(path)?;
+        lock_file(&f)?;
+        Ok(Self::Encrypted(EncryptedFile::open(f,mode,password,key)?))
+    }
+    pub(crate) fn raw(&self)->&File{match self{Self::Plain(f)=>f,Self::Encrypted(f)=>&f.file}}
+    pub(crate) fn encrypted(&self)->bool{matches!(self,Self::Encrypted(_))}
+    pub(crate) fn expected_page_size(&self)->Option<u32>{match self{Self::Plain(_)=>None,Self::Encrypted(f)=>Some(f.ps)}}
+    pub(crate) fn seek(&mut self,pos:SeekFrom)->Result<u64>{
+        match self{Self::Plain(f)=>Ok(f.seek(pos)?),Self::Encrypted(f)=>match pos{SeekFrom::Start(p)=>{f.pos=p;Ok(p)},_=>Err(Error::Invalid("unsupported encrypted seek"))}}
+    }
+    pub(crate) fn read_exact(&mut self,out:&mut [u8])->Result<()>{
+        match self{Self::Plain(f)=>Ok(f.read_exact(out)?),Self::Encrypted(f)=>f.read_exact(out)}
+    }
+    pub(crate) fn write_all(&mut self,data:&[u8])->Result<()>{
+        match self{Self::Plain(f)=>Ok(f.write_all(data)?),Self::Encrypted(f)=>f.write_all(data)}
+    }
+    pub(crate) fn logical_len(&self)->Result<u64>{match self{Self::Plain(f)=>Ok(f.metadata()?.len()),Self::Encrypted(f)=>f.logical_len()}}
+    pub(crate) fn physical_len(&self)->Result<u64>{Ok(self.raw().metadata()?.len())}
+    pub(crate) fn sync_data(&self)->Result<()>{Ok(self.raw().sync_data()?)}
+    pub(crate) fn sync_all(&self)->Result<()>{Ok(self.raw().sync_all()?)}
+}
+
+/// Converts an authenticated native snapshot byte stream into the random-access
+/// encrypted representation. No decrypted database file is created.
+pub(crate) struct SnapshotWriter<'a> {
+    pending: Zeroizing<Vec<u8>>,
+    file: Option<File>,
+    backing: Option<Backing>,
+    mode: u32,
+    password: &'a [u8],
+    key: Option<&'a [u8;32]>,
+    bytes: u64,
+}
+impl<'a> SnapshotWriter<'a> {
+    pub(crate) fn new(file:File,mode:u32,password:&'a [u8],key:Option<&'a [u8;32]>)->Self {
+        Self{pending:Zeroizing::new(Vec::with_capacity(65536)),file:Some(file),backing:None,mode,password,key,bytes:0}
+    }
+    fn feed(&mut self, mut data:&[u8])->Result<()> {
+        while !data.is_empty() {
+            let size=if self.bytes<DATA_BASE{HEADER_SLOT as usize}
+                else{self.backing.as_ref().and_then(Backing::expected_page_size).ok_or(Error::Corrupt("missing snapshot page size"))? as usize};
+            let n=data.len().min(size-self.pending.len());
+            self.pending.extend_from_slice(&data[..n]);
+            data=&data[n..];
+            if self.pending.len()==size {
+                if self.backing.is_none(){
+                    let m=crate::decode_header(&self.pending)?;
+                    if m.version!=self.mode{return Err(Error::Corrupt("snapshot mode mismatch"));}
+                    let f=self.file.take().ok_or(Error::Corrupt("missing snapshot file"))?;
+                    self.backing=Some(Backing::init_encrypted(f,self.mode,m.ps,self.password,self.key)?);
+                }
+                let backing=self.backing.as_mut().unwrap();
+                backing.write_all(&self.pending)?;
+                self.bytes=checked_add(self.bytes,self.pending.len() as u64)?;
+                use zeroize::Zeroize;
+                self.pending.as_mut_slice().zeroize();
+                self.pending.clear();
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn finish(mut self,expected:u64)->Result<()>{
+        if self.bytes!=expected || !self.pending.is_empty(){return Err(Error::Corrupt("incomplete encrypted snapshot"));}
+        self.backing.take().ok_or(Error::Corrupt("missing encrypted snapshot"))?.sync_all()?;
+        Ok(())
+    }
+}
+impl Write for SnapshotWriter<'_> {
+    fn write(&mut self,buf:&[u8])->std::io::Result<usize>{
+        self.feed(buf).map_err(std::io::Error::other)?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self)->std::io::Result<()>{Ok(())}
+}

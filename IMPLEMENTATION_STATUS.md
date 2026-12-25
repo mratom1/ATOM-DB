@@ -43,3 +43,6 @@ Tested on Linux x86_64 with Rust 1.90.0: 2 unit + 12 integration passed (one ign
 
 ## Security upgrade checkpoint (unreleased 0.4.0)
 Independent raw/relational full encrypted backup, authentication-only verification and non-destructive restore implemented in src/backup.rs; CLI and dedicated tests added. Existing database file format unchanged. See BACKUP_FORMAT.md and SECURITY_UPGRADE_CHECKLIST.md for framing and the complete audit/remaining gates. Tests are only marked as verified in the dated test report after they execute.
+
+## Opt-in live page encryption checkpoint (unreleased 0.4.0)
+Actual random-access encrypted backing and raw/relational create/open, offline encrypted copy/rekey, encrypted-origin backup/restore, no plaintext fallback, CLI prefix, tests and paired benchmark example. Legacy v1/v2 unchanged. See LIVE_ENCRYPTION_FORMAT.md for remaining threat-model and recovery limitations; test results only in LIVE_ENCRYPTION_TEST_REPORT.md.

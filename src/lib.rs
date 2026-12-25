@@ -1,11 +1,16 @@
 //! Independent, copy-on-write, page-based embedded record store.
 //! Experimental format v1; see STORAGE_FORMAT.md and KNOWN_LIMITATIONS.md.
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::fs::File;
+#[cfg(test)]
+use std::fs::OpenOptions;
+use std::io::{self, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 pub mod backup;
+mod encrypted_file;
+pub mod encryption;
+use encrypted_file::Backing;
 pub mod compact;
 pub mod record_stream;
 pub mod relational;
@@ -392,7 +397,7 @@ fn decode_page(b: &[u8], id: u64) -> Result<Page> {
 
 /// One embedded database handle, exclusive OS file lock. No network or hidden engine.
 pub struct Db {
-    file: File,
+    file: Backing,
     m: Meta,
     poisoned: bool,
     header_degraded: bool,
@@ -412,7 +417,9 @@ pub struct Stats {
     pub page_count: u64,
     pub record_count: u64,
     pub committed_bytes: u64,
-    pub file_bytes: u64,
+    pub file_bytes: u64, // logical native format bytes
+    pub physical_file_bytes: u64,
+    pub encrypted: bool,
     pub header_degraded: bool,
     pub cached_pages: usize,
     pub cache_hits: u64,
@@ -428,12 +435,18 @@ impl Db {
                 "page size must be 4096, 8192, 16384, 32768 or 65536",
             ));
         }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        lock_file(&file)?;
+        let file = Backing::create_plain(path.as_ref())?;
+        Self::create_on(file,page_size,version)
+    }
+    pub fn create_encrypted(path: impl AsRef<Path>, page_size:u32, password:&[u8], key_file:Option<&[u8;32]>) -> Result<Self> {
+        Self::create_encrypted_mode(path,page_size,VERSION,password,key_file)
+    }
+    fn create_encrypted_mode(path:impl AsRef<Path>,page_size:u32,version:u32,password:&[u8],key_file:Option<&[u8;32]>) ->Result<Self>{
+        if !valid_page_size(page_size)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid page size or password length"));}
+        let file=Backing::create_encrypted(path.as_ref(),version,page_size,password,key_file)?;
+        Self::create_on(file,page_size,version)
+    }
+    fn create_on(mut file:Backing,page_size:u32,version:u32)->Result<Self>{
         let m = Meta {
             version,
             generation: 0,
@@ -464,8 +477,15 @@ impl Db {
         Self::open_mode(path, VERSION)
     }
     fn open_mode(path: impl AsRef<Path>, version: u32) -> Result<Self> {
-        let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-        lock_file(&file)?;
+        Self::open_on(Backing::open_plain(path.as_ref())?,version)
+    }
+    pub fn open_encrypted(path:impl AsRef<Path>,password:&[u8],key_file:Option<&[u8;32]>)->Result<Self>{
+        Self::open_encrypted_mode(path,VERSION,password,key_file)
+    }
+    fn open_encrypted_mode(path:impl AsRef<Path>,version:u32,password:&[u8],key_file:Option<&[u8;32]>)->Result<Self>{
+        Self::open_on(Backing::open_encrypted(path.as_ref(),version,password,key_file)?,version)
+    }
+    fn open_on(mut file:Backing,version:u32)->Result<Self>{
         let mut b = vec![0; HEADER_SLOT as usize];
         let mut headers = Vec::new();
         for slot in 0..2 {
@@ -475,6 +495,7 @@ impl Db {
                 Ok(m) if m.generation == 0 || m.generation % 2 == slot => headers.push(m),
                 Ok(_) => return Err(Error::Corrupt("header slot generation")),
                 Err(Error::Invalid(s)) => return Err(Error::Invalid(s)),
+                Err(e) if file.encrypted() => return Err(e),
                 Err(_) => {}
             }
         }
@@ -487,7 +508,8 @@ impl Db {
                 "database mode mismatch; raw v1 vs relational v2",
             ));
         }
-        if file.metadata()?.len() < end_offset(m.pages, m.ps)? {
+        if file.expected_page_size().is_some_and(|ps| ps!=m.ps) { return Err(Error::Corrupt("encrypted envelope page size mismatch")); }
+        if file.logical_len()? < end_offset(m.pages, m.ps)? {
             return Err(Error::Corrupt("committed file truncated"));
         }
         if headers
@@ -647,7 +669,9 @@ impl Db {
             page_count: self.m.pages,
             record_count: self.m.count,
             committed_bytes: end_offset(self.m.pages, self.m.ps)?,
-            file_bytes: self.file.metadata()?.len(),
+            file_bytes: self.file.logical_len()?,
+            physical_file_bytes: self.file.physical_len()?,
+            encrypted: self.file.encrypted(),
             header_degraded: self.header_degraded,
             cached_pages: self.cache.len(),
             cache_hits: self.cache_hits,
@@ -1407,6 +1431,6 @@ impl Drop for Db {
     fn drop(&mut self) {
         // Release the advisory lock explicitly even if a concurrently launched
         // child temporarily inherited the file description before exec.
-        let _ = unlock_file(&self.file);
+        let _ = unlock_file(self.file.raw());
     }
 }

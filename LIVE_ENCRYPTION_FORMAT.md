@@ -1,0 +1,40 @@
+# ATOM DB opt-in authenticated random-access database format (development)
+Engine release remains unreleased 0.4.0. Native raw format v1 and relational v2 bytes remain independently readable/writable through the old plaintext APIs. The new outer backing format uses the same .atomdb extension and distinct magic ATOMENC1. It is inspired by Chunk Locker's per-chunk authenticated encryption and optional external key concept, **not** binary-compatible with the user's .atom container. Unlike sequential .atom archives, a point lookup reads only its needed 4–64 KiB database pages. No password-attempt counter or automatic destruction.
+
+## Envelope
+Fixed 4096-byte prefix. All integer fields little-endian. Byte 0..8 magic ATOMENC1; byte 8 native mode (1 raw, 2 relational); byte 9 key-file required flag; bytes 10–11 reserved zero; bytes 12–15 native page size (4096, 8192, 16384, 32768 or 65536). Bytes 16–31 random Argon2id salt; 32–47 random file identity; 48–71 random 24-byte envelope nonce. Bytes 72..4080 zero/reserved, last 16 bytes detached Poly1305 tag over empty plaintext, with all preceding envelope bytes as associated data. Argon2id v1.3 m=65,536 KiB, t=3, p=1, 32-byte key, exact password bytes (1–1024), optional exact 32-byte external key file passed as Argon2 secret. No attacker-chosen KDF parameters or custom cryptographic primitives.
+
+## Frame layout
+Each frame = independently generated random 24-byte nonce || ciphertext (same length as logical block) || 16-byte tag. XChaCha20-Poly1305. All nonce generation failures stop the write. Fresh random nonces on every write including reused IDs after abort and alternate superblock writes; nonce collision probability is not zero but negligible for appropriate RNG and file lifetimes. No counter rollback/reuse issue.
+
+- Physical offset 4096: authenticated logical 4096-byte superblock slot 0, physical length 4136.
+- Physical offset 8232: authenticated logical 4096-byte superblock slot 1, physical length 4136.
+- Physical offset 12368: data page 1; page `i` physical offset = 12368 + (i-1)*(page_size+40), checked u64 arithmetic. Logical offset = 8192 + (i-1)*page_size, unchanged native format.
+- Frame AAD exactly 46 bytes: magic (8), file identity (16), mode (1), block kind (1; 1 superblock, 2 page), page size u32 (4), slot ID (0/1) or page ID (1+) u64 (8), logical offset u64 (8).
+- Offset/length calculations checked; no whole-database scanning for open or point lookup. A read of one page requires its independent authentication. Existing logical tree checks and CRC retain accidental corruption detection but AEAD is the authentication mechanism.
+- Stats.file_bytes and Stats.committed_bytes remain logical native bytes; Stats.physical_file_bytes is physical bytes on disk, including encrypted envelope/frame overhead and any uncommitted tail; Stats.encrypted indicates backing. Incomplete uncommitted physical data tail ignored by logical length floor; committed truncation rejected.
+- Existing COW commit ordering remains: encrypt/write private pages, sync data, encrypt/write alternate header, sync all, acknowledge. If an encrypted superblock is torn or fails authentication, normal open refuses entire file instead of silently accepting an older snapshot. Explicit recovery of surviving authenticated header to a new target is not yet implemented. Abrupt process abort before publication of a new superblock preserves old committed tree in the tested case.
+
+## API/CLI
+Rust: Db::create_encrypted / Db::open_encrypted and corresponding relational methods, same CRUD/SQL and transaction APIs; encryption::copy_raw / copy_relational (verified offline copy to new encrypted file, also works with already encrypted source for offline rekey), backup::raw / relational support encrypted open handle, backup::restore_encrypted directly publishes encrypted snapshot. Source preserved; destination must not exist. No plaintext intermediate database generated during these copy/restore operations. Copies include earlier committed pages, not secure deletion or compaction.
+
+CLI examples (password/key files contain exact bytes, protect permissions; never include passwords as arguments):
+```
+atomdb --encrypted DB_PASSWORD_FILE [--key-file DB_KEY_FILE] create private.atomdb 4096
+atomdb --encrypted DB_PASSWORD_FILE [--key-file DB_KEY_FILE] put private.atomdb 1 VALUE
+atomdb --encrypted DB_PASSWORD_FILE [--key-file DB_KEY_FILE] get private.atomdb 1
+atomdb --encrypted DB_PASSWORD_FILE [--key-file DB_KEY_FILE] rel-create relational.atomdb 8192
+atomdb --encrypted DB_PASSWORD_FILE [--key-file DB_KEY_FILE] sql relational.atomdb "SELECT * FROM notes;"
+atomdb --encrypted DB_PASSWORD_FILE [--key-file DB_KEY_FILE] encrypt-copy plain.atomdb new.atomdb
+atomdb --encrypted DB_PASSWORD_FILE [--key-file DB_KEY_FILE] rel-encrypt-copy plain-rel.atomdb new-rel.atomdb
+atomdb --encrypted DB_PASSWORD_FILE [--key-file DB_KEY_FILE] backup private.atomdb archive.atomenc ARCHIVE_PASSWORD_FILE [ARCHIVE_KEY_FILE]
+atomdb --encrypted DB_PASSWORD_FILE [--key-file DB_KEY_FILE] restore restored.atomdb archive.atomenc ARCHIVE_PASSWORD_FILE [ARCHIVE_KEY_FILE]
+```
+Bracketed arguments optional, do not type brackets. Existing .atomenc backup format remains readable; byte 10 now records authenticated encrypted-origin flag (0 old plaintext-source archives, 1 protected source). Older release rejects new flag safely. A protected-origin archive refuses plaintext restore even with valid password; requires direct encrypted restoration. Plaintext compact and record-stream export refuse encrypted source; encrypted compaction and explicit declassification export not implemented. Plaintext old open rejects new protected envelope.
+
+## Threat model and explicit limitations
+- Protecting data at rest against unauthorized read/write and accidental corruption when DB/credentials are closed; encrypted pages, overflow, indexes, table catalog, COW staged disk pages and superblocks. Metadata (mode, page size, presence of key file, approximate file size and write patterns) is visible. Password guesses offline are possible; strong password/independent key necessary. No destructive attempt counter.
+- Authentication rejects modifications, frame swaps between identities/types/slots/page IDs, damaged/truncated committed files and wrong password/key. It cannot prevent replay of a **previous valid same-position frame** or a whole previously authenticated file without trusted external state or a cryptographically committed tree root (not implemented). Adversarial rollback/replay resistance is not claimed. A valid frame from an aborted reused page ID could be replayed; COW normal crash semantics remain distinct from active tampering.
+- Process memory, caches, SQL query results, clipboard, CLI output and script files are plaintext by design; OS swap/core dumps/privileged process inspection outside scope. The cipher/KDF buffers and encrypted snapshot writer's staging are zeroized using established library; not a guarantee of complete process memory erasure. Encrypted CLI intentionally prints requested values (hex/text); no internal secret logging. Keep passwords/key files secured and never store production secrets in source.
+- Advisory/exclusive file lock prevents cooperating access; Windows mandatory lock prevents second raw file handle writes, Linux advisory does not. An attacker with OS/kernel/root access, credentials or runtime code execution is outside threat model. No automatic repair or downgrade. New-file directory entry durability, real power-cut/torn-sector behavior, cross-platform comprehensive tests, hostile-file fuzzing and independent cryptographic review remain pending.
+- Archived snapshots and migration retain historical committed pages (encrypted). Encrypted compaction, online key rotation, anchored rollback protection, WAL/MVCC, server TLS/RBAC/audit/rate limiting, complete resource limits and distributed infrastructure remain pending. Offline copy-rekey uses independent random salt/file identity, old file remains encrypted under old credentials; retiring old copies is a separate explicit operation.

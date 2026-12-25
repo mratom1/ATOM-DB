@@ -12,6 +12,7 @@ fn checksum(parts: &[&[u8]]) -> u32 {
 /// Write a versioned plaintext record stream, in ascending key order. No encryption.
 /// Caller controls output file, flush and durability; a partial stream will not import.
 pub fn export(db: &mut Db, mut w: impl Write) -> Result<u64> {
+    if db.stats()?.encrypted {return Err(Error::Invalid("plaintext export of encrypted database disabled"));}
     let count = db.check()?;
     let header = count.to_le_bytes();
     w.write_all(MAGIC)?;

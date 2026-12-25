@@ -25,6 +25,7 @@ impl Drop for OwnedTemp {
 pub fn copy_to_new(source: &mut Db, destination: impl AsRef<Path>) -> Result<CompactReport> {
     let dest = destination.as_ref();
     let stats = source.stats()?;
+    if stats.encrypted { return Err(Error::Invalid("encrypted compaction not implemented; refusing plaintext downgrade")); }
     if stats.header_degraded {
         return Err(Error::Corrupt(
             "degraded source header; explicit recovery required",

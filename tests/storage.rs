@@ -370,9 +370,26 @@ fn cache_cannot_hide_corruption_from_check() {
     let end = db.stats().unwrap().committed_bytes;
     let mut f = OpenOptions::new().write(true).open(&p.0).unwrap();
     f.seek(SeekFrom::Start(end - 200)).unwrap();
-    f.write_all(b"bad").unwrap();
-    f.sync_all().unwrap();
-    assert!(matches!(db.check(), Err(Error::Corrupt(_))));
+    #[cfg(not(windows))]
+    {
+        f.write_all(b"bad").unwrap();
+        f.sync_all().unwrap();
+        assert!(matches!(db.check(), Err(Error::Corrupt(_))));
+    }
+    #[cfg(windows)]
+    {
+        // The Windows mandatory byte-range lock blocks a second handle's write.
+        assert_eq!(f.write_all(b"bad").unwrap_err().raw_os_error(), Some(33));
+        assert_eq!(db.check().unwrap(), 1);
+        drop(f);
+        drop(db);
+        let mut unlocked = OpenOptions::new().write(true).open(&p.0).unwrap();
+        unlocked.seek(SeekFrom::Start(end - 200)).unwrap();
+        unlocked.write_all(b"bad").unwrap();
+        unlocked.sync_all().unwrap();
+        drop(unlocked);
+        assert!(matches!(Db::open(&p.0), Err(Error::Corrupt(_))));
+    }
 }
 #[test]
 fn compact_exact_copy_reclaims_obsolete_pages_and_preserves_source() {
@@ -398,15 +415,18 @@ fn compact_exact_copy_reclaims_obsolete_pages_and_preserves_source() {
         }
         t.commit().unwrap();
     }
+    drop(src);
     let before = fs::read(&a.0).unwrap();
+    let mut src = Db::open(&a.0).unwrap();
     let r = atomdb::compact::copy_to_new(&mut src, &b.0).unwrap();
     assert_eq!(r.records, 150);
     assert!(r.destination_bytes < r.source_bytes);
-    assert_eq!(fs::read(&a.0).unwrap(), before);
     assert!(matches!(
         atomdb::compact::copy_to_new(&mut src, &b.0),
         Err(Error::Exists)
     ));
+    drop(src);
+    assert_eq!(fs::read(&a.0).unwrap(), before);
     let mut dst = Db::open(&b.0).unwrap();
     let out: BTreeMap<_, _> = dst.cursor().unwrap().map(Result::unwrap).collect();
     assert_eq!(out, refmap);
@@ -428,12 +448,17 @@ fn compact_empty_and_nonoverwriting_and_corrupt_source() {
     assert!(atomdb::compact::copy_to_new(&mut src, &b.0).is_err());
     assert_eq!(fs::read(&b.0).unwrap(), original);
     assert!(atomdb::compact::copy_to_new(&mut src, &a.0).is_err());
-    src.put(1, b"test").unwrap();
+    src.put(1, &vec![7; 7000]).unwrap();
     let end = src.stats().unwrap().committed_bytes;
+    // The last page is the root leaf, and the preceding page is a reachable blob.
+    // Corrupt the blob only while unlocked, so open succeeds but full copy-check fails.
+    drop(src);
     let mut f = OpenOptions::new().write(true).open(&a.0).unwrap();
-    f.seek(SeekFrom::Start(end - 100)).unwrap();
+    f.seek(SeekFrom::Start(end - 4096 - 100)).unwrap();
     f.write_all(b"bad").unwrap();
     f.sync_all().unwrap();
+    drop(f);
+    let mut src = Db::open(&a.0).unwrap();
     assert!(atomdb::compact::copy_to_new(&mut src, &c.0).is_err());
     assert!(!c.0.exists());
 }

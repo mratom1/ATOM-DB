@@ -25,3 +25,5 @@ Relational example: `target/release/atomdb rel-create relational.atomdb` then `t
 The actual 0.4.0 core is an independently implemented Rust embedded engine, CLI, basic relational SQL subset, tests, benchmarks and CI. This checkout has no server/network protocol, distributed cluster, Studio GUI or SDK wrappers; these are roadmap items, not implemented code. See KNOWN_LIMITATIONS.md. The Android dictionary consumer is delivered separately. This source archive does not contain a Git remote or a separate open-source license; its publication/access is controlled by its owner.
 
 Authenticated offline full backup: see BACKUP_FORMAT.md for CLI and SDK. Do not use plaintext live databases for sensitive information or treat this development build as production-ready.
+
+Opt-in live encrypted databases: see LIVE_ENCRYPTION_FORMAT.md and use the CLI prefix `--encrypted PASSWORD_FILE [--key-file KEY_FILE]` before create/open/SQL/backup/restore commands. Explicit offline copy migration preserves the original. No production security claim.

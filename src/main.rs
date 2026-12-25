@@ -111,11 +111,50 @@ fn bench(path: &str, n: u64, batch: u64, queries: u64) -> atomdb::Result<()> {
     );
     Ok(())
 }
-fn run(a: &[String]) -> atomdb::Result<()> {
+struct Secrets {
+    password: zeroize::Zeroizing<Vec<u8>>,
+    key: Option<zeroize::Zeroizing<[u8;32]>>,
+}
+impl Secrets {
+    fn read(password_file:&str,key_file:Option<&str>)->atomdb::Result<Self>{
+        use std::io::Read;
+        use zeroize::Zeroizing;
+        let mut password=Zeroizing::new(Vec::with_capacity(1025));
+        std::fs::File::open(password_file)?.take(1025).read_to_end(&mut password)?;
+        if password.is_empty()||password.len()>1024{return Err(invalid("password file must contain 1..1024 exact bytes"));}
+        let key=if let Some(name)=key_file{
+            let mut key=Zeroizing::new([0;32]);
+            let mut f=std::fs::File::open(name)?;
+            f.read_exact(&mut *key)?;
+            let mut extra=Zeroizing::new([0u8;1]);
+            if f.read(&mut *extra)?!=0{return Err(invalid("key file must contain exactly 32 bytes"));}
+            Some(key)
+        }else{None};
+        Ok(Self{password,key})
+    }
+    fn key(&self)->Option<&[u8;32]>{self.key.as_ref().map(|k|&**k)}
+}
+fn run(a:&[String])->atomdb::Result<()>{
+    if a.get(1).map(String::as_str)==Some("--encrypted"){
+        let password=arg(a,2)?;
+        let with_key=a.get(3).map(String::as_str)==Some("--key-file");
+        let key=if with_key{Some(arg(a,4)?)}else{None};
+        let secrets=Secrets::read(password,key)?;
+        let mut shortened=vec![a[0].clone()];
+        shortened.extend_from_slice(a.get(if with_key{5..}else{3..}).ok_or(invalid("missing encrypted command"))?);
+        run_command(&shortened,Some(&secrets))
+    }else{run_command(a,None)}
+}
+fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
+    let open_raw=|file:&str| match live {Some(s)=>Db::open_encrypted(file,&s.password,s.key()),None=>Db::open(file)};
+    let create_raw=|file:&str,ps:u32| match live{Some(s)=>Db::create_encrypted(file,ps,&s.password,s.key()),None=>Db::create(file,ps)};
+    let open_rel=|file:&str| match live{Some(s)=>atomdb::relational::RelDb::open_encrypted(file,&s.password,s.key()),None=>atomdb::relational::RelDb::open(file)};
+    let create_rel=|file:&str,ps:u32| match live{Some(s)=>atomdb::relational::RelDb::create_encrypted(file,ps,&s.password,s.key()),None=>atomdb::relational::RelDb::create(file,ps)};
+
     let cmd = arg(a, 1)?;
     if cmd == "help" || cmd == "--help" {
         println!(
-            "ATOM DB 0.4.0 (experimental)\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
+            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
         );
         return Ok(());
     }
@@ -125,37 +164,37 @@ fn run(a: &[String]) -> atomdb::Result<()> {
     }
     match cmd {
         "backup" | "rel-backup" | "restore" | "verify-backup" => {
-            use std::io::Read;
-            use zeroize::Zeroizing;
             let verify = cmd == "verify-backup";
             let offset = if verify { 0 } else { 1 };
             if a.len() != 4+offset && a.len() != 5+offset {
                 return Err(invalid("expected database, archive, password file and optional key file"));
             }
             let archive = if verify { file } else { arg(a,3)? };
-            let mut password = Zeroizing::new(Vec::with_capacity(1025));
-            std::fs::File::open(arg(a, 3+offset)?)?.take(1025).read_to_end(&mut password)?;
-            if password.is_empty() || password.len() > 1024 {
-                return Err(invalid("password file must contain 1..1024 exact bytes"));
-            }
-            let mut key = Zeroizing::new([0;32]);
-            let key_file = if let Some(name) = a.get(4+offset) {
-                let mut f = std::fs::File::open(name)?;
-                f.read_exact(&mut *key)?;
-                let mut extra = Zeroizing::new([0u8;1]);
-                if f.read(&mut *extra)? != 0 { return Err(invalid("key file must contain exactly 32 bytes")); }
-                Some(&*key)
-            } else { None };
+            let credentials=Secrets::read(arg(a,3+offset)?,a.get(4+offset).map(String::as_str))?;
+            let password=&credentials.password;
+            let key_file=credentials.key();
             if verify {
                 let (mode, bytes) = atomdb::backup::verify(archive, &password, key_file)?;
                 println!("verified_backup_format={mode} database_bytes={bytes}");
                 return Ok(());
             }
             let result = match cmd {
-                "backup" => atomdb::backup::raw(&mut Db::open(file)?, archive, &password, key_file)?,
-                "rel-backup" => atomdb::backup::relational(&mut atomdb::relational::RelDb::open(file)?, archive, &password, key_file)?,
-                _ => atomdb::backup::restore(archive, file, &password, key_file)?,
+                "backup" => atomdb::backup::raw(&mut open_raw(file)?, archive, &password, key_file)?,
+                "rel-backup" => atomdb::backup::relational(&mut open_rel(file)?, archive, &password, key_file)?,
+                _ => match live{
+                   Some(s)=>atomdb::backup::restore_encrypted(archive,file,password,key_file,&s.password,s.key())?,
+                   None=>atomdb::backup::restore(archive,file,password,key_file)?,
+                },
             };
+            println!("{result:#?}");
+        }
+        "encrypt-copy" | "rel-encrypt-copy" => {
+            let s=live.ok_or(invalid("encrypted prefix required for destination credentials"))?;
+            let dest=arg(a,3)?;
+            if Path::new(dest).extension().and_then(|s|s.to_str())!=Some("atomdb"){return Err(invalid("expected .atomdb destination"));}
+            let result=if cmd=="encrypt-copy"{
+                atomdb::encryption::copy_raw(&mut Db::open(file)?,dest,&s.password,s.key())?
+            }else{atomdb::encryption::copy_relational(&mut atomdb::relational::RelDb::open(file)?,dest,&s.password,s.key())?};
             println!("{result:#?}");
         }
         "rel-create" => {
@@ -165,17 +204,17 @@ fn run(a: &[String]) -> atomdb::Result<()> {
                 .transpose()
                 .map_err(|_| invalid("page size"))?
                 .unwrap_or(4096);
-            atomdb::relational::RelDb::create(file, ps)?;
+            create_rel(file,ps)?;
             println!("created relational database {file}");
         }
         "rel-check" => {
-            let mut db = atomdb::relational::RelDb::open(file)?;
+            let mut db = open_rel(file)?;
             let (t, r) = db.check()?;
             println!("verified_tables={t} verified_rows={r}");
         }
         "sql" | "sql-file" => {
             use std::io::Read;
-            let mut db = atomdb::relational::RelDb::open(file)?;
+            let mut db = open_rel(file)?;
             let script = if cmd == "sql" {
                 arg(a, 3)?.to_owned()
             } else {
@@ -234,18 +273,18 @@ fn run(a: &[String]) -> atomdb::Result<()> {
                 .transpose()
                 .map_err(|_| invalid("page size"))?
                 .unwrap_or(4096);
-            Db::create(file, ps)?;
+            create_raw(file,ps)?;
             println!("created {file}");
         }
         "import" => {
             let src = std::fs::File::open(arg(a, 3)?)?;
-            let mut db = Db::create(file, 4096)?;
+            let mut db = create_raw(file,4096)?;
             let n = atomdb::record_stream::import(&mut db, io::BufReader::new(src))?;
             println!("imported_records={n}");
         }
-        "bench" => bench(file, num(a.get(3))?, num(a.get(4))?, num(a.get(5))?)?,
+        "bench" => {if live.is_some(){return Err(invalid("encrypted benchmark CLI not implemented"));} bench(file, num(a.get(3))?, num(a.get(4))?, num(a.get(5))?)?;},
         _ => {
-            let mut db = Db::open(file)?;
+            let mut db = open_raw(file)?;
             if db.stats()?.header_degraded {
                 eprintln!(
                     "WARNING: only one valid superblock; prior snapshot may have been recovered; inspect/backup before writing."
@@ -277,6 +316,7 @@ fn run(a: &[String]) -> atomdb::Result<()> {
                     }
                 }
                 "export" => {
+                    if db.stats()?.encrypted{return Err(invalid("plaintext export of encrypted database disabled"));}
                     if db.stats()?.header_degraded {
                         return Err(invalid(
                             "degraded header; use Rust API after explicit recovery decision",

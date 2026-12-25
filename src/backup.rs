@@ -35,11 +35,12 @@ fn derive(h: &[u8; HEADER], password: &[u8], key_file: Option<&[u8; 32]>) -> Res
     kdf.hash_password_into_with_memory(password, &h[12..28], &mut *key, &mut *blocks).map_err(|_| Error::Invalid("key derivation failed"))?;
     XChaCha20Poly1305::new_from_slice(&*key).map_err(|_| Error::Invalid("key size"))
 }
-fn header(mode: u8, key_file: Option<&[u8; 32]>, len: u64) -> Result<[u8; HEADER]> {
+fn header(mode: u8, key_file: Option<&[u8; 32]>, len: u64, encrypted_origin:bool) -> Result<[u8; HEADER]> {
     let mut h = [0u8; HEADER];
     h[..8].copy_from_slice(MAGIC);
     h[8] = mode;
     h[9] = u8::from(key_file.is_some());
+    h[10] = u8::from(encrypted_origin);
     getrandom::getrandom(&mut h[12..44]).map_err(|_| Error::Invalid("secure randomness unavailable"))?;
     h[44..52].copy_from_slice(&len.to_le_bytes());
     Ok(h)
@@ -55,15 +56,15 @@ fn nonce_and_aad(h: &[u8; HEADER], index: u64, len: usize, last: bool) -> ([u8; 
     aad[HEADER+12] = u8::from(last);
     (nonce, aad)
 }
-fn parent_of(path: &Path) -> &Path { path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")) }
-fn require_new(path: &Path) -> Result<()> {
+pub(crate) fn parent_of(path: &Path) -> &Path { path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")) }
+pub(crate) fn require_new(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => Err(Error::Invalid("backup/restore destination already exists")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.into()),
     }
 }
-fn publish(tmp: tempfile::TempPath, path: &Path) -> Result<()> {
+pub(crate) fn publish(tmp: tempfile::TempPath, path: &Path) -> Result<()> {
     tmp.persist_noclobber(path).map_err(|e| Error::Io(e.error))?;
     #[cfg(unix)]
     File::open(parent_of(path))?.sync_all()?;
@@ -73,7 +74,7 @@ fn write_backup(db: &mut Db, records: u64, dest: &Path, password: &[u8], key_fil
     let stats = db.stats()?;
     if stats.header_degraded { return Err(Error::Corrupt("backup requires healthy headers")); }
     require_new(dest)?;
-    let h = header(stats.format_version as u8, key_file, stats.committed_bytes)?;
+    let h = header(stats.format_version as u8, key_file, stats.committed_bytes, stats.encrypted)?;
     let cipher = derive(&h, password, key_file)?;
     let mut tmp = NamedTempFile::new_in(parent_of(dest))?;
     tmp.write_all(&h)?;
@@ -116,7 +117,7 @@ pub fn relational(db: &mut RelDb, dest: impl AsRef<Path>, password: &[u8], key_f
 fn parse_header(file: &mut File) -> Result<[u8; HEADER]> {
     let mut h = [0u8; HEADER];
     file.read_exact(&mut h)?;
-    if &h[..8] != MAGIC || !matches!(h[8], 1 | 2) || h[9] > 1 || h[10..12] != [0,0] { return Err(Error::Corrupt("unsupported backup header")); }
+    if &h[..8] != MAGIC || !matches!(h[8], 1 | 2) || h[9] > 1 || h[10] > 1 || h[11] != 0 { return Err(Error::Corrupt("unsupported backup header")); }
     let len = u64::from_le_bytes(h[44..52].try_into().unwrap());
     if len < crate::DATA_BASE { return Err(Error::Corrupt("invalid backup length")); }
     let tags = len.div_ceil(CHUNK as u64).checked_add(1).and_then(|x| x.checked_mul(TAG as u64)).ok_or(Error::Corrupt("backup length overflow"))?;
@@ -167,6 +168,7 @@ pub fn restore(source: impl AsRef<Path>, dest: impl AsRef<Path>, password: &[u8]
     let h = parse_header(&mut file)?;
     let cipher = derive(&h, password, key_file)?;
     decode(&mut file, &h, &cipher, io::sink())?;
+    if h[10]==1 {return Err(Error::Invalid("encrypted-origin archive requires encrypted restore; refusing plaintext downgrade"));}
     let mut tmp = NamedTempFile::new_in(parent_of(dest))?;
     decode(&mut file, &h, &cipher, &mut tmp)?;
     tmp.as_file().sync_all()?;
@@ -183,4 +185,23 @@ pub fn restore(source: impl AsRef<Path>, dest: impl AsRef<Path>, password: &[u8]
     }
     publish(path, dest)?;
     Ok(BackupReport { format_version: stats.format_version, database_bytes: stats.file_bytes, records })
+}
+
+/// Restore a verified backup directly into the live authenticated page format.
+/// Archive credentials and destination credentials may differ; no plaintext stage.
+pub fn restore_encrypted(source:impl AsRef<Path>,dest:impl AsRef<Path>,archive_password:&[u8],archive_key:Option<&[u8;32]>,database_password:&[u8],database_key:Option<&[u8;32]>)->Result<BackupReport>{
+    let dest=dest.as_ref();
+    require_new(dest)?;
+    let mut file=File::open(source)?;
+    let h=parse_header(&mut file)?;
+    let cipher=derive(&h,archive_password,archive_key)?;
+    decode(&mut file,&h,&cipher,io::sink())?;
+    let (output,path)=NamedTempFile::new_in(parent_of(dest))?.into_parts();
+    let mut writer=crate::encrypted_file::SnapshotWriter::new(output,h[8] as u32,database_password,database_key);
+    decode(&mut file,&h,&cipher,&mut writer)?;
+    let expected=u64::from_le_bytes(h[44..52].try_into().unwrap());
+    writer.finish(expected)?;
+    let report=crate::encryption::validate(&path,h[8] as u32,expected,database_password,database_key)?;
+    publish(path,dest)?;
+    Ok(report)
 }

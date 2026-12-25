@@ -65,3 +65,6 @@ Two independent tables, same u64 IDs in each, Unicode TEXT (`မြန်မာ`
 |2|20,000,000|10.829058|25.232361|0.054272|1,305,485,312|
 
 Reproduce with `cargo build --release --offline --examples` then `target/release/examples/relational_bench NEW_FILE.atomdb 10000000` for 10M rows per table (20M total). Benchmark JSON in `benchmarks/relational-0.4*-linux.json`. Synthetic SQL correctness and transaction/crash regression tests passed; this is typed storage API bulk, not SQL parser throughput. No billion record v2, general SQL performance, concurrency, cold-cache, server or distributed claims.
+
+## Opt-in live encrypted backing benchmark
+Paired same-engine 100k, 1M and 10M synthetic Linux records (64-byte values, sorted bulk commit with sync enabled, 4KiB pages), plus Windows 100k, 1M and 10M, actual exact full-value verification. Reproduce using examples/encrypted_bench.rs. See LIVE_ENCRYPTION_TEST_REPORT.md for complete measured results, hardware, settings, and explicit limitations. No new 100M/1B encrypted claim.
