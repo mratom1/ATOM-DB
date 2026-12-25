@@ -324,7 +324,7 @@ fn table_meta(m: Meta, t: &TableInfo) -> Meta {
     }
 }
 pub struct RelDb {
-    db: Db,
+    pub(crate) db: Db,
 }
 impl RelDb {
     pub fn create(path: impl AsRef<Path>, ps: u32) -> Result<Self> {

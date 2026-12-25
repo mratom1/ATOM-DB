@@ -12,6 +12,8 @@ enum Tok {
     Num(String),
     Text(String),
     Sym(char),
+    Param,
+    Bound(Value),
 }
 fn tokenize(s: &str) -> Result<Vec<Tok>> {
     if s.len() > MAX_SQL {
@@ -55,6 +57,8 @@ fn tokenize(s: &str) -> Result<Vec<Tok>> {
                 n.push(ch.next().unwrap());
             }
             Tok::Num(n)
+        } else if c == '?' {
+            Tok::Param
         } else if matches!(c, '(' | ')' | ',' | ';' | '=' | '*') {
             Tok::Sym(c)
         } else {
@@ -74,12 +78,16 @@ enum Literal {
     Text(String),
     Bool(bool),
     Blob(Vec<u8>),
+    Bound(Value),
 }
 impl Literal {
     fn id(&self) -> Result<u64> {
         match self {
             Self::Num(n) => n
                 .parse()
+                .map_err(|_| Error::Invalid("ID must be unsigned 64-bit integer")),
+            Self::Bound(Value::Unsigned(n)) => Ok(*n),
+            Self::Bound(Value::Integer(n)) => u64::try_from(*n)
                 .map_err(|_| Error::Invalid("ID must be unsigned 64-bit integer")),
             _ => Err(Error::Invalid("ID must be numeric")),
         }
@@ -107,6 +115,13 @@ impl Literal {
             (Self::Text(s), Type::Text) => Ok(Value::Text(s.clone())),
             (Self::Bool(b), Type::Boolean) => Ok(Value::Boolean(*b)),
             (Self::Blob(b), Type::Blob) => Ok(Value::Blob(b.clone())),
+            (Self::Bound(Value::Null), _) => Ok(Value::Null),
+            (Self::Bound(Value::Integer(v)), Type::Integer) => Ok(Value::Integer(*v)),
+            (Self::Bound(Value::Unsigned(v)), Type::Unsigned) => Ok(Value::Unsigned(*v)),
+            (Self::Bound(Value::Real(v)), Type::Real) if v.is_finite() => Ok(Value::Real(*v)),
+            (Self::Bound(Value::Boolean(v)), Type::Boolean) => Ok(Value::Boolean(*v)),
+            (Self::Bound(Value::Text(v)), Type::Text) => Ok(Value::Text(v.clone())),
+            (Self::Bound(Value::Blob(v)), Type::Blob) => Ok(Value::Blob(v.clone())),
             _ => Err(Error::Invalid("SQL literal type mismatch")),
         }
     }
@@ -191,6 +206,8 @@ impl Parser {
         match self.pop()? {
             Tok::Num(n) => Ok(Literal::Num(n)),
             Tok::Text(s) => Ok(Literal::Text(s)),
+            Tok::Bound(v) => Ok(Literal::Bound(v)),
+            Tok::Param => Err(Error::Invalid("unbound SQL parameter; use PreparedStatement")),
             Tok::Word(w) if w == "null" => Ok(Literal::Null),
             Tok::Word(w) if w == "true" || w == "false" => Ok(Literal::Bool(w == "true")),
             Tok::Word(w) if w == "x" => {
@@ -217,8 +234,9 @@ impl Parser {
         if self.sym('=') {
             Ok(Filter::Eq(col, self.literal()?))
         } else if self.kw("like") {
-            let Literal::Text(s) = self.literal()? else {
-                return Err(Error::Invalid("LIKE needs string"));
+            let s = match self.literal()? {
+                Literal::Text(s) | Literal::Bound(Value::Text(s)) => s,
+                _ => return Err(Error::Invalid("LIKE needs string")),
             };
             let p = s
                 .strip_suffix('%')
@@ -618,4 +636,90 @@ pub fn execute_script(
         tx.commit()?;
         out(Event::Transaction("commit"))
     }
+}
+
+
+/// A bounded, reusable, single-statement SQL token stream.
+/// Only positional `?` value parameters are supported. The SQL text is tokenized
+/// once; syntax, schema and bound types are checked before or during execution.
+/// This is not a cached cost-based query plan, and does not bind identifiers.
+#[derive(Clone, Debug)]
+pub struct PreparedStatement {
+    tokens: Vec<Tok>,
+    parameter_count: usize,
+}
+
+impl PreparedStatement {
+    pub fn prepare(sql: &str) -> Result<Self> {
+        let mut tokens = tokenize(sql)?;
+        while tokens.last() == Some(&Tok::Sym(';')) {
+            tokens.pop();
+        }
+        if tokens.is_empty() || tokens.iter().any(|t| *t == Tok::Sym(';')) {
+            return Err(Error::Invalid("prepare requires exactly one SQL statement"));
+        }
+        let parameter_count = tokens.iter().filter(|t| **t == Tok::Param).count();
+        Ok(Self { tokens, parameter_count })
+    }
+
+    pub fn parameter_count(&self) -> usize {
+        self.parameter_count
+    }
+
+    /// Value binding is typed at the tokenizer boundary: a supplied TEXT or BLOB
+    /// is never interpreted as SQL source. Total bound data is limited to the
+    /// engine's maximum single-value budget; oversized parameters are rejected
+    /// before cloning or transaction creation.
+    pub fn execute(
+        &self,
+        db: &mut RelDb,
+        parameters: &[Value],
+        mut out: impl FnMut(Event) -> Result<()>,
+    ) -> Result<()> {
+        if parameters.len() != self.parameter_count {
+            return Err(Error::Invalid("SQL parameter count mismatch"));
+        }
+        let mut size = 0usize;
+        for v in parameters {
+            let bytes = match v {
+                Value::Text(s) => s.len(),
+                Value::Blob(b) => b.len(),
+                Value::Real(n) if !n.is_finite() => {
+                    return Err(Error::Invalid("nonfinite real parameter"));
+                }
+                _ => 8,
+            };
+            size = size.checked_add(bytes).ok_or(Error::Invalid("SQL parameter size overflow"))?;
+            if size > crate::MAX_VALUE {
+                return Err(Error::Invalid("SQL parameter bytes exceed 16 MiB"));
+            }
+        }
+        let mut bindings = parameters.iter();
+        let tokens = self.tokens.iter().map(|t| {
+            if *t == Tok::Param {
+                Ok(Tok::Bound(bindings.next().ok_or(Error::Invalid("unbound SQL parameter"))?.clone()))
+            } else {
+                Ok(t.clone())
+            }
+        }).collect::<Result<Vec<_>>>()?;
+        let mut p = Parser { tokens, i: 0 };
+        let stmt = p.statement()?;
+        if p.peek().is_some() || matches!(stmt, Stmt::Begin | Stmt::Commit | Stmt::Rollback) {
+            return Err(Error::Invalid("prepare requires one non-transaction statement"));
+        }
+        let mut tx = db.transaction()?;
+        execute(&mut tx, stmt, &mut out)?;
+        tx.commit()?;
+        out(Event::Transaction("commit"))
+    }
+}
+
+/// Convenience wrapper for one-off typed parameter binding.
+pub fn execute_prepared(
+    db: &mut RelDb,
+    sql: &str,
+    parameters: &[Value],
+    out: impl FnMut(Event) -> Result<()>,
+) -> Result<()> {
+    PreparedStatement::prepare(sql)?.execute(db, parameters, out)
 }

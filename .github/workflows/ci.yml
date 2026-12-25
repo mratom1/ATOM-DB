@@ -12,5 +12,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.90.0 --profile minimal
-      - run: cargo +1.90.0 test --offline -- --test-threads=1
-      - run: cargo +1.90.0 build --release --offline
+      - run: cargo +1.90.0 fetch --locked
+      - run: cargo +1.90.0 test --locked --offline -- --test-threads=1
+      - run: cargo +1.90.0 build --release --locked --offline

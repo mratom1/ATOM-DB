@@ -5,6 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Arc;
+pub mod backup;
 pub mod compact;
 pub mod record_stream;
 pub mod relational;

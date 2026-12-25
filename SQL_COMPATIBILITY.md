@@ -17,4 +17,23 @@ SELECT word, meaning FROM terms WHERE word LIKE 'he%' LIMIT 10;
 COMMIT;
 ```
 
-Not implemented: DROP/ALTER TABLE, named INSERT column lists, SQL comments, joins, GROUP BY/HAVING, other aggregations, DISTINCT, OFFSET, expressions, multiple predicates, secondary string indexes, foreign keys, CHECK/defaults, decimal/date/UUID/JSON types, prepared SQL parameters, cost optimizer, WAL/MVCC/concurrent connections. Unsupported syntax is rejected, not silently simulated. Use typed Rust APIs for parameter-safe values until prepared SQL is added. No production compatibility claim.
+Not implemented: DROP/ALTER TABLE, named INSERT column lists, SQL comments, joins, GROUP BY/HAVING, other aggregations, DISTINCT, OFFSET, expressions, multiple predicates, secondary string indexes, foreign keys, CHECK/defaults, decimal/date/UUID/JSON types, named parameters and reusable physical query plans, cost optimizer, WAL/MVCC/concurrent connections. Unsupported syntax is rejected, not silently simulated. Plain execute_script rejects unbound parameters; use PreparedStatement or execute_prepared for safe typed values. No production compatibility claim.
+
+## Typed prepared-statement API
+
+A single statement can be prepared once and executed repeatedly with positional `?` parameters. The lexer recognizes placeholders outside quoted strings, and execution replaces placeholder tokens with typed values, not SQL text. The parser rejects identifier substitution and multiple statements, exact parameter count is required, and input SQL and total bound values are bounded. Type mismatch and invalid non-finite numbers fail. Execution streams events and uses existing transaction handling; no reusable physical query plan or named parameters yet.
+
+```rust
+use atomdb::{relational::{RelDb, Value}, sql::PreparedStatement};
+fn insert(db: &mut RelDb) -> atomdb::Result<()> {
+    let stmt = PreparedStatement::prepare("INSERT INTO terms VALUES (?, ?, ?, ?)")?;
+    stmt.execute(db, &[
+        Value::Unsigned(1),
+        Value::Text("hello' ; DELETE FROM terms".into()),
+        Value::Text("မင်္ဂလာပါ".into()),
+        Value::Boolean(true),
+    ], |_| Ok(()))
+}
+```
+
+The example value containing quotes/SQL is stored as data, not executed. This provides an injection-safe value binding API; do not build untrusted SQL identifiers or fragments through string interpolation.

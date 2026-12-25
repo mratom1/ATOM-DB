@@ -115,15 +115,49 @@ fn run(a: &[String]) -> atomdb::Result<()> {
     let cmd = arg(a, 1)?;
     if cmd == "help" || cmd == "--help" {
         println!(
-            "ATOM DB 0.4.0 (experimental)\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
+            "ATOM DB 0.4.0 (experimental)\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
         );
         return Ok(());
     }
     let file = arg(a, 2)?;
-    if Path::new(file).extension().and_then(|s| s.to_str()) != Some("atomdb") {
+    if cmd != "verify-backup" && Path::new(file).extension().and_then(|s| s.to_str()) != Some("atomdb") {
         return Err(invalid("expected .atomdb extension"));
     }
     match cmd {
+        "backup" | "rel-backup" | "restore" | "verify-backup" => {
+            use std::io::Read;
+            use zeroize::Zeroizing;
+            let verify = cmd == "verify-backup";
+            let offset = if verify { 0 } else { 1 };
+            if a.len() != 4+offset && a.len() != 5+offset {
+                return Err(invalid("expected database, archive, password file and optional key file"));
+            }
+            let archive = if verify { file } else { arg(a,3)? };
+            let mut password = Zeroizing::new(Vec::with_capacity(1025));
+            std::fs::File::open(arg(a, 3+offset)?)?.take(1025).read_to_end(&mut password)?;
+            if password.is_empty() || password.len() > 1024 {
+                return Err(invalid("password file must contain 1..1024 exact bytes"));
+            }
+            let mut key = Zeroizing::new([0;32]);
+            let key_file = if let Some(name) = a.get(4+offset) {
+                let mut f = std::fs::File::open(name)?;
+                f.read_exact(&mut *key)?;
+                let mut extra = Zeroizing::new([0u8;1]);
+                if f.read(&mut *extra)? != 0 { return Err(invalid("key file must contain exactly 32 bytes")); }
+                Some(&*key)
+            } else { None };
+            if verify {
+                let (mode, bytes) = atomdb::backup::verify(archive, &password, key_file)?;
+                println!("verified_backup_format={mode} database_bytes={bytes}");
+                return Ok(());
+            }
+            let result = match cmd {
+                "backup" => atomdb::backup::raw(&mut Db::open(file)?, archive, &password, key_file)?,
+                "rel-backup" => atomdb::backup::relational(&mut atomdb::relational::RelDb::open(file)?, archive, &password, key_file)?,
+                _ => atomdb::backup::restore(archive, file, &password, key_file)?,
+            };
+            println!("{result:#?}");
+        }
         "rel-create" => {
             let ps = a
                 .get(3)

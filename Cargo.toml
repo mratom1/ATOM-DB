@@ -12,6 +12,13 @@ name = "atomdb"
 name = "atomdb"
 path = "src/main.rs"
 
+[dependencies]
+argon2 = { version = "=0.5.3", features = ["zeroize"] }
+chacha20poly1305 = "=0.10.1"
+getrandom = "=0.2.16"
+zeroize = "=1.8.1"
+tempfile = "=3.20.0"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

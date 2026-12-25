@@ -6,9 +6,9 @@ Tracking the user's 21-section ATOM DB master specification. Mark features only 
 | 1 | Architecture, persistent format, versioned headers, 64-bit pages, corruption handling, documented invariants | Initial implemented |
 | 2 | Real CRUD/slotted pages/overflow, bounded traversal and bulk load, persistent open; page cache, sorted bulk, logical streaming IO and transaction-local staging implemented; offline copy-compaction implemented; add online free-space tracking and migration | Partial implemented |
 | 3 | Persistent B+ tree, secondary, hash, unique/composite/covering/range/partial/full-text indexes; cost and integrity tests | Primary B+ tree/range and independent per-table roots; secondary indexes pending |
-| 4 | SQL tokenizer/parser, AST, semantics, catalog, typed rows incl JSON, query optimizer, external sort/hash spills, prepared queries, streaming cancellation | Initial typed catalog, bounded SQL subset and streamed rows implemented |
+| 4 | SQL tokenizer/parser, AST, semantics, catalog, typed rows incl JSON, query optimizer, external sort/hash spills, prepared queries, streaming cancellation | Initial typed catalog, bounded SQL subset, typed prepared parameters and streamed rows implemented |
 | 5 | WAL, MVCC, ACID, savepoints, isolation, multi-reader/writer, deadlock/timeouts, checkpoints, crash and power fault matrix | COW atomic transaction baseline only |
-| 6 | Audited AEAD, KDF, keys/password/key files, encrypted logs and backup; RBAC/rate limits/TLS/audit; malformed-file fuzzing | Pending |
+| 6 | Audited AEAD, KDF, keys/password/key files, encrypted logs and backup; RBAC/rate limits/TLS/audit; malformed-file fuzzing | Partial: authenticated offline backup; live encryption/server security pending |
 | 7 | C ABI + Dart FFI/JNI/other SDKs (Rust, Kotlin/Java, C/C++, Python, JS/TS, .NET, Go, optional WASM) | Rust experimental only |
 | 8 | Independent multiclient server, authenticated bounded protocol, cursor/cancel, pool, resource profiles, backup/restore/monitoring | Pending |
 | 9 | Partition/shard/replica, leader election, rebalancing, failure recovery, explicit consistency, distributed transactions when verified | Pending |
@@ -21,3 +21,5 @@ Data model: relational + JSON, exact decimal, integers/float, bool, UTF-8 includ
 **Next exact continuation:** transaction-local staging and bounded point cache implemented in 0.2.0; offline verified copy-compaction implemented in 0.3.0; next design snapshot-safe free-list/online page reclamation and multi-root typed catalog with versioned backwards reader; streaming large-object IO and additional fault injection/fuzz tests. Stabilize file-format and add catalog/table abstraction before SQL; do not implement UI-only stand-ins.
 
 0.4.0: versioned relational catalog, 6 typed columns + NULL, separate table trees, atomic multi-table transaction, initial independent SQL CREATE/INSERT/SELECT/UPDATE/DELETE/COUNT + BEGIN/ROLLBACK. Next: string/composite/secondary indices, schema constraints and migration, query planning/joins/aggregation; WAL/MVCC/concurrency and security remain.
+
+Security upgrade subphase: authenticated, streaming offline full backup and verified no-clobber restore code delivered; encrypted live page format, WAL and online key rotation still pending. See SECURITY_UPGRADE_CHECKLIST.md for scoped audit and continuation gates.

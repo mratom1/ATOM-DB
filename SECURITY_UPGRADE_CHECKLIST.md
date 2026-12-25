@@ -1,0 +1,34 @@
+# Production-ready engine upgrade — implementation checkpoints
+Base audited: ATOM DB 0.4.0 commit 0b5d7ba19c062f273fc6f640c54f52aa698abd5e.
+The engine remains experimental; this is not a production-readiness declaration.
+No existing database format change; raw v1 and relational v2 continue to use the same reader and writer.
+
+| Requirement | Source/audited baseline | Current deliverable or exact next work |
+|---|---|---|
+| Independent page engine and storage | src/lib.rs COW slotted pages, 64-bit IDs, B+ tree, CRC; historical pages accumulate | Keep format v1/v2; free page reclamation requires crash-safe snapshot accounting; migration fixtures and fuzzing pending |
+| Embedded offline/portable | Db/RelDb, exclusive cooperating writer lock | Offline preserved; cross-platform/hostile-lock validation pending |
+| SQL parser/query engine | src/sql.rs independent basic CREATE/INSERT/SELECT/UPDATE/DELETE/COUNT/BEGIN/COMMIT/ROLLBACK, simple predicates | Prepared typed scalar binding integrated from separately verified patch; complete SQL semantics, optimizer/stats, joins/grouping/sort/spill, cancellation, index-aware plans pending |
+| Types/constraints | src/relational.rs basic typed columns, NULL, primary ID, NOT NULL | FK/CHECK/defaults/decimal/date/UUID/JSON semantic validation pending |
+| Persistent indexes | Per-table primary B+ tree with range traversal | Secondary/hash/composite/unique/partial/covering/full-text pending |
+| ACID | COW header publish and exclusive file lock; regression tests simulate process abort and invalid headers | WAL/MVCC/isolation/savepoints/deadlocks/parallel readers/writers/checkpoints/real fault injection pending |
+| Resource limits | 8 MiB default logical cache/staging, max 64 MiB each, value max 16 MiB | Global RSS/queries and disk quotas, streaming large blobs, backpressure and server limits pending |
+| Authentication of encrypted data | Original CRC32C only accidental damage detection | Scoped authenticated offline snapshot archive in src/backup.rs using RustCrypto XChaCha20-Poly1305 and Argon2id; not DB page encryption |
+| Password/key file | None | Archive requires nonempty password; optional independent exact 32-byte external secret; random salt/nonce prefix; no plaintext secret CLI argv. In-place DB encryption and secure platform key stores pending |
+| Encryption and key rotation | None | Archive contents authenticated/encrypted. New random key derivation for each archive; live page/index/WAL/tmp encryption and online key rotation pending |
+| Backup/restore | Raw record export/import only; offline compaction validates | Offline full committed-byte snapshots including relational data; verification; checked no-overwrite restore. Incremental/PITR/online/server backup/repair pending |
+| Security threat model | No secure network, no crypto | Archive threat model in SECURITY.md, not independently audited. Raw live DB remains plaintext; CRC not adversarial security |
+| Server/client-server | None | Rust bounded encrypted network protocol, TLS, authentication, RBAC, pooling, rate limiting, audit pending |
+| Distributed | None | Partitioning/sharding/replication/consensus/failure recovery/distributed transactions pending |
+| SDK/platform | Rust API and CLI; separate dictionary experiment, not general SDK | Stable C ABI, Dart FFI/JNI/native languages, documented memory ownership pending |
+| Management studio | None | Flutter Studio multi-platform, virtualized data grid, schema/permissions/query/backup UI pending |
+| Imports/exports | Raw binary record stream | Streaming CSV/JSON/JSONL/SQL/Parquet and migration tools pending |
+| Scalability benchmarks | Synthetic 100M sorted test, 64-byte values, historical comparative results | No new throughput or billion-record claim. Mixed/cold workloads, 1B, distributed, memory and security overhead profiling pending |
+| Testing/CI | Existing storage+relational regressions, Linux evidence; CI matrix source | New backup tamper/credential/restore tests; add fuzzing, concurrent/fault and long-running tests; cross-platform results after actual CI |
+| Release | Unreleased 0.4.0 | Keep version; no production release or package claims until gates pass |
+
+## Continuation priority
+1. Run storage/relational regression tests and new backup tests on Linux, Windows and macOS; publish only actual results.
+2. Add independent archive malformed-input fuzzing and resource bounds for untrusted files. Review third-party dependency security advisories and commission an independent security review before production.
+3. Design a separately versioned authenticated random-access page format: a password/keyfile-derived wrapping key, authenticated key envelope, per-page AEAD with page ID and format metadata, unique crash-safe nonce allocation, authenticated superblocks, rollback threat model and crash-consistent key rotation. Never use a sequential backup envelope as the live DB random access format. Define migration from v1/v2 with non-destructive verification and explicit no-downgrade semantics.
+4. Implement encrypted WAL, authenticated checkpoints, encrypted temporary execution state and backups, MVCC/transaction concurrency; validate crash consistency and power-failure cases.
+5. Implement server auth/TLS/RBAC/rate limiting and resource-aware execution; advanced indexing and SQL semantics; broader SDK and Studio only on verified core.
