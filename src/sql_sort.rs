@@ -282,6 +282,7 @@ pub(super) fn execute(tx:&mut RelTx<'_>,q:SortQuery,out:&mut impl FnMut(Event)->
         Plan::PostingEq(_,column,key)=>{if let Some(k)=key{tx.scan_posting_encoded(&q.table,&column,k,k,&mut visit)?;}},
         Plan::PostingRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_posting_encoded(&q.table,&column,lo,hi,&mut visit)?;}},
         Plan::TextEq(_,column,value)=>tx.scan_text_eq(&q.table,&column,&value,&mut visit)?,
+        Plan::CompositeEq(index,values)=>tx.scan_composite_eq(&q.table,&index,&values,&mut visit)?,
         Plan::Scan=>tx.scan(&q.table,0,u64::MAX,&mut visit)?,
         Plan::MetadataCount=>return Err(Error::Corrupt("unexpected sort metadata plan")),
     }

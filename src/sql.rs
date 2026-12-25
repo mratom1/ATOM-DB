@@ -141,6 +141,7 @@ enum Filter {
     Range(String,Literal,Comparison),
     Prefix(String, String),
     IsNull(String),
+    And(Vec<Filter>),
 }
 #[derive(Clone,Copy,Debug)]
 enum Comparison{Lt,Le,Gt,Ge}
@@ -152,6 +153,7 @@ enum Stmt {
     Create(String, Schema),
     CreateUnique(String,String,String),
     CreateIndex(String,String,String),
+    CreateComposite(String,String,Vec<String>,bool),
     DropIndex(String),
     RebuildIndex(String),
     Explain(Box<Stmt>),
@@ -251,8 +253,16 @@ impl Parser {
         }
     }
     fn filter(&mut self) -> Result<Filter> {
-        let col = self.ident()?;
-        self.filter_at(col)
+        let col=self.ident()?;
+        let first=self.filter_at(col)?;
+        if !self.kw("and"){return Ok(first);}
+        let mut filters=vec![first];
+        loop{
+            if filters.len()>=16{return Err(Error::Invalid("WHERE AND predicate limit"));}
+            let col=self.ident()?;filters.push(self.filter_at(col)?);
+            if !self.kw("and"){break;}
+        }
+        Ok(Filter::And(filters))
     }
     fn filter_at(&mut self,col:String)->Result<Filter>{
         if self.sym('=') {
@@ -337,13 +347,13 @@ impl Parser {
             if self.kw("unique"){
                 self.need("index")?;
                 let name=self.ident()?;self.need("on")?;let table=self.ident()?;
-                self.expect('(')?;let col=self.ident()?;self.expect(')')?;
-                return Ok(Stmt::CreateUnique(name,table,col));
+                self.expect('(')?;let mut cols=vec![self.ident()?];while self.sym(','){if cols.len()>=8{return Err(Error::Invalid("composite column limit"));}cols.push(self.ident()?);}self.expect(')')?;
+                return if cols.len()==1{Ok(Stmt::CreateUnique(name,table,cols.pop().unwrap()))}else{Ok(Stmt::CreateComposite(name,table,cols,true))};
             }
             if self.kw("index"){
                 let name=self.ident()?;self.need("on")?;let table=self.ident()?;
-                self.expect('(')?;let col=self.ident()?;self.expect(')')?;
-                return Ok(Stmt::CreateIndex(name,table,col));
+                self.expect('(')?;let mut cols=vec![self.ident()?];while self.sym(','){if cols.len()>=8{return Err(Error::Invalid("composite column limit"));}cols.push(self.ident()?);}self.expect(')')?;
+                return if cols.len()==1{Ok(Stmt::CreateIndex(name,table,cols.pop().unwrap()))}else{Ok(Stmt::CreateComposite(name,table,cols,false))};
             }
             self.need("table")?;
             let name = self.ident()?;
@@ -480,8 +490,14 @@ pub enum Event {
     Transaction(&'static str),
 }
 fn predicate(schema: &Schema, row: &Row, filter: &Option<Filter>) -> Result<bool> {
+    predicate_ref(schema,row,filter.as_ref())
+}
+fn predicate_ref(schema:&Schema,row:&Row,filter:Option<&Filter>)->Result<bool>{
     match filter {
         None => Ok(true),
+        Some(Filter::And(filters))=>{
+            for f in filters{if !predicate_ref(schema,row,Some(f))?{return Ok(false);}}Ok(true)
+        },
         Some(Filter::Eq(c, l)) if c == "id" => Ok(row.id == l.id()?),
         Some(Filter::Eq(c, l)) => {
             let i = schema.column_index(c)?;
@@ -514,8 +530,12 @@ fn predicate(schema: &Schema, row: &Row, filter: &Option<Filter>) -> Result<bool
     }
 }
 fn validate_filter(schema: &Schema, f: &Option<Filter>) -> Result<()> {
+    validate_filter_ref(schema,f.as_ref())
+}
+fn validate_filter_ref(schema:&Schema,f:Option<&Filter>)->Result<()>{
     match f {
         None => Ok(()),
+        Some(Filter::And(filters))=>{for f in filters{validate_filter_ref(schema,Some(f))?;}Ok(())},
         Some(Filter::Eq(c, l)) if c == "id" => {
             l.id()?;
             Ok(())
@@ -548,14 +568,34 @@ fn validate_filter(schema: &Schema, f: &Option<Filter>) -> Result<()> {
     }
 }
 #[derive(Debug)]
-enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>),PostingEq(String,String,Option<u64>),PostingRange(String,String,Option<(u64,u64)>),TextEq(String,String,Value)}
+enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>),PostingEq(String,String,Option<u64>),PostingRange(String,String,Option<(u64,u64)>),TextEq(String,String,Value),CompositeEq(String,Vec<Value>)}
 fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool,order_by_id:bool)->Result<Plan>{
     if count&&filter.is_none(){return Ok(Plan::MetadataCount);}
     match filter{
+        Some(Filter::And(filters))=>{
+            validate_filter(&t.schema,filter)?;
+            // A composite hash route is usable only for equality of every ordered component.
+            // Prefer the longest matching descriptor. Residual predicates are always evaluated.
+            let mut best:Option<(usize,String,Vec<Value>)>=None;
+            for i in t.indexes.iter().filter(|i|i.key_kind==crate::relational::IndexKeyKind::CompositeHash){
+                let mut values=Vec::with_capacity(i.columns.len());let mut complete=true;
+                for col in &i.columns{
+                    let column=&t.schema.columns[*col as usize];
+                    if let Some(Filter::Eq(_,literal))=filters.iter().find(|f|matches!(f,Filter::Eq(c,_) if c==&column.name)){
+                        values.push(literal.typed(column.data_type)?);
+                    }else{complete=false;break;}
+                }
+                if complete&&best.as_ref().is_none_or(|(n,_,_)|*n<i.columns.len()){best=Some((i.columns.len(),i.name.clone(),values));}
+            }
+            if let Some((_,name,values))=best{return Ok(Plan::CompositeEq(name,values));}
+            // Fall back to one safe existing indexed predicate, retaining all residual tests.
+            for f in filters{let plan=choose_plan(t,&Some(f.clone()),false,order_by_id)?;if !matches!(plan,Plan::Scan){return Ok(plan);}}
+            Ok(Plan::Scan)
+        },
         Some(Filter::Eq(c,l)) if c=="id"=>Ok(Plan::Primary(l.id()?)),
         Some(Filter::Eq(c,l))=>{
             let idx=t.schema.column_index(c)?;
-            if let Some(i)=t.indexes.iter().find(|i|i.column as usize==idx){
+            if let Some(i)=t.indexes.iter().find(|i|i.columns.len()==1&&i.column as usize==idx){
                 let ty=t.schema.columns[idx].data_type;let v=l.typed(ty)?;
                 if i.key_kind==crate::relational::IndexKeyKind::TextHash{Ok(Plan::TextEq(i.name.clone(),c.clone(),v))}
                 else if i.unique{Ok(Plan::UniqueEq(i.name.clone(),c.clone(),v))}
@@ -564,7 +604,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
         }
         Some(Filter::Range(c,l,op)) if c!="id"&&(!order_by_id||count)=>{
             let idx=t.schema.column_index(c)?;
-            if let Some(i)=t.indexes.iter().find(|i|i.column as usize==idx){
+            if let Some(i)=t.indexes.iter().find(|i|i.columns.len()==1&&i.column as usize==idx){
                 let v=l.typed(t.schema.columns[idx].data_type)?;
                 let range=if matches!(v,Value::Null){None}else{
                     let k=crate::relational::encode_index_bound(&v,t.schema.columns[idx].data_type)?;
@@ -578,7 +618,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
     }
 }
 fn plan_label(p:&Plan)->String{
-    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}")}
+    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,_)=>format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}")}
 }
 fn execute(
     tx: &mut RelTx<'_>,
@@ -586,6 +626,7 @@ fn execute(
     out: &mut impl FnMut(Event) -> Result<()>,
 ) -> Result<()> {
     match stmt {
+        Stmt::CreateComposite(name,table,cols,unique)=>{tx.create_composite_index(&name,&table,&cols,unique)?;out(Event::Affected(0))}
         Stmt::CreateIndex(name,table,col)=>{tx.create_index(&name,&table,&col)?;out(Event::Affected(0))}
         Stmt::CreateUnique(name,table,col)=>{tx.create_unique_index(&name,&table,&col)?;out(Event::Affected(0))}
         Stmt::DropIndex(name)=>{tx.drop_index(&name)?;out(Event::Affected(0))}
@@ -703,6 +744,7 @@ fn execute(
                 Plan::PostingEq(_,column,key)=>{if let Some(k)=key{tx.scan_posting_encoded(&table,&column,k,k,&mut visit)?;}},
                 Plan::PostingRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_posting_encoded(&table,&column,lo,hi,&mut visit)?;}},
                 Plan::TextEq(_,column,value)=>tx.scan_text_eq(&table,&column,&value,&mut visit)?,
+                Plan::CompositeEq(index,values)=>tx.scan_composite_eq(&table,&index,&values,&mut visit)?,
                 Plan::Scan=>tx.scan(&table,0,u64::MAX,&mut visit)?,
             }
             if count {
@@ -856,6 +898,12 @@ impl PreparedStatement {
         mut out:impl FnMut(Event)->Result<()>
     )->Result<()>{
         let stmt=self.bound_statement(parameters)?;
+        let new_filter=match &stmt{
+            Stmt::Select{filter,..}=>matches!(filter,Some(Filter::And(_))),
+            Stmt::Explain(inner)=>matches!(inner.as_ref(),Stmt::Select{filter:Some(Filter::And(_)),..}),
+            _=>false,
+        };
+        if new_filter{return Err(Error::Invalid("remote SQL statement denied"));}
         let (table,write)=match &stmt{
             Stmt::Select{table,..}=>(table.as_str(),false),
             Stmt::Explain(inner)=>match inner.as_ref(){Stmt::Select{table,..}=>(table.as_str(),false),_=>return Err(Error::Invalid("remote SQL statement denied"))},

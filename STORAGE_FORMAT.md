@@ -36,3 +36,7 @@ Mixed/nonunique index tables use distinct explicit descriptor marker ATCAT004 (A
 
 ## Text equality indexed descriptor ATCAT005
 TEXT hash indexes extend existing indexed descriptor with key kind; native v2 and older ATCAT002/003/004 retain exact formats. BLAKE2b-512 truncated routing, inline singleton full row ID and separate persistent collision/duplicate posting B+ trees. Exact row UTF-8 byte verification; no ordered text index. See TEXT_EQUALITY_INDEX.md for format and lifecycle.
+
+### Composite exact tuple hash index checkpoint
+
+ATCAT006 persistent composite (2–8 ordered typed columns) unique/nonunique equality routing with exact collision-safe singleton/posting B+ trees, transactional DML and lifecycle preservation. Embedded flat typed WHERE AND (up to 16), complete-tuple planner/EXPLAIN, residual checks; remote new AND AST denied. See [COMPOSITE_HASH_INDEX.md](COMPOSITE_HASH_INDEX.md). Composite ordered range/left-prefix, covering/partial/full-text and full optimizer pending.
