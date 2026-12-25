@@ -24,13 +24,19 @@ Every record in each Linux workload (100k, 1M, 10M per mode) was independently r
 Windows paired benchmark performed on real Dell PC, Intel Core i7-12700H (14 cores/20 threads), 16GB RAM, Netac NVMe 1TB, Windows 11 Pro 10.0.26200, Rust 1.99.0. Same synthetic single sorted durable bulk transaction (4KiB pages, 64B value), warm OS cache not forced cold, one measured run per workload/mode. Exact full record verification passed.
 | Records | Mode | Bulk insert s | P95 us | P99 us | Physical bytes | Create s | Open s |
 |---:|---|---:|---:|---:|---:|---:|---:|
-|100000|plain|0.047696|8.2|not reported|8953856|not reported|not reported|
-|100000|encrypted|0.042062|14.5|not reported|9045392|0.103052|0.124843|
-|1000000|plain|0.285630|15.0|36.2|89411584|not reported|not reported|
+|100000|plain|0.047696|8.2|18.4|8953856|0.001311|0.006612|
+|100000|encrypted|0.042062|14.5|27.9|9045392|0.103052|0.124843|
+|1000000|plain|0.285630|15.0|36.2|89411584|0.001103|0.010814|
 |1000000|encrypted|0.357162|21.8|42.9|90288840|0.108289|0.114818|
-|10000000|plain|2.142393|23.7|46.5|893960192|not reported|not reported|
+|10000000|plain|2.142393|23.7|46.5|893960192|0.001111|0.019761|
 |10000000|encrypted|3.244914|32.1|56.0|902694368|0.113961|0.137614|
+|100000000|plain|26.862727|279.1|495.1|8939425792|0.001282|0.013340|
+|100000000|encrypted|29.929540|270.3|467.9|9026728968|0.106480|0.129638|
 
 Windows 10M exact full-value verification: plaintext 1.804299s; encrypted 2.953859s. Insert throughput 4.667M/s plaintext versus 3.081M/s encrypted. Encrypted physical bytes ~0.98% larger. Both exact 10M records verified.
+
+Windows 100M exact full-value verification: plaintext 20.472934s; encrypted 31.602914s. Insert throughput 3,722,630.22/s plaintext vs 3,341,180.63/s encrypted; same 64B values, one sorted durable bulk commit, 4KiB pages, 10,000 random reads, same hardware, OS cache not explicitly flushed, one run per mode. Lookup P50/max 46.3/1812.2us plaintext and 56.5/3570.1us encrypted. File storage overhead 87,303,176 bytes (~0.977%); every one of 100,000,000 values verified in each mode. All disposable DBs were removed by the benchmark's temporary directory lifetime. No measured billion-record result. Reproduce with `cargo run --release --locked --offline --example encrypted_bench -- 100000000` (set `CARGO_PROFILE_RELEASE_LTO=false` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8` to match).
+
+Actual Windows CLI smoke (standalone built from exact tested source): create encrypted database using password and optional key-file fixture, put/get/check, backup, encrypted restore, get same value. All commands succeeded; plaintext marker absent from both DB files and archive.
 
 These are synthetic results, not general speed guarantees; measured encryption overhead differs by hardware and workload. macOS and actual Android device live encryption, independent cryptographic review, full fault injection/real power-cut tests and anchored anti-replay remain open.
