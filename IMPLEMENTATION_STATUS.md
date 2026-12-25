@@ -55,3 +55,6 @@ Read-only exclusive source lock, independently authenticated superblock inspecti
 
 ## Numeric unique secondary index checkpoint (unreleased 0.4.0)
 Persistent per-column numeric UNIQUE B+ trees, versioned ATCAT003 descriptors, atomic table/index/catalog maintenance, bounded create/rebuild and complete bidirectional integrity check, SQL index DDL and shared EXPLAIN/execution plan, encrypted backup/restore/compaction/recovery preserves indexes. See UNIQUE_NUMERIC_INDEX.md and UNIQUE_INDEX_TEST_REPORT.md. Nonunique posting trees, other index types, full query optimizer still pending.
+
+## Nonunique numeric posting-tree index checkpoint (unreleased 0.4.0)
+ATCAT004 mixed index descriptors, persistent distinct-value B+ tree plus separate posting B+ roots with full 64-bit row IDs, bounded group build, atomic nested COW mutation, equality/range SQL selection/EXPLAIN, complete integrity checks, encrypted snapshot and packed compaction/recovery preservation. See NONUNIQUE_NUMERIC_INDEX.md and NONUNIQUE_INDEX_TEST_REPORT.md. Other key/index types and optimizer remain pending.

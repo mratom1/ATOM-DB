@@ -78,3 +78,8 @@ Windows same workload: churn 4.289242s, compaction 0.417934s, independent reopen
 Linux same 100,000 synthetic relational rows, 64 deterministic equality lookups (forced table scan compared to persistent unique index; every returned value matched), P95 scan 38,085.407us vs index 90.530us, index build 1.751194s, all 100,000 index mappings verified, native bytes 9,588,736→16,044,032. One warm/mixed cache run; no universal performance claim. Reproduce unique_index_bench example, full hardware/settings in UNIQUE_INDEX_TEST_REPORT.md.
 
 Linux 1M exact indexed mappings and 64 comparisons: scan P95 313,873.300us vs index 251.563us, index build 15.662936s. Windows 100k: scan P95 23,656.1us vs index 37.2us, index build 0.741271s. Windows 1M: scan P95 584,607.5us vs index 198.4us, index build 14.331862s. All sample workloads verified; one run each, no production performance guarantee.
+
+## Nonunique encrypted numeric posting-tree benchmark
+Linux 100k encrypted rows, 80k hot-value duplicates and 128 other groups; 32 selective queries, exact 5,001 matches compared to forced scans; hot 80,000 posting streamed, full 100,000 mappings verified. Forced scan P95 136,088.896us vs posting P95 6,233.075us; index build 4.464847s and full check .247258s. Measured high COW build overhead: physical 9,686,472→170,738,176 bytes, packed encrypted compaction 12,197,024 bytes in 2.236081s, all 100k verified. One synthetic run; see NONUNIQUE_INDEX_TEST_REPORT.md and nonunique_index_bench example.
+
+Windows same encrypted 100k skew test: build 1.585824s, check 0.150281s, 80k streamed hot group 0.106868s, forced scan P95 90,356us vs posting 2,332.4us, packed compaction 1.436273s. Exact 5,001 selective matches and all 100,000 values verified; same physical sizes as Linux.

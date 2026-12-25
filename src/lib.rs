@@ -1440,3 +1440,48 @@ impl Drop for Db {
         let _ = unlock_file(self.file.raw());
     }
 }
+
+/// Internal bounded sorted packer whose state can be retained while independent
+/// child trees are built in the same transaction. Used for value-to-posting
+/// indexes: no unbounded vector of distinct-value descriptors.
+struct PackedBuilder {
+    levels: Vec<Vec<(u64,u64)>>,
+    leaf: Vec<Entry>,
+    used:usize,
+    last:Option<u64>,
+    count:u64,
+}
+impl PackedBuilder {
+    fn new()->Self{
+        Self{levels:Vec::new(),leaf:Vec::new(),used:PAGE_HEADER,last:None,count:0}
+    }
+    fn push(&mut self,tx:&mut Tx<'_>,key:u64,bytes:&[u8])->Result<()>{
+        if self.last.is_some_and(|k|k>=key){return Err(Error::Invalid("packed keys must be strictly increasing"));}
+        let value=tx.value(bytes)?;
+        let cost=LEAF_SLOT+match &value{Value::Inline(v)=>v.len(),_=>0};
+        if self.used+cost>tx.m.ps as usize{
+            let first=self.leaf.first().map(|e|e.key).ok_or(Error::Invalid("empty packed leaf"))?;
+            let id=tx.append(Page::Leaf(std::mem::take(&mut self.leaf)))?;
+            tx.push_level(&mut self.levels,0,(first,id))?;
+            self.used=PAGE_HEADER;
+        }
+        self.leaf.push(Entry{key,value});self.used+=cost;self.last=Some(key);
+        self.count=self.count.checked_add(1).ok_or(Error::Invalid("packed count overflow"))?;
+        Ok(())
+    }
+    fn finish(mut self,tx:&mut Tx<'_>)->Result<u64>{
+        if let Some(first)=self.leaf.first().map(|e|e.key){
+            let id=tx.append(Page::Leaf(self.leaf))?;
+            tx.push_level(&mut self.levels,0,(first,id))?;
+        }
+        tx.m.root=0;
+        while let Some(low)=self.levels.iter().position(|v|!v.is_empty()){
+            let highest=self.levels.iter().rposition(|v|!v.is_empty()).unwrap();
+            if low==highest&&self.levels[low].len()==1{tx.m.root=self.levels[low][0].1;break;}
+            let d=tx.flush_level(&mut self.levels,low)?;
+            tx.push_level(&mut self.levels,low+1,d)?;
+        }
+        tx.m.count=self.count;
+        Ok(self.count)
+    }
+}

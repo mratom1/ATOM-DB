@@ -30,3 +30,6 @@ The unchanged logical v1/v2 format is stored in independently authenticated rand
 
 ## Indexed relational table descriptors (ATCAT003)
 Unindexed ATCAT002 descriptors retain exact previous bytes. Numeric unique indexed tables use an explicitly versioned descriptor with names, column positions, roots and entry counts. Independent persistent index B+ trees are published atomically with data/catalog roots; leaf numeric key encodes signed order or unsigned directly, value exactly 8-byte row ID. See UNIQUE_NUMERIC_INDEX.md for complete layout, compatibility and archive/compaction/recovery semantics.
+
+## Numeric posting-index descriptors (ATCAT004)
+Mixed/nonunique index tables use distinct explicit descriptor marker ATCAT004 (ATCAT002 and unique-only ATCAT003 unchanged). Outer numeric B+ values are 16-byte posting root/count; posting B+ keys are full u64 row IDs and payload empty. See NONUNIQUE_NUMERIC_INDEX.md for exact layout, authentication and compatibility.

@@ -7,6 +7,7 @@ const MAX_NAME: usize = 128;
 const MAX_TABLES: u64 = 65536;
 const CAT_MAGIC: &[u8; 8] = b"ATCAT002";
 const INDEX_CAT_MAGIC: &[u8; 8] = b"ATCAT003";
+const POSTING_CAT_MAGIC: &[u8;8]=b"ATCAT004";
 const INDEX_BATCH: usize = 1024;
 const ROW_MAGIC: &[u8; 8] = b"ATROW002";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,19 +63,23 @@ pub struct Schema {
     pub columns: Vec<Column>,
 }
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub struct UniqueIndex {
+pub struct IndexInfo {
     pub name:String,
     pub column:u16,
     pub entries:u64,
+    pub unique:bool,
+    pub distinct_values:u64,
     root:u64,
 }
+/// Backward compatible name for the original numeric index descriptor.
+pub type UniqueIndex=IndexInfo;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableInfo {
     pub id: u64,
     pub name: String,
     pub schema: Schema,
     pub rows: u64,
-    pub indexes: Vec<UniqueIndex>,
+    pub indexes: Vec<IndexInfo>,
     root: u64,
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -154,7 +159,8 @@ fn get_name(b: &mut &[u8]) -> Result<String> {
 fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
     t.schema.validate()?;
     let mut b = Vec::new();
-    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else{INDEX_CAT_MAGIC});
+    let posting=t.indexes.iter().any(|i|!i.unique);
+    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else if posting{POSTING_CAT_MAGIC}else{INDEX_CAT_MAGIC});
     b.extend_from_slice(&t.root.to_le_bytes());
     b.extend_from_slice(&t.rows.to_le_bytes());
     put_name(&mut b, &t.name)?;
@@ -172,14 +178,16 @@ fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
             b.extend_from_slice(&i.column.to_le_bytes());
             b.extend_from_slice(&i.root.to_le_bytes());
             b.extend_from_slice(&i.entries.to_le_bytes());
+            if posting{b.push(u8::from(i.unique));b.extend_from_slice(&i.distinct_values.to_le_bytes());}
         }
     }
     Ok(b)
 }
 fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<TableInfo> {
     let magic=take(&mut b,8)?;
-    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
-    let indexed=magic==INDEX_CAT_MAGIC;
+    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC && magic!=POSTING_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
+    let indexed=magic!=CAT_MAGIC;
+    let posting=magic==POSTING_CAT_MAGIC;
     let root = get_u64(&mut b)?;
     let rows = get_u64(&mut b)?;
     if root > pages || root >= catalog_root && root != 0 || root == 0 && rows != 0 {
@@ -216,14 +224,20 @@ fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<Ta
             let column=get_u16(&mut b)?;
             let index_root=get_u64(&mut b)?;
             let entries=get_u64(&mut b)?;
+            let (unique,distinct_values)=if posting{
+                let flag=match take(&mut b,1)?[0]{0=>false,1=>true,_=>return Err(Error::Corrupt("invalid index kind"))};
+                (flag,get_u64(&mut b)?)
+            }else{(true,entries)};
             if !names.insert(name.clone())||!positions.insert(column)||
                 !columns.get(column as usize).is_some_and(|c|matches!(c.data_type,Type::Integer|Type::Unsigned))||
-                entries>rows||(index_root==0&&entries!=0)||index_root>pages||(index_root!=0&&(index_root>=catalog_root||!roots.insert(index_root))){
+                entries>rows||distinct_values>entries||(unique&&distinct_values!=entries)||
+                (entries==0&&distinct_values!=0)||(entries!=0&&distinct_values==0)||(index_root==0&&distinct_values!=0)||index_root>pages||(index_root!=0&&(index_root>=catalog_root||!roots.insert(index_root))){
                 return Err(Error::Corrupt("invalid unique index descriptor"));
             }
-            indexes.push(UniqueIndex{name,column,entries,root:index_root});
+            indexes.push(IndexInfo{name,column,entries,unique,distinct_values,root:index_root});
         }
     }
+    if posting&&!indexes.iter().any(|i|!i.unique){return Err(Error::Corrupt("noncanonical posting catalog descriptor"));}
     if !b.is_empty() {return Err(Error::Corrupt("catalog trailing bytes"));}
     let schema = Schema { columns };
     schema
@@ -722,6 +736,40 @@ mod tests {
         assert!(matches!(db.lookup_unique("t","number",&Value::Unsigned(30)),Err(Error::Corrupt(_))));
     }
     #[test]
+    fn malformed_posting_count_detected_with_valid_page_crc(){
+        let dir=tempfile::tempdir().unwrap();let p=dir.path().join("posting.atomdb");
+        let mut db=RelDb::create(&p,4096).unwrap();let mut tx=db.transaction().unwrap();
+        tx.create_table("t",Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false}]}).unwrap();
+        tx.insert("t",Row{id:1,values:vec![Value::Unsigned(5)]}).unwrap();
+        tx.insert("t",Row{id:2,values:vec![Value::Unsigned(5)]}).unwrap();
+        tx.create_index("ix","t","n").unwrap();tx.commit().unwrap();
+        let mut t=db.table("t").unwrap();let m=db.db.m;
+        let mut posting=posting_for(&mut db.db,m,&t.indexes[0],5).unwrap().unwrap();posting.count=1;
+        let mut tx=db.db.transaction().unwrap();let cat=tx.m;tx.m=index_meta(cat,&t.indexes[0]);
+        tx.put(5,&posting_encode(posting)).unwrap();tx.flush_staged().unwrap();
+        t.indexes[0].root=tx.m.root;tx.m=Meta{pages:tx.m.pages,..cat};tx.put(t.id,&cat_encode(&t).unwrap()).unwrap();tx.commit().unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+        assert!(matches!(db.scan_posting_range("t","n",&Value::Unsigned(5),&Value::Unsigned(5),|_|Ok(true)),Err(Error::Corrupt(_))));
+    }
+    #[test]
+    fn authenticated_posting_page_tampering_blocks_queries_and_compaction(){
+        let dir=tempfile::tempdir().unwrap();let p=dir.path().join("posting.atomdb");let out=dir.path().join("no.atomdb");
+        let mut db=RelDb::create_encrypted(&p,4096,b"fixture",None).unwrap();
+        let mut tx=db.transaction().unwrap();
+        tx.create_table("t",Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false}]}).unwrap();
+        tx.insert("t",Row{id:1,values:vec![Value::Unsigned(8)]}).unwrap();
+        tx.insert("t",Row{id:2,values:vec![Value::Unsigned(8)]}).unwrap();
+        tx.create_index("ix","t","n").unwrap();tx.commit().unwrap();
+        let t=db.table("t").unwrap();let m=db.db.m;
+        let root=posting_for(&mut db.db,m,&t.indexes[0],8).unwrap().unwrap().root;drop(db);
+        let off=12368+(root as usize-1)*(4096+40)+24+100;
+        let mut bytes=std::fs::read(&p).unwrap();bytes[off]^=1;std::fs::write(&p,&bytes).unwrap();
+        let mut db=RelDb::open_encrypted(&p,b"fixture",None).unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+        assert!(matches!(db.scan_posting_range("t","n",&Value::Unsigned(8),&Value::Unsigned(8),|_|Ok(true)),Err(Error::Corrupt(_))));
+        assert!(crate::compact::encrypted_relational(&mut db,&out,b"new",None).is_err());assert!(!out.exists());
+    }
+    #[test]
     fn authenticated_secondary_page_corruption_blocks_index_use_and_compaction(){
         let dir=tempfile::tempdir().unwrap();let p=dir.path().join("encrypted-index.atomdb");let out=dir.path().join("no.atomdb");
         let mut db=RelDb::create_encrypted(&p,4096,b"fixture",None).unwrap();
@@ -765,9 +813,30 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
         let mut index_roots=Vec::with_capacity(table.indexes.len());
         for i in &table.indexes {
             tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
-            let n=tx.bulk_load_sorted(source.db.cursor_at(index_meta(source_meta,i))?)?;
-            if n!=i.entries{return Err(Error::Corrupt("compacted index count mismatch"));}
-            index_roots.push((tx.m.root,n));
+            if i.unique {
+                let n=tx.bulk_load_sorted(source.db.cursor_at(index_meta(source_meta,i))?)?;
+                if n!=i.entries{return Err(Error::Corrupt("compacted index count mismatch"));}
+                index_roots.push((tx.m.root,n,n));
+            }else{
+                let mut builder=crate::PackedBuilder::new();
+                let mut next=Some(0);let mut total_postings=0u64;
+                while let Some(start)=next{
+                    let(items,following)=posting_batch(&mut source.db,source_meta,i,start,u64::MAX)?;
+                    for (key,p) in items{
+                        tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
+                        let n=tx.bulk_load_sorted(source.db.cursor_at(posting_meta(source_meta,p))?)?;
+                        if n!=p.count{return Err(Error::Corrupt("compacted posting count mismatch"));}
+                        total_postings=total_postings.checked_add(n).ok_or(Error::Corrupt("compacted posting total overflow"))?;
+                        let new=Posting{root:tx.m.root,count:n};
+                        builder.push(&mut tx,key,&posting_encode(new))?;
+                    }
+                    next=following;
+                }
+                tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
+                let distinct=builder.finish(&mut tx)?;
+                if distinct!=i.distinct_values||total_postings!=i.entries{return Err(Error::Corrupt("compacted posting index count mismatch"));}
+                index_roots.push((tx.m.root,total_postings,distinct));
+            }
         }
         roots.push((id,table_root,count,index_roots));
     }
@@ -782,8 +851,8 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
         if table.rows != count { return Err(Error::Corrupt("compacted catalog count mismatch")); }
         table.root = root;
         if table.indexes.len()!=index_roots.len(){return Err(Error::Corrupt("compacted index descriptor mismatch"));}
-        for (i,(r,n)) in table.indexes.iter_mut().zip(index_roots){
-            if i.entries!=n{return Err(Error::Corrupt("compacted index count mismatch"));}
+        for (i,(r,n,distinct)) in table.indexes.iter_mut().zip(index_roots){
+            if i.entries!=n||i.distinct_values!=distinct{return Err(Error::Corrupt("compacted index count mismatch"));}
             i.root=r;
         }
         Ok((id, cat_encode(&table)?))
@@ -821,14 +890,28 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
         )?;
         if a.indexes.len()!=b.indexes.len(){return Err(Error::Corrupt("compacted index count mismatch"));}
         for (x,y) in a.indexes.iter().zip(&b.indexes){
-            if x.name!=y.name||x.column!=y.column||x.entries!=y.entries{return Err(Error::Corrupt("compacted index descriptor mismatch"));}
-            crate::compact::compare_cursors(source.db.cursor_at(index_meta(source_meta,x))?,destination.db.cursor_at(index_meta(dest_meta,y))?)?;
+            if x.name!=y.name||x.column!=y.column||x.entries!=y.entries||x.unique!=y.unique||x.distinct_values!=y.distinct_values{return Err(Error::Corrupt("compacted index descriptor mismatch"));}
+            if x.unique{
+                crate::compact::compare_cursors(source.db.cursor_at(index_meta(source_meta,x))?,destination.db.cursor_at(index_meta(dest_meta,y))?)?;
+            }else{
+                let mut next=Some(0);
+                while let Some(start)=next{
+                    let(xs,xnext)=posting_batch(&mut source.db,source_meta,x,start,u64::MAX)?;
+                    let(ys,ynext)=posting_batch(&mut destination.db,dest_meta,y,start,u64::MAX)?;
+                    if xs.len()!=ys.len()||xnext!=ynext{return Err(Error::Corrupt("compacted posting stream length mismatch"));}
+                    for ((kx,px),(ky,py)) in xs.into_iter().zip(ys){
+                        if kx!=ky||px.count!=py.count{return Err(Error::Corrupt("compacted posting descriptor mismatch"));}
+                        crate::compact::compare_cursors(source.db.cursor_at(posting_meta(source_meta,px))?,destination.db.cursor_at(posting_meta(dest_meta,py))?)?;
+                    }
+                    next=xnext;
+                }
+            }
         }
     }
     Ok(())
 }
 
-fn index_meta(m:Meta,i:&UniqueIndex)->Meta{Meta{root:i.root,count:i.entries,..m}}
+fn index_meta(m:Meta,i:&UniqueIndex)->Meta{Meta{root:i.root,count:i.distinct_values,..m}}
 fn numeric_key(value:&Value,ty:Type)->Result<Option<u64>>{
     match(value,ty){
         (Value::Null,_)=>Ok(None),
@@ -857,6 +940,7 @@ fn row_key_batch(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex,start:u64)->Resul
     Ok((keys,if n==INDEX_BATCH{last.and_then(|x|x.checked_add(1))}else{None}))
 }
 fn verify_index(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex)->Result<()>{
+    if !i.unique{return verify_postings(db,m,t,i);}
     let actual=if i.root==0{0}else{db.verify_tree(i.root,0,None,None,&mut |_,v|{payload_id(v)?;Ok(())})?.0};
     if actual!=i.entries{return Err(Error::Corrupt("unique index count mismatch"));}
     let mut count=0u64;let mut lo=Some(0);
@@ -885,7 +969,7 @@ fn find_index_owner(db:&mut Db,m:Meta,name:&str)->Result<Option<TableInfo>>{
 }
 fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value)->Result<Option<Row>>{
     let col=t.schema.column_index(column)?;
-    let i=t.indexes.iter().find(|i|i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
+    let i=t.indexes.iter().find(|i|i.unique&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
     let Some(key)=numeric_key(value,t.schema.columns[col].data_type)? else{return Ok(None);};
     let Some(bytes)=db.get_at(index_meta(m,i),key)? else{return Ok(None);};
     let id=payload_id(&bytes)?;
@@ -896,7 +980,7 @@ fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value)->Resul
 }
 fn unique_range(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let col=t.schema.column_index(column)?;
-    let i=t.indexes.iter().find(|i|i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
+    let i=t.indexes.iter().find(|i|i.unique&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
     let mut next=Some(low);
     if i.root==0||low>high{return Ok(());}
     while let Some(start)=next{
@@ -935,7 +1019,7 @@ impl RelTx<'_>{
     }
     fn build_unique(&mut self,t:&TableInfo,i:&mut UniqueIndex)->Result<()>{
         let cat=self.tx.m;
-        i.root=0;i.entries=0;
+        i.root=0;i.entries=0;i.distinct_values=0;
         self.tx.m=index_meta(cat,i);
         let mut next=Some(0);
         while let Some(start)=next{
@@ -944,11 +1028,17 @@ impl RelTx<'_>{
             next=following;
         }
         self.tx.flush_staged()?;
-        i.root=self.tx.m.root;i.entries=self.tx.m.count;
+        i.root=self.tx.m.root;i.entries=self.tx.m.count;i.distinct_values=i.entries;
         self.tx.m=Meta{pages:self.tx.m.pages,..cat};
         Ok(())
     }
     pub fn create_unique_index(&mut self,name:&str,table:&str,column:&str)->Result<()>{
+        self.create_numeric_index(name,table,column,true)
+    }
+    pub fn create_index(&mut self,name:&str,table:&str,column:&str)->Result<()>{
+        self.create_numeric_index(name,table,column,false)
+    }
+    fn create_numeric_index(&mut self,name:&str,table:&str,column:&str,unique:bool)->Result<()>{
         self.ensure()?;
         let result=(||{
             let name=ident(name)?;
@@ -956,8 +1046,8 @@ impl RelTx<'_>{
             let col=t.schema.column_index(column)?;
             if !matches!(t.schema.columns[col].data_type,Type::Integer|Type::Unsigned){return Err(Error::Invalid("unique indexes currently require INTEGER/UNSIGNED"));}
             if t.indexes.iter().any(|i|i.column as usize==col)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
-            let mut i=UniqueIndex{name,column:col as u16,entries:0,root:0};
-            self.build_unique(&t,&mut i)?;
+            let mut i=IndexInfo{name,column:col as u16,entries:0,distinct_values:0,unique,root:0};
+            if unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}
             t.indexes.push(i);self.save_table(&t)
         })();
         self.fail(result)
@@ -979,7 +1069,7 @@ impl RelTx<'_>{
             let name=ident(name)?;
             let mut t=find_index_owner(self.tx.db,self.tx.m,&name)?.ok_or(Error::NotFound)?;
             let pos=t.indexes.iter().position(|i|i.name==name).ok_or(Error::NotFound)?;
-            let mut i=t.indexes[pos].clone();self.build_unique(&t,&mut i)?;t.indexes[pos]=i;self.save_table(&t)
+            let mut i=t.indexes[pos].clone();if i.unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}t.indexes[pos]=i;self.save_table(&t)
         })();
         self.fail(result)
     }
@@ -1000,6 +1090,15 @@ impl RelTx<'_>{
                 let mut i=t.indexes[idx].clone();
                 let a=row_key(&t,&i,old.as_ref())?;
                 let b=row_key(&t,&i,row.as_ref())?;
+                if !i.unique{
+                    if let Some(k)=a{check_posting_member(self.tx.db,cat,&i,k,id)?;}
+                    if a!=b{
+                        if let Some(k)=a{mutate_posting(&mut self.tx,&mut cat,&mut i,k,Some(id),&[])?;}
+                        if let Some(k)=b{mutate_posting(&mut self.tx,&mut cat,&mut i,k,None,&[id])?;}
+                        t.indexes[idx]=i;
+                    }
+                    continue;
+                }
                 if let Some(k)=a{
                     let found=self.tx.db.get_at(index_meta(cat,&i),k)?.ok_or(Error::Corrupt("unique index missing old entry"))?;
                     if payload_id(&found)?!=id{return Err(Error::Corrupt("unique index old entry mismatch"));}
@@ -1009,7 +1108,7 @@ impl RelTx<'_>{
                     if let Some(k)=a{if !self.tx.delete(k)?{return Err(Error::Corrupt("unique index delete missing"));}}
                     if let Some(k)=b{self.tx.insert(k,&id.to_le_bytes())?;}
                     self.tx.flush_staged()?;
-                    i.root=self.tx.m.root;i.entries=self.tx.m.count;
+                    i.root=self.tx.m.root;i.entries=self.tx.m.count;i.distinct_values=i.entries;
                     cat.pages=self.tx.m.pages;
                     self.tx.m=cat;
                     t.indexes[idx]=i;
@@ -1033,5 +1132,157 @@ impl RelTx<'_>{
     }
     pub(crate) fn scan_unique_encoded(&mut self,table:&str,column:&str,lo:u64,hi:u64,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
         let t=self.find(table)?;unique_range(self.tx.db,self.tx.m,&t,column,lo,hi,visit)
+    }
+}
+
+#[derive(Clone,Copy,Debug)]
+struct Posting{root:u64,count:u64}
+fn posting_decode(bytes:&[u8],m:Meta,parent:&IndexInfo)->Result<Posting>{
+    if bytes.len()!=16{return Err(Error::Corrupt("posting descriptor size"));}
+    let root=u64::from_le_bytes(bytes[..8].try_into().unwrap());
+    let count=u64::from_le_bytes(bytes[8..].try_into().unwrap());
+    if root==0||root>=parent.root||root>m.pages||count==0||count>parent.entries{
+        return Err(Error::Corrupt("posting root/count outside index snapshot"));
+    }
+    Ok(Posting{root,count})
+}
+fn posting_encode(p:Posting)->[u8;16]{
+    let mut b=[0;16];b[..8].copy_from_slice(&p.root.to_le_bytes());b[8..].copy_from_slice(&p.count.to_le_bytes());b
+}
+fn posting_meta(m:Meta,p:Posting)->Meta{Meta{root:p.root,count:p.count,..m}}
+fn posting_for(db:&mut Db,m:Meta,i:&IndexInfo,key:u64)->Result<Option<Posting>>{
+    db.get_at(index_meta(m,i),key)?.map(|b|posting_decode(&b,m,i)).transpose()
+}
+fn check_posting_member(db:&mut Db,m:Meta,i:&IndexInfo,key:u64,id:u64)->Result<()>{
+    let p=posting_for(db,m,i,key)?.ok_or(Error::Corrupt("missing posting for indexed value"))?;
+    let member=db.get_at(posting_meta(m,p),id)?.ok_or(Error::Corrupt("posting missing row ID"))?;
+    if !member.is_empty(){return Err(Error::Corrupt("posting row payload must be empty"));}
+    Ok(())
+}
+fn mutate_posting(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:Option<u64>,adds:&[u64])->Result<()>{
+    let before=posting_for(tx.db,*cat,i,key)?;
+    if before.is_none()&&remove.is_some(){return Err(Error::Corrupt("posting remove missing value"));}
+    tx.m=posting_meta(*cat,before.unwrap_or(Posting{root:0,count:0}));
+    if let Some(id)=remove{
+        let existing=tx.get(id)?.ok_or(Error::Corrupt("posting delete missing ID"))?;
+        if !existing.is_empty(){return Err(Error::Corrupt("posting row payload must be empty"));}
+        if !tx.delete(id)?{return Err(Error::Corrupt("posting delete missing ID"));}
+    }
+    if before.is_none(){
+        tx.bulk_load_sorted(adds.iter().map(|id|Ok((*id,[] as [u8;0]))))?;
+    }else{
+        for id in adds{tx.insert(*id,&[])?;}
+    }
+    tx.flush_staged()?;
+    let after=Posting{root:tx.m.root,count:tx.m.count};
+    cat.pages=tx.m.pages;
+    tx.m=index_meta(*cat,i);
+    if after.count==0{
+        if before.is_none()||!tx.delete(key)?{return Err(Error::Corrupt("posting empty value missing"));}
+    }else{
+        tx.put(key,&posting_encode(after))?;
+    }
+    tx.flush_staged()?;
+    i.root=tx.m.root;i.distinct_values=tx.m.count;
+    i.entries=i.entries.checked_sub(u64::from(remove.is_some())).and_then(|n|n.checked_add(adds.len() as u64)).ok_or(Error::Corrupt("posting entry count overflow"))?;
+    cat.pages=tx.m.pages;tx.m=*cat;
+    Ok(())
+}
+impl RelTx<'_>{
+    fn build_postings(&mut self,t:&TableInfo,i:&mut IndexInfo)->Result<()>{
+        let source=self.tx.m;
+        let mut cat=source;
+        i.root=0;i.entries=0;i.distinct_values=0;
+        let mut next=Some(0);
+        while let Some(start)=next{
+            let (keys,following)=row_key_batch(self.tx.db,source,t,i,start)?;
+            // Bounded batch, grouped by value; row IDs within each group arrive sorted.
+            let mut groups=std::collections::BTreeMap::<u64,Vec<u64>>::new();
+            for (key,id) in keys{groups.entry(key).or_default().push(id);}
+            for (key,ids) in groups{mutate_posting(&mut self.tx,&mut cat,i,key,None,&ids)?;}
+            next=following;
+        }
+        Ok(())
+    }
+}
+fn posting_batch(db:&mut Db,m:Meta,i:&IndexInfo,start:u64,high:u64)->Result<(Vec<(u64,Posting)>,Option<u64>)>{
+    let mut items=Vec::with_capacity(INDEX_BATCH);
+    if i.root!=0&&start<=high{
+        db.walk(i.root,m.pages,0,start,high,&mut|key,b|{
+            items.push((key,posting_decode(b,m,i)?));Ok(items.len()<INDEX_BATCH)
+        })?;
+    }
+    let next=if items.len()==INDEX_BATCH{items.last().and_then(|(key,_)|key.checked_add(1)).filter(|k|*k<=high)}else{None};
+    Ok((items,next))
+}
+fn verify_postings(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo)->Result<()>{
+    let distinct=if i.root==0{0}else{db.verify_tree(i.root,0,None,None,&mut|_,b|{posting_decode(b,m,i)?;Ok(())})?.0};
+    if distinct!=i.distinct_values{return Err(Error::Corrupt("distinct index count mismatch"));}
+    let mut next=Some(0);let mut total=0u64;
+    while let Some(lo)=next{
+        let(items,following)=posting_batch(db,m,i,lo,u64::MAX)?;
+        for (_,p) in items{
+            let n=db.verify_tree(p.root,0,None,None,&mut|_,b|if b.is_empty(){Ok(())}else{Err(Error::Corrupt("posting row payload must be empty"))})?.0;
+            if n!=p.count{return Err(Error::Corrupt("posting tree count mismatch"));}
+            total=total.checked_add(n).ok_or(Error::Corrupt("posting total overflow"))?;
+        }
+        next=following;
+    }
+    if total!=i.entries{return Err(Error::Corrupt("posting total count mismatch"));}
+    let mut count=0u64;let mut lo=Some(0);
+    while let Some(start)=lo{
+        let(keys,next)=row_key_batch(db,m,t,i,start)?;
+        for (key,id) in keys{check_posting_member(db,m,i,key,id)?;count=count.checked_add(1).ok_or(Error::Corrupt("posting count overflow"))?;}
+        lo=next;
+    }
+    if count!=total{return Err(Error::Corrupt("extra posting entries"));}
+    Ok(())
+}
+fn visit_posting(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,p:Posting,visit:&mut impl FnMut(Row)->Result<bool>)->Result<bool>{
+    let mut lo=Some(0);
+    let mut seen=0u64;
+    while let Some(start)=lo{
+        let mut ids=Vec::with_capacity(INDEX_BATCH);
+        db.walk(p.root,m.pages,0,start,u64::MAX,&mut|id,b|{
+            if !b.is_empty(){return Err(Error::Corrupt("posting row payload must be empty"));}
+            ids.push(id);Ok(ids.len()<INDEX_BATCH)
+        })?;
+        lo=if ids.len()==INDEX_BATCH{ids.last().and_then(|k|k.checked_add(1))}else{None};
+        for id in ids{
+            let bytes=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("posting points to missing row"))?;
+            let row=decode_row(&t.schema,id,&bytes)?;
+            if row_key(t,i,Some(&row))?!=Some(key){return Err(Error::Corrupt("posting row key mismatch"));}
+            seen=seen.checked_add(1).ok_or(Error::Corrupt("posting count overflow"))?;
+            if seen>p.count{return Err(Error::Corrupt("posting count mismatch"));}
+            if !visit(row)?{return Ok(false);}
+        }
+    }
+    if seen!=p.count{return Err(Error::Corrupt("posting count mismatch"));}
+    Ok(true)
+}
+fn scan_postings(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+    let col=t.schema.column_index(column)?;
+    let i=t.indexes.iter().find(|i|!i.unique&&i.column as usize==col).ok_or(Error::Invalid("column has no nonunique numeric index"))?;
+    let mut next=Some(low);
+    while let Some(start)=next{
+        let (items,following)=posting_batch(db,m,i,start,high)?;
+        for (key,p) in items{
+            if !visit_posting(db,m,t,i,key,p,&mut visit)?{return Ok(());}
+        }
+        next=following;
+    }
+    Ok(())
+}
+impl RelDb{
+    /// Numeric nonunique equality/range access in value then full u64 row-ID order.
+    pub fn scan_posting_range(&mut self,table:&str,column:&str,low:&Value,high:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.table(table)?;let ty=t.schema.columns[t.schema.column_index(column)?].data_type;
+        let lo=encode_index_bound(low,ty)?;let hi=encode_index_bound(high,ty)?;
+        let m=self.db.m;scan_postings(&mut self.db,m,&t,column,lo,hi,visit)
+    }
+}
+impl RelTx<'_>{
+    pub(crate) fn scan_posting_encoded(&mut self,table:&str,column:&str,lo:u64,hi:u64,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.find(table)?;scan_postings(self.tx.db,self.tx.m,&t,column,lo,hi,visit)
     }
 }

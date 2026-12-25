@@ -38,4 +38,4 @@ fn insert(db: &mut RelDb) -> atomdb::Result<()> {
 
 The example value containing quotes/SQL is stored as data, not executed. This provides an injection-safe value binding API; do not build untrusted SQL identifiers or fragments through string interpolation.
 
-Numeric unique secondary B+ indexes now supported: CREATE UNIQUE INDEX name ON table(column), DROP INDEX name, REINDEX name, EXPLAIN SELECT. SQL equality and numeric single-column comparisons (<, <=, >, >=) use indexed lookup/range when appropriate; explicit ORDER BY id on secondary range uses table scan to preserve order. See UNIQUE_NUMERIC_INDEX.md. CREATE INDEX without UNIQUE remains unsupported.
+Numeric unique secondary B+ indexes now supported: CREATE UNIQUE INDEX name ON table(column), DROP INDEX name, REINDEX name, EXPLAIN SELECT. SQL equality and numeric single-column comparisons (<, <=, >, >=) use indexed lookup/range when appropriate; explicit ORDER BY id on secondary range uses table scan to preserve order. See UNIQUE_NUMERIC_INDEX.md. CREATE INDEX now supports nonunique numeric posting trees; see NONUNIQUE_NUMERIC_INDEX.md. Other secondary index types remain unsupported.

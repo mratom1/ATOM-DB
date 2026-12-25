@@ -23,3 +23,5 @@ Rust: RelTx::create_unique_index(name, table, column), drop_index(name), rebuild
 
 ## Remaining limitations
 No nonunique equality posting trees, composite/partial/covering/hash/full-text/vector indexes, foreign keys, general constraints, complete SQL, multiwriter MVCC/WAL, online compaction, server or distributed consistency. Index build and check use bounded batches of row IDs/keys and existing maximum-record-size/page buffers (not a strict RSS guarantee). No production or billion-record secondary indexing claim. See UNIQUE_INDEX_TEST_REPORT.md for measured workload, OS, commands and remaining release gates.
+
+Subsequent checkpoint: nonunique numeric posting-tree indexes are implemented; see NONUNIQUE_NUMERIC_INDEX.md for current CREATE INDEX semantics and ATCAT004. Earlier unique-only limitations and benchmark figures remain historical to that milestone.

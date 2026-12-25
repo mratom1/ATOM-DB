@@ -142,6 +142,7 @@ enum Stmt {
     Rollback,
     Create(String, Schema),
     CreateUnique(String,String,String),
+    CreateIndex(String,String,String),
     DropIndex(String),
     RebuildIndex(String),
     Explain(Box<Stmt>),
@@ -297,7 +298,11 @@ impl Parser {
                 self.expect('(')?;let col=self.ident()?;self.expect(')')?;
                 return Ok(Stmt::CreateUnique(name,table,col));
             }
-            if self.kw("index"){return Err(Error::Invalid("nonunique indexes not implemented; use CREATE UNIQUE INDEX"));}
+            if self.kw("index"){
+                let name=self.ident()?;self.need("on")?;let table=self.ident()?;
+                self.expect('(')?;let col=self.ident()?;self.expect(')')?;
+                return Ok(Stmt::CreateIndex(name,table,col));
+            }
             self.need("table")?;
             let name = self.ident()?;
             self.expect('(')?;
@@ -508,7 +513,7 @@ fn validate_filter(schema: &Schema, f: &Option<Filter>) -> Result<()> {
     }
 }
 #[derive(Debug)]
-enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>)}
+enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>),PostingEq(String,String,Option<u64>),PostingRange(String,String,Option<(u64,u64)>)}
 fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool,order_by_id:bool)->Result<Plan>{
     if count&&filter.is_none(){return Ok(Plan::MetadataCount);}
     match filter{
@@ -516,7 +521,9 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
         Some(Filter::Eq(c,l))=>{
             let idx=t.schema.column_index(c)?;
             if let Some(i)=t.indexes.iter().find(|i|i.column as usize==idx){
-                Ok(Plan::UniqueEq(i.name.clone(),c.clone(),l.typed(t.schema.columns[idx].data_type)?))
+                let ty=t.schema.columns[idx].data_type;let v=l.typed(ty)?;
+                if i.unique{Ok(Plan::UniqueEq(i.name.clone(),c.clone(),v))}
+                else{let key=if matches!(v,Value::Null){None}else{Some(crate::relational::encode_index_bound(&v,ty)?)};Ok(Plan::PostingEq(i.name.clone(),c.clone(),key))}
             }else{Ok(Plan::Scan)}
         }
         Some(Filter::Range(c,l,op)) if c!="id"&&(!order_by_id||count)=>{
@@ -527,14 +534,15 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
                     let k=crate::relational::encode_index_bound(&v,t.schema.columns[idx].data_type)?;
                     match op{Comparison::Lt=>k.checked_sub(1).map(|upper|(0,upper)),Comparison::Le=>Some((0,k)),Comparison::Gt=>k.checked_add(1).map(|lower|(lower,u64::MAX)),Comparison::Ge=>Some((k,u64::MAX))}
                 };
-                Ok(Plan::UniqueRange(i.name.clone(),c.clone(),range))
+                if i.unique{Ok(Plan::UniqueRange(i.name.clone(),c.clone(),range))}
+                else{Ok(Plan::PostingRange(i.name.clone(),c.clone(),range))}
             }else{Ok(Plan::Scan)}
         }
         _=>Ok(Plan::Scan),
     }
 }
 fn plan_label(p:&Plan)->String{
-    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}")}
+    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}")}
 }
 fn execute(
     tx: &mut RelTx<'_>,
@@ -542,6 +550,7 @@ fn execute(
     out: &mut impl FnMut(Event) -> Result<()>,
 ) -> Result<()> {
     match stmt {
+        Stmt::CreateIndex(name,table,col)=>{tx.create_index(&name,&table,&col)?;out(Event::Affected(0))}
         Stmt::CreateUnique(name,table,col)=>{tx.create_unique_index(&name,&table,&col)?;out(Event::Affected(0))}
         Stmt::DropIndex(name)=>{tx.drop_index(&name)?;out(Event::Affected(0))}
         Stmt::RebuildIndex(name)=>{tx.rebuild_index(&name)?;out(Event::Affected(0))}
@@ -649,6 +658,8 @@ fn execute(
                 Plan::Primary(id)=>{if let Some(r)=tx.get(&table,id)?{visit(r)?;}},
                 Plan::UniqueEq(_,column,value)=>{if let Some(r)=tx.lookup_unique(&table,&column,&value)?{visit(r)?;}},
                 Plan::UniqueRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_unique_encoded(&table,&column,lo,hi,&mut visit)?;}},
+                Plan::PostingEq(_,column,key)=>{if let Some(k)=key{tx.scan_posting_encoded(&table,&column,k,k,&mut visit)?;}},
+                Plan::PostingRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_posting_encoded(&table,&column,lo,hi,&mut visit)?;}},
                 Plan::Scan=>tx.scan(&table,0,u64::MAX,&mut visit)?,
             }
             if count {

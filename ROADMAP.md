@@ -5,7 +5,7 @@ Tracking the user's 21-section ATOM DB master specification. Mark features only 
 |---|---|---|
 | 1 | Architecture, persistent format, versioned headers, 64-bit pages, corruption handling, documented invariants | Initial implemented |
 | 2 | Real CRUD/slotted pages/overflow, bounded traversal and bulk load, persistent open; page cache, sorted bulk, logical streaming IO and transaction-local staging implemented; offline raw plaintext and encrypted raw/relational copy-compaction implemented; add online free-space tracking and migration | Partial implemented |
-| 3 | Persistent B+ tree, secondary, hash, unique/composite/covering/range/partial/full-text indexes; cost and integrity tests | Primary B+ tree/range, per-table roots and persistent typed UNIQUE numeric B+ secondary indexes; nonunique/posting/hash/composite/covering/partial/full-text pending |
+| 3 | Persistent B+ tree, secondary, hash, unique/composite/covering/range/partial/full-text indexes; cost and integrity tests | Primary B+ tree/range, per-table roots and persistent typed UNIQUE and nonunique numeric posting B+ secondary indexes; hash/composite/covering/partial/full-text pending |
 | 4 | SQL tokenizer/parser, AST, semantics, catalog, typed rows incl JSON, query optimizer, external sort/hash spills, prepared queries, streaming cancellation | Initial typed catalog, bounded SQL subset, typed prepared parameters and streamed rows implemented |
 | 5 | WAL, MVCC, ACID, savepoints, isolation, multi-reader/writer, deadlock/timeouts, checkpoints, crash and power fault matrix | COW atomic transaction baseline only |
 | 6 | Audited AEAD, KDF, keys/password/key files, encrypted logs and backup; RBAC/rate limits/TLS/audit; malformed-file fuzzing | Partial: authenticated offline backup and opt-in live page encryption; online key rotation, encrypted WAL/server security pending |
@@ -24,4 +24,4 @@ Data model: relational + JSON, exact decimal, integers/float, bool, UTF-8 includ
 
 Security upgrade subphase: authenticated, streaming offline full backup and verified no-clobber restore code delivered; opt-in encrypted live page format implemented; encrypted raw/relational copy-compaction implemented; WAL, online key rotation, in-place reclamation and arbitrary corrupt-page repair pending; explicit selected surviving-header recovery implemented. See SECURITY_UPGRADE_CHECKLIST.md for scoped audit and continuation gates.
 
-Next indexing phase: nonunique ordered numeric posting trees, string/composite keys and index-aware joins, planner and bounded streaming build improvements; do not claim completed before verified.
+Next indexing phase: string/composite keys and index-aware joins, planner and bounded streaming build improvements; do not claim completed before verified.
