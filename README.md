@@ -1,4 +1,6 @@
 # ATOM DB
+
+**Current consolidated status:** [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) supersedes historical checkpoint status statements; product remains unreleased 0.4.0.
 Independent Rust embedded page store — 0.4.0 development checkpoint.
 
 Build and test (exact tested compiler): `rustup toolchain install 1.90.0 --profile minimal`, `cargo +1.90.0 fetch --locked`, `cargo +1.90.0 test --locked --offline -- --test-threads=1` and `cargo +1.90.0 build --release --locked --offline`. Storage/query engine is independent; security archives use pinned RustCrypto dependencies.
@@ -64,3 +66,7 @@ Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate p
 ### Bounded indexed embedded INNER JOIN
 
 Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_JOIN.md](SQL_JOIN.md). New join AST is remote-denied; broader joins, aliases, arbitrary ordering, composite and distributed join planning remain pending.
+
+### Bounded embedded ORDER BY / DISTINCT with encrypted spill
+
+Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_EXTERNAL_SORT.md](SQL_EXTERNAL_SORT.md) for semantics, threat limits, partial result rules and unsupported syntax. New sort AST remains remote-denied.

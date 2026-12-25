@@ -69,7 +69,7 @@ fn check(a:&Analytics,schema:&Schema)->Result<Checked>{
     Ok(Checked{group,specs,outputs,names,having,descending:a.order.as_ref().is_some_and(|x|x.1)})
 }
 fn tag(v:&Value)->u8{match v{Value::Null=>0,Value::Integer(_)=>1,Value::Unsigned(_)=>2,Value::Real(_)=>3,Value::Boolean(_)=>4,Value::Text(_)=>5,Value::Blob(_)=>6}}
-fn cmp(a:&Value,b:&Value)->Ordering{
+pub(super) fn cmp(a:&Value,b:&Value)->Ordering{
     match (a,b){
         (Value::Integer(a),Value::Integer(b))=>a.cmp(b),
         (Value::Unsigned(a),Value::Unsigned(b))=>a.cmp(b),

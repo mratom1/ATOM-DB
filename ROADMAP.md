@@ -1,4 +1,6 @@
 # Master development plan and acceptance gates
+
+**Current consolidated status:** [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) supersedes historical checkpoint status statements; product remains unreleased 0.4.0.
 Tracking the user's 21-section ATOM DB master specification. Mark features only after code and reproducible tests. This is a multi-phase DBMS, not a prototype promised as production-ready.
 
 | Phase | Deliverable and gate | Status |
@@ -51,3 +53,7 @@ Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate p
 ### Bounded indexed embedded INNER JOIN
 
 Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_JOIN.md](SQL_JOIN.md). New join AST is remote-denied; broader joins, aliases, arbitrary ordering, composite and distributed join planning remain pending.
+
+### Bounded embedded ORDER BY / DISTINCT with encrypted spill
+
+Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_EXTERNAL_SORT.md](SQL_EXTERNAL_SORT.md) for semantics, threat limits, partial result rules and unsupported syntax. New sort AST remains remote-denied.

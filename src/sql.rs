@@ -10,6 +10,9 @@ use analytics::{Aggregate,Analytics,Projection,Having};
 #[path="sql_join.rs"]
 mod join;
 use join::{Join,Qualified};
+#[path="sql_sort.rs"]
+mod sorting;
+use sorting::SortQuery;
 const MAX_SQL: usize = 1024 * 1024;
 const MAX_TOKENS: usize = 100000;
 #[derive(Clone, Debug, PartialEq)]
@@ -163,6 +166,7 @@ enum Stmt {
     },
     Analytics(Analytics),
     Join(Join),
+    Sort(SortQuery),
     Update(String, Vec<(String, Literal)>, u64),
     Delete(String, u64),
 }
@@ -407,13 +411,14 @@ impl Parser {
             return Ok(Stmt::Insert(table, rows));
         }
         if self.kw("select") {
+            let distinct=self.kw("distinct");
             let mut projections = Vec::new();
             if self.sym('*') {projections.push(Projection::Column("*".into()));}
             else{loop{projections.push(self.analytics_projection()?);if projections.len()>257{return Err(Error::Invalid("projection limit"));}if !self.sym(','){break;}}}
             self.need("from")?;
             let table=self.ident()?;
             let joined=if self.kw("inner"){self.need("join")?;true}else{self.kw("join")};
-            if joined{return self.join_statement(table,projections);}
+            if joined{if distinct{return Err(Error::Invalid("DISTINCT JOIN not supported"));}return self.join_statement(table,projections);}
             let filter=if self.kw("where"){Some(self.filter()?)}else{None};
             let group=if self.kw("group"){self.need("by")?;Some(self.ident()?)}else{None};
             let having=if self.kw("having"){
@@ -430,12 +435,16 @@ impl Parser {
             let count=projections==[Projection::Aggregate(Aggregate::Count,None)];
             let analytical=group.is_some()||having.is_some()||!count&&projections.iter().any(|p|matches!(p,Projection::Aggregate(..)));
             if analytical{
+                if distinct{return Err(Error::Invalid("DISTINCT aggregate not supported"));}
                 return Ok(Stmt::Analytics(Analytics{table,projections,filter,group,having,order,limit}));
             }
-            let order_by_id=if let Some((col,descending))=order{
-                if col!="id"||descending{return Err(Error::Invalid("ORDER BY only id ASC supported for ordinary SELECT"));}
-                true
-            }else{false};
+            let needs_sort=distinct||order.as_ref().is_some_and(|(col,desc)|col!="id"||*desc);
+            if needs_sort{
+                if count{return Err(Error::Invalid("DISTINCT/ORDER BY aggregate not supported"));}
+                let projection=projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("unsupported sort projection"))}).collect::<Result<Vec<_>>>()?;
+                return Ok(Stmt::Sort(SortQuery{table,projection,filter,distinct,order,limit}));
+            }
+            let order_by_id=order.is_some();
             let projection=if count{vec![]}else{projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("unsupported projection"))}).collect::<Result<Vec<_>>>()?};
             return Ok(Stmt::Select{table,projection,count,filter,limit,order_by_id});
         }
@@ -583,9 +592,11 @@ fn execute(
         Stmt::RebuildIndex(name)=>{tx.rebuild_index(&name)?;out(Event::Affected(0))}
         Stmt::Analytics(a)=>analytics::execute(tx,a,out),
         Stmt::Join(j)=>join::execute(tx,j,out),
+        Stmt::Sort(q)=>sorting::execute(tx,q,out),
         Stmt::Explain(stmt)=>{
             if let Stmt::Analytics(a)=*stmt{return analytics::explain(tx,a,out);}
             if let Stmt::Join(j)=*stmt{return join::explain(tx,j,out);}
+            if let Stmt::Sort(q)=*stmt{return sorting::explain(tx,q,out);}
             let Stmt::Select{table,projection,filter,count,order_by_id,..}=*stmt else{return Err(Error::Invalid("EXPLAIN requires SELECT"));};
             let t=tx.table(&table)?;validate_filter(&t.schema,&filter)?;
             if !count&&projection!=vec!["*"]{for col in projection{if col!="id"{t.schema.column_index(&col)?;}}}

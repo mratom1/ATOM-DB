@@ -1,5 +1,7 @@
 # Implementation status — 0.4.0 (2026-12-24)
 
+**Current consolidated status:** [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) supersedes historical checkpoint status statements; product remains unreleased 0.4.0.
+
 Versioned relational v2 catalog and independent B+ roots, 64-bit row/table IDs, typed Integer/Unsigned/Real/Boolean/Text/Blob and NULL, NOT NULL and primary ID uniqueness. Atomic COW multi-table transactions, typed row read/write/scan, exact integrity checker. Raw v1 mode unchanged, v2 explicitly separated; no automatic migration. Independent bounded SQL tokenizer/parser + streamed initial CRUD/COUNT, one entire atomic script with optional BEGIN/COMMIT/ROLLBACK; see SQL_COMPATIBILITY.md for exact semantics. CLI `rel-create`, `sql`, `sql-file`, `rel-check` tested with Myanmar Unicode. Not production-ready.
 
 30 tests passed (5 unit, 6 relational integration, 19 storage integration; two ignored fixtures deliberately abort as subprocesses in parent crash tests). Cross-table same IDs, typed validation, invalid/duplicate rollback, commit and reopen, crash during unpublished roots and catalog creation, raw v1 compatibility, malformed catalog and typed row rejection, SQL actual result and atomic scripts passed. Linux release built. No cross-platform production claim.
@@ -92,3 +94,7 @@ Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate p
 ### Bounded indexed embedded INNER JOIN
 
 Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_JOIN.md](SQL_JOIN.md). New join AST is remote-denied; broader joins, aliases, arbitrary ordering, composite and distributed join planning remain pending.
+
+### Bounded embedded ORDER BY / DISTINCT with encrypted spill
+
+Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_EXTERNAL_SORT.md](SQL_EXTERNAL_SORT.md) for semantics, threat limits, partial result rules and unsupported syntax. New sort AST remains remote-denied.
