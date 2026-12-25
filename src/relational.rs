@@ -408,6 +408,21 @@ impl RelDb {
         if db.m.count>MAX_TABLES{return Err(Error::Corrupt("catalog size"));}
         Ok(Self{db})
     }
+    pub fn open_encrypted_anchored(path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>,anchor:&crate::rollback_anchor::RollbackAnchor)->Result<Self>{
+        let mut db=Self::open_encrypted(path,password,key)?;
+        db.verify_rollback_anchor(anchor)?;
+        Ok(db)
+    }
+    pub fn capture_rollback_anchor(&mut self)->Result<crate::rollback_anchor::RollbackAnchor>{
+        if !self.db.file.encrypted(){return Err(Error::Invalid("encrypted relational database required"));}
+        self.check()?;
+        crate::rollback_anchor::capture_verified(&self.db)
+    }
+    pub fn verify_rollback_anchor(&mut self,anchor:&crate::rollback_anchor::RollbackAnchor)->Result<()>{
+        crate::rollback_anchor::verify(&self.db,anchor)?;
+        self.check()?;
+        Ok(())
+    }
     pub fn stats(&self) -> Result<crate::Stats> {
         self.db.stats()
     }

@@ -68,3 +68,5 @@ Real C-compatible ABI, opaque handles, raw CRUD/range callback, relational typed
 Dart FFI checkpoint: actual JIT and AOT smoke passed Linux; source wrappers and test details in DART_SDK_TEST_REPORT.md. Core unchanged. JNI and other language-specific wrappers remain future milestones.
 
 JNI checkpoint: source C shim + Java API, typed prepared SQL and encrypted raw/relational CRUD, verified on Linux JVM with real native library. Android NDK/JNI specific evidence pending; core unchanged.
+
+Rollback anchor checkpoint: real externally trusted exact ciphertext prefix verification, typed raw/relational APIs and CLI capture/verify, old snapshot and authenticated same-location replay detection. No product/storage version bump. External trusted store and atomic commit protocol not implemented.

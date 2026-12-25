@@ -196,6 +196,12 @@ impl Backing {
     }
     pub(crate) fn raw(&self)->&File{match self{Self::Plain(f)=>f,Self::Encrypted(f)=>&f.file}}
     pub(crate) fn encrypted(&self)->bool{matches!(self,Self::Encrypted(_))}
+    pub(crate) fn anchor_metadata(&self,pages:u64)->Result<([u8;16],u64)>{
+        match self{
+            Self::Encrypted(f) if !f.recovery_read_only=>Ok((f.identity,checked_add(PAGE_BASE,checked_mul(pages,f.ps as u64+OVERHEAD)?)?)),
+            _=>Err(Error::Invalid("rollback anchor requires normal encrypted backing")),
+        }
+    }
     pub(crate) fn expected_page_size(&self)->Option<u32>{match self{Self::Plain(_)=>None,Self::Encrypted(f)=>Some(f.ps)}}
     pub(crate) fn seek(&mut self,pos:SeekFrom)->Result<u64>{
         match self{Self::Plain(f)=>Ok(f.seek(pos)?),Self::Encrypted(f)=>match pos{SeekFrom::Start(p)=>{f.pos=p;Ok(p)},_=>Err(Error::Invalid("unsupported encrypted seek"))}}

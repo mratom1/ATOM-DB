@@ -90,3 +90,6 @@ Linux 100k synthetic Myanmar dictionary-like text rows verified, 64 exact forced
 Windows actual encrypted text equality 1M: exact all million entries and 64 comparisons, P95 forced scan 537,709.3us vs hash 102.9us, index build 40.665103s, physical 143,208,960→2,931,133,528→176,971,128 bytes after verified compaction (38.044280s). Substantial COW index-build amplification remains a measured optimization target.
 
 Linux tmpfs 1M encrypted text equality exact all million entries and 64 comparisons, P95 forced scan 1,387,431.048us vs hash 1,904.948us; index build 93.652994s, full check 49.879107s, verified compaction 96.457558s, identical physical sizes to Windows. tmpfs is not persistent disk durability evidence.
+
+## External exact encrypted rollback checkpoint
+Linux tmpfs synthetic raw 100k and 1M, 4KiB pages, 64B sorted records, exact all values verified. Capture including integrity+digest: 0.090816s / 0.908344s; anchored open incl KDF + digest + integrity: 0.368049s / 1.179029s, committed ciphertext 9,045,392 / 90,288,840 B. O(committed bytes); no persistent disk proof or 1B claim. See ROLLBACK_ANCHOR_TEST_REPORT.md.

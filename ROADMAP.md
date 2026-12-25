@@ -27,3 +27,5 @@ Security upgrade subphase: authenticated, streaming offline full backup and veri
 Next indexing phase: ordered string/composite keys and index-aware joins, planner and bounded streaming build improvements; do not claim completed before verified.
 
 Next SDK milestone: real C ABI v1 now available as native foundation; language wrappers with actual per-platform runtime tests and packaged SDK artifacts follow.
+
+Next security: external trust-service policy/atomic advancement and incremental authenticated checkpoint; currently exact anchor implemented, full scan. MVCC snapshots and authenticated WAL design remain phased work.

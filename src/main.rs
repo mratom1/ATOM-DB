@@ -154,7 +154,7 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
     let cmd = arg(a, 1)?;
     if cmd == "help" || cmd == "--help" {
         println!(
-            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
+            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nanchor-capture FILE\nrel-anchor-capture FILE\nanchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\nrel-anchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
         );
         return Ok(());
     }
@@ -187,6 +187,24 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
                 },
             };
             println!("{result:#?}");
+        }
+        "anchor-capture" | "rel-anchor-capture" => {
+            if live.is_none(){return Err(invalid("encrypted prefix required"));}
+            if a.len()!=3{return Err(invalid("anchor capture takes one database file"));}
+            // Output only: caller must save checkpoint in independent trusted store.
+            let anchor=if cmd=="anchor-capture"{open_raw(file)?.capture_rollback_anchor()?}else{open_rel(file)?.capture_rollback_anchor()?};
+            println!("{}",anchor.to_hex());
+        }
+        "anchor-verify" | "rel-anchor-verify" => {
+            let s=live.ok_or(invalid("encrypted prefix required"))?;
+            if a.len()!=4{return Err(invalid("trusted anchor hex file required"));}
+            let anchor=atomdb::rollback_anchor::RollbackAnchor::read_hex_file(arg(a,3)?)?;
+            if cmd=="anchor-verify"{
+                let _db=Db::open_encrypted_anchored(file,&s.password,s.key(),&anchor)?;
+            }else{
+                let _db=atomdb::relational::RelDb::open_encrypted_anchored(file,&s.password,s.key(),&anchor)?;
+            }
+            println!("trusted exact checkpoint verified; generation={} committed_ciphertext_bytes={}",anchor.generation(),anchor.physical_bytes());
         }
         "inspect-recovery" | "rel-inspect-recovery" => {
             let s=live.ok_or(invalid("encrypted prefix required for source credentials"))?;

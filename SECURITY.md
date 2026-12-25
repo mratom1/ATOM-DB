@@ -21,3 +21,6 @@ The ATOMENC1 backing encrypts individual 4–64 KiB pages and independent header
 Explicit surviving authenticated header recovery is separate from normal open: inspect each slot, select exact generation, read-only source lock, full selected reachable-value verification and fresh encrypted output. No automatic fallback or in-place repair; possible later commit loss reported. See ENCRYPTED_RECOVERY.md.
 
 Native ABI is not a sandbox: invalid foreign pointers, data races, caller process memory and arbitrary native code are outside its trust boundary. Callback data is plaintext in-process, per caller authorization. See NATIVE_ABI.md.
+
+## Externally trusted rollback anchor
+Optional exact committed encrypted checkpoint verification implemented: BLAKE2b-512 streaming ciphertext digest plus identity/generation/physical boundary; detects whole-file and same-location ciphertext replay if external anchor remains trusted. Not automatic external trust storage, not atomic cross-system advancement. See ROLLBACK_ANCHOR.md and its test report.

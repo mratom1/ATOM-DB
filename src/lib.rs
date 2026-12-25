@@ -483,6 +483,27 @@ impl Db {
     pub fn open_encrypted(path:impl AsRef<Path>,password:&[u8],key_file:Option<&[u8;32]>)->Result<Self>{
         Self::open_encrypted_mode(path,VERSION,password,key_file)
     }
+    /// Strict encrypted open followed by verification against an externally
+    /// trusted exact checkpoint. Never falls back, silently advances or
+    /// regenerates a missing anchor.
+    pub fn open_encrypted_anchored(path:impl AsRef<Path>,password:&[u8],key_file:Option<&[u8;32]>,anchor:&rollback_anchor::RollbackAnchor)->Result<Self>{
+        let mut db=Self::open_encrypted(path,password,key_file)?;
+        db.verify_rollback_anchor(anchor)?;
+        Ok(db)
+    }
+    /// Capture a trusted checkpoint after full raw-record integrity checking.
+    /// Store externally; no automatic update or local trust guarantee.
+    pub fn capture_rollback_anchor(&mut self)->Result<rollback_anchor::RollbackAnchor>{
+        if !self.file.encrypted()||self.m.version!=VERSION{return Err(Error::Invalid("raw encrypted database required"));}
+        self.check()?;
+        rollback_anchor::capture_verified(self)
+    }
+    pub fn verify_rollback_anchor(&mut self,anchor:&rollback_anchor::RollbackAnchor)->Result<()>{
+        if self.m.version!=VERSION{return Err(Error::Invalid("raw encrypted database required"));}
+        rollback_anchor::verify(self,anchor)?;
+        self.check()?;
+        Ok(())
+    }
     fn open_encrypted_mode(path:impl AsRef<Path>,version:u32,password:&[u8],key_file:Option<&[u8;32]>)->Result<Self>{
         Self::open_on(Backing::open_encrypted(path.as_ref(),version,password,key_file)?,version)
     }
@@ -1487,3 +1508,4 @@ impl PackedBuilder {
 }
 
 pub mod ffi;
+pub mod rollback_anchor;

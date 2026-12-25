@@ -34,3 +34,5 @@ No existing database format change; raw v1 and relational v2 continue to use the
 5. Implement server auth/TLS/RBAC/rate limiting and resource-aware execution; advanced indexing and SQL semantics; broader SDK and Studio only on verified core.
 
 Next after opt-in live encryption: independent threat-model review, authenticated root/rollback anchoring design, WAL/MVCC/online rotation and in-place/online encrypted reclamation. Offline encrypted raw/relational copy-compaction and explicit surviving-superblock recovery implemented. Do not claim active adversarial replay prevention.
+
+Optional externally trusted exact encrypted checkpoint now implemented, with full integrity and digest verification; no secure store, automatic advancement or anti-rollback guarantee if both file and token controlled by attacker. See ROLLBACK_ANCHOR.md.

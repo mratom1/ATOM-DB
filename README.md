@@ -42,3 +42,5 @@ Build the same engine as a C shared/static library. Header, ownership contract, 
 Dart SDK source package is in sdk/dart, using real native ABI. See its README and DART_SDK_TEST_REPORT.md for tested targets.
 
 Java/Kotlin JNI source package at sdk/android, see its README and JNI_SDK_TEST_REPORT.md.
+
+Trusted rollback anchors now support exact encrypted checkpoint verification (Rust API / standalone CLI). See ROLLBACK_ANCHOR.md; independently trusted token required.
