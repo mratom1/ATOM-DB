@@ -142,6 +142,7 @@ enum Filter {
     Range(String,Literal,Comparison),
     Prefix(String, String),
     IsNull(String),
+    Match(String,String),
     And(Vec<Filter>),
 }
 #[derive(Clone,Copy,Debug)]
@@ -157,6 +158,7 @@ enum Stmt {
     CreateComposite(String,String,Vec<String>,bool),
     CreatePartial(String,String,String,String,Literal,bool),
     CreateCovering(String,String,String,Vec<String>),
+    CreateFullText(String,String,String),
     DropIndex(String),
     RebuildIndex(String),
     Explain(Box<Stmt>),
@@ -276,6 +278,9 @@ impl Parser {
         } else if self.sym('>'){
             let op=if self.sym('='){Comparison::Ge}else{Comparison::Gt};
             Ok(Filter::Range(col,self.literal()?,op))
+        } else if self.kw("match") {
+            let s=match self.literal()?{Literal::Text(s)|Literal::Bound(Value::Text(s))=>s,_=>return Err(Error::Invalid("MATCH requires text token"))};
+            Ok(Filter::Match(col,crate::fulltext::query(&s)?))
         } else if self.kw("like") {
             let s = match self.literal()? {
                 Literal::Text(s) | Literal::Bound(Value::Text(s)) => s,
@@ -347,6 +352,11 @@ impl Parser {
         if self.kw("drop"){self.need("index")?;return Ok(Stmt::DropIndex(self.ident()?));}
         if self.kw("reindex"){return Ok(Stmt::RebuildIndex(self.ident()?));}
         if self.kw("create") {
+            if self.kw("fulltext"){
+                self.need("index")?;let name=self.ident()?;self.need("on")?;let table=self.ident()?;
+                self.expect('(')?;let col=self.ident()?;self.expect(')')?;
+                return Ok(Stmt::CreateFullText(name,table,col));
+            }
             if self.kw("unique"){
                 self.need("index")?;
                 let name=self.ident()?;self.need("on")?;let table=self.ident()?;
@@ -534,6 +544,11 @@ fn predicate_ref(schema:&Schema,row:&Row,filter:Option<&Filter>)->Result<bool>{
             };
             Ok(match op{Comparison::Lt=>a<b,Comparison::Le=>a<=b,Comparison::Gt=>a>b,Comparison::Ge=>a>=b})
         }
+        Some(Filter::Match(c,q))=>{
+            let i=schema.column_index(c)?;
+            if schema.columns[i].data_type!=Type::Text{return Err(Error::Invalid("MATCH requires TEXT column"));}
+            match &row.values[i]{Value::Text(s)=>crate::fulltext::contains(s,q),Value::Null=>Ok(false),_=>Err(Error::Corrupt("MATCH row type"))}
+        },
         Some(Filter::Prefix(c, p)) => {
             let i = schema.column_index(c)?;
             if schema.columns[i].data_type != Type::Text {
@@ -572,6 +587,11 @@ fn validate_filter_ref(schema:&Schema,f:Option<&Filter>)->Result<()>{
             }
             Ok(())
         }
+        Some(Filter::Match(c,q))=>{
+            let i=schema.column_index(c)?;
+            if schema.columns[i].data_type!=Type::Text{return Err(Error::Invalid("MATCH requires TEXT column"));}
+            crate::fulltext::query(q)?;Ok(())
+        },
         Some(Filter::Prefix(c, _)) => {
             let i = schema.column_index(c)?;
             if schema.columns[i].data_type != Type::Text {
@@ -587,7 +607,7 @@ fn validate_filter_ref(schema:&Schema,f:Option<&Filter>)->Result<()>{
     }
 }
 #[derive(Debug)]
-enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>),PostingEq(String,String,Option<u64>),PostingRange(String,String,Option<(u64,u64)>),TextEq(String,String,Value),CompositeEq(String,Vec<Value>),PartialEq(String,Value,bool)}
+enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>),PostingEq(String,String,Option<u64>),PostingRange(String,String,Option<(u64,u64)>),TextEq(String,String,Value),CompositeEq(String,Vec<Value>),PartialEq(String,Value,bool),FullTextEq(String,String,String)}
 fn choose_covering(t:&crate::relational::TableInfo,filter:&Option<Filter>,names:&[String])->Result<Option<(String,Value)>>{
     let Some(Filter::Eq(col,literal))=filter else{return Ok(None);};
     if col=="id"{return Ok(None);}
@@ -644,10 +664,16 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
             for f in filters{let plan=choose_plan(t,&Some(f.clone()),false,order_by_id)?;if !matches!(plan,Plan::Scan){return Ok(plan);}}
             Ok(Plan::Scan)
         },
+        Some(Filter::Match(c,q))=>{
+            let idx=t.schema.column_index(c)?;
+            if t.schema.columns[idx].data_type!=Type::Text{return Err(Error::Invalid("MATCH requires TEXT column"));}
+            crate::fulltext::query(q)?;
+            if let Some(i)=t.indexes.iter().find(|i|i.key_kind==crate::relational::IndexKeyKind::FullTextHash&&i.column as usize==idx){Ok(Plan::FullTextEq(i.name.clone(),c.clone(),q.clone()))}else{Ok(Plan::Scan)}
+        },
         Some(Filter::Eq(c,l)) if c=="id"=>Ok(Plan::Primary(l.id()?)),
         Some(Filter::Eq(c,l))=>{
             let idx=t.schema.column_index(c)?;
-            if let Some(i)=t.indexes.iter().find(|i|i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1&&i.column as usize==idx){
+            if let Some(i)=t.indexes.iter().find(|i|i.key_kind!=crate::relational::IndexKeyKind::FullTextHash&&i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1&&i.column as usize==idx){
                 let ty=t.schema.columns[idx].data_type;let v=l.typed(ty)?;
                 if i.key_kind==crate::relational::IndexKeyKind::TextHash{Ok(Plan::TextEq(i.name.clone(),c.clone(),v))}
                 else if i.unique{Ok(Plan::UniqueEq(i.name.clone(),c.clone(),v))}
@@ -656,7 +682,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
         }
         Some(Filter::Range(c,l,op)) if c!="id"&&(!order_by_id||count)=>{
             let idx=t.schema.column_index(c)?;
-            if let Some(i)=t.indexes.iter().find(|i|i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1&&i.column as usize==idx){
+            if let Some(i)=t.indexes.iter().find(|i|i.key_kind!=crate::relational::IndexKeyKind::FullTextHash&&i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1&&i.column as usize==idx){
                 let v=l.typed(t.schema.columns[idx].data_type)?;
                 let range=if matches!(v,Value::Null){None}else{
                     let k=crate::relational::encode_index_bound(&v,t.schema.columns[idx].data_type)?;
@@ -670,7 +696,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
     }
 }
 fn plan_label(p:&Plan)->String{
-    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,_)=>format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}"),Plan::PartialEq(n,_,unique)=>format!("PARTIAL {} B+ EQUALITY LOOKUP {n}",if *unique{"UNIQUE"}else{"POSTING"})}
+    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,_)=>format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}"),Plan::PartialEq(n,_,unique)=>format!("PARTIAL {} B+ EQUALITY LOOKUP {n}",if *unique{"UNIQUE"}else{"POSTING"}),Plan::FullTextEq(n,_,_)=>format!("FULLTEXT TOKEN HASH B+ POSTING LOOKUP {n}")}
 }
 fn execute(
     tx: &mut RelTx<'_>,
@@ -678,6 +704,7 @@ fn execute(
     out: &mut impl FnMut(Event) -> Result<()>,
 ) -> Result<()> {
     match stmt {
+        Stmt::CreateFullText(name,table,column)=>{tx.create_fulltext_index(&name,&table,&column)?;out(Event::Affected(0))}
         Stmt::CreateCovering(name,table,column,included)=>{tx.create_covering_index(&name,&table,&column,&included)?;out(Event::Affected(0))}
         Stmt::CreatePartial(name,table,column,predicate,value,unique)=>{
             let t=tx.table(&table)?;let ty=t.schema.columns[t.schema.column_index(&predicate)?].data_type;
@@ -814,6 +841,7 @@ fn execute(
                 Plan::TextEq(_,column,value)=>tx.scan_text_eq(&table,&column,&value,&mut visit)?,
                 Plan::CompositeEq(index,values)=>tx.scan_composite_eq(&table,&index,&values,&mut visit)?,
                 Plan::PartialEq(index,value,_)=>tx.scan_partial_eq(&table,&index,&value,&mut visit)?,
+                Plan::FullTextEq(_,column,query)=>tx.scan_fulltext_match(&table,&column,&query,&mut visit)?,
                 Plan::Scan=>tx.scan(&table,0,u64::MAX,&mut visit)?,
             }
             if count {
@@ -968,8 +996,8 @@ impl PreparedStatement {
     )->Result<()>{
         let stmt=self.bound_statement(parameters)?;
         let new_filter=match &stmt{
-            Stmt::Select{filter,..}=>matches!(filter,Some(Filter::And(_))),
-            Stmt::Explain(inner)=>matches!(inner.as_ref(),Stmt::Select{filter:Some(Filter::And(_)),..}),
+            Stmt::Select{filter,..}=>matches!(filter,Some(Filter::And(_)|Filter::Match(..))),
+            Stmt::Explain(inner)=>matches!(inner.as_ref(),Stmt::Select{filter:Some(Filter::And(_)|Filter::Match(..)),..}),
             _=>false,
         };
         if new_filter{return Err(Error::Invalid("remote SQL statement denied"));}

@@ -80,6 +80,9 @@ fn actual_relational_tls_ast_table_acl_and_typed_injection_no_bypass(){
     assert_eq!(execute(&mut reader,"SELECT word FROM public_data WHERE n=1",&[]).1.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Text("row1".into())]);
     assert_eq!(execute(&mut reader,"SELECT word FROM public_data WHERE n=2",&[]).1.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Text("row2".into())]);
     denied(&mut reader,"SELECT SUM(n) FROM public_data",&[]);
+    denied(&mut reader,"SELECT word FROM public_data WHERE word MATCH 'row1'",&[]);
+    denied(&mut reader,"EXPLAIN SELECT word FROM public_data WHERE word MATCH 'row1'",&[]);
+    denied(&mut reader,"CREATE FULLTEXT INDEX ix_remote ON public_data(word)",&[]);
     denied(&mut reader,"SELECT word FROM public_data WHERE n=1 AND word='row1'",&[]);
     denied(&mut reader,"EXPLAIN SELECT word FROM public_data WHERE n=1 AND word='row1'",&[]);
     denied(&mut reader,"SELECT DISTINCT word FROM public_data",&[]);

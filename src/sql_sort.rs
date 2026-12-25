@@ -299,6 +299,7 @@ pub(super) fn execute(tx:&mut RelTx<'_>,q:SortQuery,out:&mut impl FnMut(Event)->
         Plan::TextEq(_,column,value)=>tx.scan_text_eq(&q.table,&column,&value,&mut visit)?,
         Plan::CompositeEq(index,values)=>tx.scan_composite_eq(&q.table,&index,&values,&mut visit)?,
         Plan::PartialEq(index,value,_)=>tx.scan_partial_eq(&q.table,&index,&value,&mut visit)?,
+        Plan::FullTextEq(_,column,query)=>tx.scan_fulltext_match(&q.table,&column,&query,&mut visit)?,
         Plan::Scan=>tx.scan(&q.table,0,u64::MAX,&mut visit)?,
         Plan::MetadataCount=>return Err(Error::Corrupt("unexpected sort metadata plan")),
     }

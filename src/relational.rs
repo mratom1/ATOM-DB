@@ -12,6 +12,7 @@ const TEXT_CAT_MAGIC:&[u8;8]=b"ATCAT005";
 const COMPOSITE_CAT_MAGIC:&[u8;8]=b"ATCAT006";
 const PARTIAL_CAT_MAGIC:&[u8;8]=b"ATCAT007";
 const COVER_CAT_MAGIC:&[u8;8]=b"ATCAT008";
+const FULLTEXT_CAT_MAGIC:&[u8;8]=b"ATCAT009";
 const MAX_INCLUDE:usize=8;
 const MAX_COVER_BYTES:usize=64*1024;
 const MAX_PREDICATE_BYTES:usize=4096;
@@ -71,7 +72,7 @@ pub struct Schema {
     pub columns: Vec<Column>,
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum IndexKeyKind{Numeric,TextHash,CompositeHash}
+pub enum IndexKeyKind{Numeric,TextHash,CompositeHash,FullTextHash}
 #[derive(Debug,Clone,PartialEq)]
 pub struct IndexPredicate{pub column:u16,value:Value}
 // Value is private and validated to exclude NULL and nonfinite REAL at construction/decode.
@@ -192,12 +193,13 @@ fn predicate_bytes(columns:&[Column],p:&IndexPredicate)->Result<Vec<u8>>{
 fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
     t.schema.validate()?;
     let mut b = Vec::new();
-    let covering=t.indexes.iter().any(|i|!i.included.is_empty());
+    let fulltext=t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::FullTextHash);
+    let covering=fulltext||t.indexes.iter().any(|i|!i.included.is_empty());
     let partial=covering||t.indexes.iter().any(|i|i.predicate.is_some());
     let composite=partial||t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::CompositeHash);
     let text=composite||t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::TextHash);
     let posting=text||t.indexes.iter().any(|i|!i.unique);
-    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else if covering{COVER_CAT_MAGIC}else if partial{PARTIAL_CAT_MAGIC}else if composite{COMPOSITE_CAT_MAGIC}else if text{TEXT_CAT_MAGIC}else if posting{POSTING_CAT_MAGIC}else{INDEX_CAT_MAGIC});
+    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else if fulltext{FULLTEXT_CAT_MAGIC}else if covering{COVER_CAT_MAGIC}else if partial{PARTIAL_CAT_MAGIC}else if composite{COMPOSITE_CAT_MAGIC}else if text{TEXT_CAT_MAGIC}else if posting{POSTING_CAT_MAGIC}else{INDEX_CAT_MAGIC});
     b.extend_from_slice(&t.root.to_le_bytes());
     b.extend_from_slice(&t.rows.to_le_bytes());
     put_name(&mut b, &t.name)?;
@@ -216,7 +218,7 @@ fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
             b.extend_from_slice(&i.root.to_le_bytes());
             b.extend_from_slice(&i.entries.to_le_bytes());
             if posting{b.push(u8::from(i.unique));b.extend_from_slice(&i.distinct_values.to_le_bytes());}
-            if text{b.push(match i.key_kind{IndexKeyKind::Numeric=>0,IndexKeyKind::TextHash=>1,IndexKeyKind::CompositeHash=>2});}
+            if text{b.push(match i.key_kind{IndexKeyKind::Numeric=>0,IndexKeyKind::TextHash=>1,IndexKeyKind::CompositeHash=>2,IndexKeyKind::FullTextHash=>3});}
             if composite{
                 if i.columns.is_empty()||i.columns.len()>MAX_COMPOSITE{return Err(Error::Invalid("composite index descriptor count"));}
                 b.push(i.columns.len()as u8);for c in &i.columns{b.extend_from_slice(&c.to_le_bytes());}
@@ -241,9 +243,10 @@ fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
 }
 fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<TableInfo> {
     let magic=take(&mut b,8)?;
-    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC && magic!=POSTING_CAT_MAGIC && magic!=TEXT_CAT_MAGIC && magic!=COMPOSITE_CAT_MAGIC && magic!=PARTIAL_CAT_MAGIC && magic!=COVER_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
+    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC && magic!=POSTING_CAT_MAGIC && magic!=TEXT_CAT_MAGIC && magic!=COMPOSITE_CAT_MAGIC && magic!=PARTIAL_CAT_MAGIC && magic!=COVER_CAT_MAGIC && magic!=FULLTEXT_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
     let indexed=magic!=CAT_MAGIC;
-    let covering=magic==COVER_CAT_MAGIC;
+    let fulltext=magic==FULLTEXT_CAT_MAGIC;
+    let covering=magic==COVER_CAT_MAGIC||fulltext;
     let partial=magic==PARTIAL_CAT_MAGIC||covering;
     let composite=magic==COMPOSITE_CAT_MAGIC||partial;
     let text=magic==TEXT_CAT_MAGIC||composite;
@@ -288,7 +291,7 @@ fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<Ta
                 let flag=match take(&mut b,1)?[0]{0=>false,1=>true,_=>return Err(Error::Corrupt("invalid index kind"))};
                 (flag,get_u64(&mut b)?)
             }else{(true,entries)};
-            let key_kind=if text{match take(&mut b,1)?[0]{0=>IndexKeyKind::Numeric,1=>IndexKeyKind::TextHash,2 if composite=>IndexKeyKind::CompositeHash,_=>return Err(Error::Corrupt("invalid index key kind"))}}else{IndexKeyKind::Numeric};
+            let key_kind=if text{match take(&mut b,1)?[0]{0=>IndexKeyKind::Numeric,1=>IndexKeyKind::TextHash,2 if composite=>IndexKeyKind::CompositeHash,3 if fulltext=>IndexKeyKind::FullTextHash,_=>return Err(Error::Corrupt("invalid index key kind"))}}else{IndexKeyKind::Numeric};
             let parts=if composite{
                 let n=take(&mut b,1)?[0]as usize;
                 if n==0||n>MAX_COMPOSITE{return Err(Error::Corrupt("composite index column count"));}
@@ -299,6 +302,7 @@ fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<Ta
                     IndexKeyKind::Numeric=>parts.len()==1&&columns.get(column as usize).is_some_and(|c|matches!(c.data_type,Type::Integer|Type::Unsigned)),
                     IndexKeyKind::TextHash=>parts.len()==1&&columns.get(column as usize).is_some_and(|c|c.data_type==Type::Text),
                     IndexKeyKind::CompositeHash=>parts.len()>=2,
+                    IndexKeyKind::FullTextHash=>parts.len()==1&&!unique&&columns.get(column as usize).is_some_and(|c|c.data_type==Type::Text),
                 };
             let predicate=if partial{
                 match take(&mut b,1)?[0]{
@@ -323,15 +327,18 @@ fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<Ta
             }else{vec![]};
             let valid_cover=included.is_empty()||(unique&&key_kind==IndexKeyKind::Numeric&&predicate.is_none()&&included.iter().all(|c|*c!=column&&(*c as usize)<columns.len())&&included.windows(2).all(|x|x[0]<x[1]));
             let signature=predicate.as_ref().map(|p|predicate_bytes(&columns,p).map(|b|(p.column,b))).transpose()?;
-            if !names.insert(name.clone())||!positions.insert((parts.clone(),signature,included.clone()))||!valid_parts||!valid_cover||predicate.is_some()&&key_kind!=IndexKeyKind::Numeric||
-                entries>rows||distinct_values>entries||(key_kind==IndexKeyKind::Numeric&&unique&&distinct_values!=entries)||
+            let kind_tag=match key_kind{IndexKeyKind::Numeric=>0,IndexKeyKind::TextHash=>1,IndexKeyKind::CompositeHash=>2,IndexKeyKind::FullTextHash=>3};
+            let entries_valid=if key_kind==IndexKeyKind::FullTextHash{u128::from(entries)<=u128::from(rows)*crate::fulltext::MAX_TOKENS as u128}else{entries<=rows};
+            if !names.insert(name.clone())||!positions.insert((kind_tag,parts.clone(),signature,included.clone()))||!valid_parts||!valid_cover||predicate.is_some()&&key_kind!=IndexKeyKind::Numeric||
+                !entries_valid||distinct_values>entries||(key_kind==IndexKeyKind::Numeric&&unique&&distinct_values!=entries)||
                 (entries==0&&distinct_values!=0)||(entries!=0&&distinct_values==0)||(index_root==0&&distinct_values!=0)||index_root>pages||(index_root!=0&&(index_root>=catalog_root||!roots.insert(index_root))){
                 return Err(Error::Corrupt("invalid unique index descriptor"));
             }
             indexes.push(IndexInfo{name,column,columns:parts,predicate,included,entries,unique,distinct_values,key_kind,root:index_root});
         }
     }
-    if covering&&!indexes.iter().any(|i|!i.included.is_empty()){return Err(Error::Corrupt("noncanonical covering catalog descriptor"));}
+    if fulltext&&!indexes.iter().any(|i|i.key_kind==IndexKeyKind::FullTextHash){return Err(Error::Corrupt("noncanonical full-text catalog descriptor"));}
+    if covering&&!fulltext&&!indexes.iter().any(|i|!i.included.is_empty()){return Err(Error::Corrupt("noncanonical covering catalog descriptor"));}
     if partial&&!covering&&!indexes.iter().any(|i|i.predicate.is_some()){return Err(Error::Corrupt("noncanonical partial catalog descriptor"));}
     if composite&&!partial&&!indexes.iter().any(|i|i.key_kind==IndexKeyKind::CompositeHash){return Err(Error::Corrupt("noncanonical composite catalog descriptor"));}
     if text&&!composite&&!indexes.iter().any(|i|i.key_kind==IndexKeyKind::TextHash){return Err(Error::Corrupt("noncanonical text catalog descriptor"));}
@@ -854,6 +861,30 @@ mod tests {
         assert!(matches!(db.lookup_unique("t","number",&Value::Unsigned(30)),Err(Error::Corrupt(_))));
     }
     #[test]
+    fn forced_fulltext_collision_exact_membership_same_hash_update_and_corruption(){
+        let mut map=std::collections::BTreeMap::<u64,Vec<String>>::new();
+        let (a,b,c)=(0..5000).find_map(|n|{
+            let word=format!("word{n}");let values=map.entry(crate::fulltext::hash(&word)).or_default();values.push(word);
+            if values.len()==3{Some((values[0].clone(),values[1].clone(),values[2].clone()))}else{None}
+        }).unwrap();
+        let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("ft.atomdb"),4096).unwrap();
+        let mut tx=db.transaction().unwrap();tx.create_table("t",Schema{columns:vec![Column{name:"body".into(),data_type:Type::Text,nullable:true}]}).unwrap();
+        tx.insert("t",Row{id:1,values:vec![Value::Text(format!("{a} {b}"))]}).unwrap();tx.insert("t",Row{id:2,values:vec![Value::Text(b.clone())]}).unwrap();
+        tx.create_fulltext_index("ix","t","body").unwrap();tx.commit().unwrap();
+        let t=db.table("t").unwrap();assert_eq!(t.indexes[0].entries,2);assert_eq!(t.indexes[0].distinct_values,1);
+        let lookup=|db:&mut RelDb,q:&str|{let mut ids=vec![];db.scan_fulltext_match("t","body",q,|r|{ids.push(r.id);Ok(true)}).unwrap();ids};
+        assert_eq!(lookup(&mut db,&a),vec![1]);assert_eq!(lookup(&mut db,&b),vec![1,2]);assert!(lookup(&mut db,&c).is_empty());
+        let mut tx=db.transaction().unwrap();tx.update("t",Row{id:1,values:vec![Value::Text(c.clone())]}).unwrap();tx.commit().unwrap();
+        assert!(lookup(&mut db,&a).is_empty());assert_eq!(lookup(&mut db,&b),vec![2]);assert_eq!(lookup(&mut db,&c),vec![1]);assert_eq!(db.check().unwrap(),(1,2));
+        let mut tx=db.transaction().unwrap();tx.delete("t",2).unwrap();tx.commit().unwrap();assert_eq!(lookup(&mut db,&c),vec![1]);assert!(lookup(&mut db,&b).is_empty());
+        let mut table=db.table("t").unwrap();let m=db.db.m;let cat=cat_encode(&table).unwrap();assert_eq!(&cat[..8],FULLTEXT_CAT_MAGIC);
+        let mut rng=crate::fuzz_regression::Rng(0x047a79009203772f);let mut accepted=0;
+        for _ in 0..100_000{let b=crate::fuzz_regression::mutate(&mut rng,cat.clone(),true);if let Ok(t)=cat_decode(table.id,&b,m.root,m.pages){accepted+=1;assert_eq!(cat_decode(t.id,&cat_encode(&t).unwrap(),m.root,m.pages).unwrap(),t);}}
+        assert!(accepted>0&&accepted<100_000);
+        let key=crate::fulltext::hash(&c);let mut tx=db.db.transaction().unwrap();let cat=tx.m;tx.m=index_meta(cat,&table.indexes[0]);tx.put(key,&text_bucket_encode(TextBucket::Single(99))).unwrap();tx.flush_staged().unwrap();table.indexes[0].root=tx.m.root;tx.m=Meta{pages:tx.m.pages,..cat};tx.put(table.id,&cat_encode(&table).unwrap()).unwrap();tx.commit().unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));assert!(matches!(db.scan_fulltext_match("t","body",&c,|_|Ok(true)),Err(Error::Corrupt(_))));
+    }
+    #[test]
     fn covering_semantic_payload_corruption_and_descriptor_mutations_fail_closed(){
         let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("cover.atomdb"),4096).unwrap();
         let mut t=db.transaction().unwrap();t.create_table("t",Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false},Column{name:"word".into(),data_type:Type::Text,nullable:false}]}).unwrap();
@@ -1207,6 +1238,7 @@ fn row_key(t:&TableInfo,i:&IndexInfo,row:Option<&Row>)->Result<Option<u64>>{
     match row{
         None=>Ok(None),
         Some(r) if i.predicate.as_ref().is_some_and(|p|r.values[p.column as usize]!=p.value)=>Ok(None),
+        Some(_) if i.key_kind==IndexKeyKind::FullTextHash=>Err(Error::Invalid("multi-token index requires full-text keys")),
         Some(r) if i.key_kind==IndexKeyKind::CompositeHash=>tuple_hash(i.columns.iter().map(|c|&r.values[*c as usize])),
         Some(r)=>index_key(&r.values[i.column as usize],t.schema.columns[i.column as usize].data_type)
     }
@@ -1236,17 +1268,33 @@ fn cover_decode(t:&TableInfo,i:&IndexInfo,b:&[u8])->Result<Row>{
     let id=payload_id(&b[..8])?;decode_row(&cover_schema(t,i)?,id,&b[8..])
 }
 /// Bounded batches of numeric keys from an ordered immutable table snapshot.
+fn fulltext_keys(i:&IndexInfo,row:Option<&Row>)->Result<BTreeSet<u64>>{
+    match row.map(|r|&r.values[i.column as usize]){
+        None|Some(Value::Null)=>Ok(BTreeSet::new()),
+        Some(Value::Text(s))=>crate::fulltext::keys(s),
+        _=>Err(Error::Corrupt("full-text indexed value type")),
+    }
+}
+/// Bounded key/row pairs; a deferred full-text row is retried at its exact ID.
 fn row_key_batch(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex,start:u64)->Result<(Vec<(u64,u64)>,Option<u64>)>{
     let mut keys=Vec::with_capacity(INDEX_BATCH);
-    let mut last=None;let mut n=0usize;
+    let mut last=None;let mut deferred=None;let mut n=0usize;
     if t.root!=0{
         db.walk(t.root,m.pages,0,start,u64::MAX,&mut |id,b|{
             let r=decode_row(&t.schema,id,b)?;
-            if let Some(k)=row_key(t,i,Some(&r))?{keys.push((k,id));}
-            last=Some(id);n+=1;Ok(n<INDEX_BATCH)
+            if i.key_kind==IndexKeyKind::FullTextHash{
+                let hashes=fulltext_keys(i,Some(&r))?;
+                if keys.len().checked_add(hashes.len()).is_none_or(|x|x>INDEX_BATCH){
+                    if keys.is_empty(){return Err(Error::Corrupt("full-text row exceeds pair batch"));}
+                    deferred=Some(id);return Ok(false);
+                }
+                keys.extend(hashes.into_iter().map(|k|(k,id)));
+            }else if let Some(k)=row_key(t,i,Some(&r))?{keys.push((k,id));}
+            last=Some(id);n+=1;Ok(n<INDEX_BATCH&&keys.len()<INDEX_BATCH)
         })?;
     }
-    Ok((keys,if n==INDEX_BATCH{last.and_then(|x|x.checked_add(1))}else{None}))
+    let next=deferred.or_else(||if n==INDEX_BATCH||keys.len()==INDEX_BATCH{last.and_then(|x|x.checked_add(1))}else{None});
+    Ok((keys,next))
 }
 fn verify_index(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex)->Result<()>{
     if i.key_kind!=IndexKeyKind::Numeric{return verify_text_index(db,m,t,i);}
@@ -1373,7 +1421,7 @@ impl RelTx<'_>{
             let mut t=self.find(table)?;
             let col=t.schema.column_index(column)?;
             let key_kind=match t.schema.columns[col].data_type{Type::Integer|Type::Unsigned=>IndexKeyKind::Numeric,Type::Text=>IndexKeyKind::TextHash,_=>return Err(Error::Invalid("indexes currently require INTEGER/UNSIGNED/TEXT"))};
-            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.predicate.is_none()&&i.included.is_empty()&&i.columns==[col as u16])||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
+            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.key_kind!=IndexKeyKind::FullTextHash&&i.predicate.is_none()&&i.included.is_empty()&&i.columns==[col as u16])||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
             let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate:None,included:vec![],entries:0,distinct_values:0,unique,key_kind,root:0};
             if key_kind!=IndexKeyKind::Numeric{self.build_text(&t,&mut i)?;}
             else if unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}
@@ -1423,6 +1471,16 @@ impl RelTx<'_>{
             self.build_unique(&t,&mut i)?;t.indexes.push(i);self.save_table(&t)
         })();self.fail(result)
     }
+    pub fn create_fulltext_index(&mut self,name:&str,table:&str,column:&str)->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            let name=ident(name)?;let mut t=self.find(table)?;let col=t.schema.column_index(column)?;
+            if t.schema.columns[col].data_type!=Type::Text{return Err(Error::Invalid("full-text index requires TEXT"));}
+            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::FullTextHash&&i.column as usize==col)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
+            let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate:None,included:vec![],entries:0,distinct_values:0,unique:false,key_kind:IndexKeyKind::FullTextHash,root:0};
+            self.build_text(&t,&mut i)?;t.indexes.push(i);self.save_table(&t)
+        })();self.fail(result)
+    }
     pub fn drop_index(&mut self,name:&str)->Result<()>{
         self.ensure()?;
         let result=(||{
@@ -1460,6 +1518,13 @@ impl RelTx<'_>{
             let encoded=row.as_ref().map(|r|encode_row(&t.schema,&r.values)).transpose()?;
             for idx in 0..t.indexes.len(){
                 let mut i=t.indexes[idx].clone();
+                if i.key_kind==IndexKeyKind::FullTextHash{
+                    let a=fulltext_keys(&i,old.as_ref())?;let b=fulltext_keys(&i,row.as_ref())?;
+                    for key in &a{check_text_member(self.tx.db,cat,&i,*key,id)?;}
+                    for key in a.difference(&b){mutate_text_bucket(&mut self.tx,&mut cat,&mut i,*key,Some(id),&[])?;}
+                    for key in b.difference(&a){mutate_text_bucket(&mut self.tx,&mut cat,&mut i,*key,None,&[id])?;}
+                    t.indexes[idx]=i;continue;
+                }
                 let a=row_key(&t,&i,old.as_ref())?;
                 let b=row_key(&t,&i,row.as_ref())?;
                 if i.key_kind!=IndexKeyKind::Numeric{
@@ -1712,7 +1777,8 @@ fn visit_posting(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,p:Posting,v
         for id in ids{
             let bytes=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("posting points to missing row"))?;
             let row=decode_row(&t.schema,id,&bytes)?;
-            if row_key(t,i,Some(&row))?!=Some(key){return Err(Error::Corrupt("posting row key mismatch"));}
+            let valid=if i.key_kind==IndexKeyKind::FullTextHash{fulltext_keys(i,Some(&row))?.contains(&key)}else{row_key(t,i,Some(&row))?==Some(key)};
+            if !valid{return Err(Error::Corrupt("posting row key mismatch"));}
             seen=seen.checked_add(1).ok_or(Error::Corrupt("posting count overflow"))?;
             if seen>p.count{return Err(Error::Corrupt("posting count mismatch"));}
             if !visit(row)?{return Ok(false);}
@@ -1851,6 +1917,33 @@ fn ensure_hash_unique(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,expected:&[&Va
     let mut duplicate=false;
     scan_hash_index(db,m,t,i,expected,|r|{if r.id!=id{duplicate=true;Ok(false)}else{Ok(true)}})?;
     if duplicate{Err(Error::Exists)}else{Ok(())}
+}
+fn scan_fulltext(db:&mut Db,m:Meta,t:&TableInfo,column:&str,query:&str,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+    let col=t.schema.column_index(column)?;let expected=crate::fulltext::query(query)?;
+    let i=t.indexes.iter().find(|i|i.key_kind==IndexKeyKind::FullTextHash&&i.column as usize==col).ok_or(Error::Invalid("column has no full-text index"))?;
+    let key=crate::fulltext::hash(&expected);
+    let Some(bucket)=text_bucket_for(db,m,i,key)? else{return Ok(());};
+    let exact=|r:&Row|match &r.values[col]{Value::Text(s)=>crate::fulltext::contains(s,&expected),_=>Err(Error::Corrupt("full-text row type"))};
+    match bucket{
+        TextBucket::Single(id)=>{
+            let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("missing full-text singleton row"))?;
+            let r=decode_row(&t.schema,id,&b)?;
+            if !fulltext_keys(i,Some(&r))?.contains(&key){return Err(Error::Corrupt("full-text singleton hash mismatch"));}
+            if exact(&r)?{visit(r)?;}
+        }
+        TextBucket::Multi(p)=>{visit_posting(db,m,t,i,key,p,&mut |r|if exact(&r)?{visit(r)}else{Ok(true)})?;}
+    }
+    Ok(())
+}
+impl RelTx<'_>{
+    pub fn scan_fulltext_match(&mut self,table:&str,column:&str,query:&str,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.find(table)?;scan_fulltext(self.tx.db,self.tx.m,&t,column,query,visit)
+    }
+}
+impl RelDb{
+    pub fn scan_fulltext_match(&mut self,table:&str,column:&str,query:&str,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.table(table)?;let m=self.db.m;scan_fulltext(&mut self.db,m,&t,column,query,visit)
+    }
 }
 fn scan_composite(db:&mut Db,m:Meta,t:&TableInfo,index:&str,values:&[Value],visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let name=ident(index)?;

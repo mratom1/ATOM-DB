@@ -1557,6 +1557,7 @@ impl PackedBuilder {
 }
 
 pub mod ffi;
+mod fulltext;
 pub mod rollback_anchor;
 pub mod snapshot;
 pub mod journal;

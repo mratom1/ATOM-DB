@@ -193,6 +193,7 @@ pub(super) fn execute(tx:&mut RelTx<'_>,a:Analytics,out:&mut impl FnMut(Event)->
         Plan::TextEq(_,column,value)=>tx.scan_text_eq(&a.table,&column,&value,&mut visit)?,
         Plan::CompositeEq(index,values)=>tx.scan_composite_eq(&a.table,&index,&values,&mut visit)?,
         Plan::PartialEq(index,value,_)=>tx.scan_partial_eq(&a.table,&index,&value,&mut visit)?,
+        Plan::FullTextEq(_,column,query)=>tx.scan_fulltext_match(&a.table,&column,&query,&mut visit)?,
         Plan::Scan=>tx.scan(&a.table,0,u64::MAX,&mut visit)?,
         Plan::MetadataCount=>return Err(Error::Corrupt("unexpected metadata aggregate plan")),
     }
