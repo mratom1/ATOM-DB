@@ -41,3 +41,7 @@ The example value containing quotes/SQL is stored as data, not executed. This pr
 Numeric unique secondary B+ indexes now supported: CREATE UNIQUE INDEX name ON table(column), DROP INDEX name, REINDEX name, EXPLAIN SELECT. SQL equality and numeric single-column comparisons (<, <=, >, >=) use indexed lookup/range when appropriate; explicit ORDER BY id on secondary range uses table scan to preserve order. See UNIQUE_NUMERIC_INDEX.md. CREATE INDEX now supports nonunique numeric posting trees; see NONUNIQUE_NUMERIC_INDEX.md. Other secondary index types remain unsupported.
 
 CREATE INDEX and CREATE UNIQUE INDEX also support TEXT exact UTF-8 hash equality with actual row verification (TEXT HASH B+ EQUALITY LOOKUP plan). Text prefix LIKE remains a scan; lexical range unsupported. No normalization/collation or ordered text search implied. See TEXT_EQUALITY_INDEX.md.
+
+### Bounded embedded SQL analytics
+
+Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_ANALYTICS.md](SQL_ANALYTICS.md). New analytical AST deliberately disabled for remote TLS. JOIN, DISTINCT, generalized ORDER BY, external spilling and full analytical engine remain pending.

@@ -4,6 +4,9 @@ use crate::{
     Error, Result,
     relational::{Column, RelDb, RelTx, Row, Schema, Type, Value},
 };
+#[path="sql_analytics.rs"]
+mod analytics;
+use analytics::{Aggregate,Analytics,Projection,Having};
 const MAX_SQL: usize = 1024 * 1024;
 const MAX_TOKENS: usize = 100000;
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +158,7 @@ enum Stmt {
         limit: Option<u64>,
         order_by_id:bool,
     },
+    Analytics(Analytics),
     Update(String, Vec<(String, Literal)>, u64),
     Delete(String, u64),
 }
@@ -274,6 +278,13 @@ impl Parser {
             _ => Err(Error::Invalid("UPDATE/DELETE require WHERE id = integer")),
         }
     }
+    fn analytics_projection(&mut self)->Result<Projection>{
+        let name=self.ident()?;
+        if !self.sym('('){return Ok(Projection::Column(name));}
+        let function=match name.as_str(){"count"=>Aggregate::Count,"sum"=>Aggregate::Sum,"avg"=>Aggregate::Avg,"min"=>Aggregate::Min,"max"=>Aggregate::Max,_=>return Err(Error::Invalid("unsupported aggregate function"))};
+        let column=if self.sym('*'){if function!=Aggregate::Count{return Err(Error::Invalid("only COUNT accepts *"));}None}else{Some(self.ident()?)};
+        self.expect(')')?;Ok(Projection::Aggregate(function,column))
+    }
     fn statement(&mut self) -> Result<Stmt> {
         if self.kw("begin") {
             self.kw("transaction");
@@ -369,49 +380,35 @@ impl Parser {
             return Ok(Stmt::Insert(table, rows));
         }
         if self.kw("select") {
-            let mut projection = Vec::new();
-            let mut count = false;
-            if self.sym('*') {
-                projection.push("*".into());
-            } else if self.kw("count") {
-                self.expect('(')?;
-                self.expect('*')?;
-                self.expect(')')?;
-                count = true;
-            } else {
-                loop {
-                    projection.push(self.ident()?);
-                    if !self.sym(',') {
-                        break;
-                    }
-                }
-            }
+            let mut projections = Vec::new();
+            if self.sym('*') {projections.push(Projection::Column("*".into()));}
+            else{loop{projections.push(self.analytics_projection()?);if projections.len()>257{return Err(Error::Invalid("projection limit"));}if !self.sym(','){break;}}}
             self.need("from")?;
-            let table = self.ident()?;
-            let filter = if self.kw("where") {
-                Some(self.filter()?)
-            } else {
-                None
-            };
-            let order_by_id=self.kw("order");
-            if order_by_id {
-                self.need("by")?;
-                self.need("id")?;
-                self.kw("asc");
+            let table=self.ident()?;
+            let filter=if self.kw("where"){Some(self.filter()?)}else{None};
+            let group=if self.kw("group"){self.need("by")?;Some(self.ident()?)}else{None};
+            let having=if self.kw("having"){
+                let expression=self.analytics_projection()?;
+                let cmp=if self.sym('='){None}else if self.sym('<'){Some(if self.sym('='){Comparison::Le}else{Comparison::Lt})}
+                else if self.sym('>'){Some(if self.sym('='){Comparison::Ge}else{Comparison::Gt})}
+                else{return Err(Error::Invalid("HAVING requires comparison"));};
+                Some(Having{expression,cmp,value:self.literal()?})
+            }else{None};
+            let order=if self.kw("order"){
+                self.need("by")?;let col=self.ident()?;let descending=self.kw("desc");if !descending{self.kw("asc");}Some((col,descending))
+            }else{None};
+            let limit=if self.kw("limit"){Some(self.literal()?.id()?)}else{None};
+            let count=projections==[Projection::Aggregate(Aggregate::Count,None)];
+            let analytical=group.is_some()||having.is_some()||!count&&projections.iter().any(|p|matches!(p,Projection::Aggregate(..)));
+            if analytical{
+                return Ok(Stmt::Analytics(Analytics{table,projections,filter,group,having,order,limit}));
             }
-            let limit = if self.kw("limit") {
-                Some(self.literal()?.id()?)
-            } else {
-                None
-            };
-            return Ok(Stmt::Select {
-                table,
-                projection,
-                count,
-                filter,
-                limit,
-                order_by_id,
-            });
+            let order_by_id=if let Some((col,descending))=order{
+                if col!="id"||descending{return Err(Error::Invalid("ORDER BY only id ASC supported for ordinary SELECT"));}
+                true
+            }else{false};
+            let projection=if count{vec![]}else{projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("unsupported projection"))}).collect::<Result<Vec<_>>>()?};
+            return Ok(Stmt::Select{table,projection,count,filter,limit,order_by_id});
         }
         if self.kw("update") {
             let table = self.ident()?;
@@ -555,7 +552,9 @@ fn execute(
         Stmt::CreateUnique(name,table,col)=>{tx.create_unique_index(&name,&table,&col)?;out(Event::Affected(0))}
         Stmt::DropIndex(name)=>{tx.drop_index(&name)?;out(Event::Affected(0))}
         Stmt::RebuildIndex(name)=>{tx.rebuild_index(&name)?;out(Event::Affected(0))}
+        Stmt::Analytics(a)=>analytics::execute(tx,a,out),
         Stmt::Explain(stmt)=>{
+            if let Stmt::Analytics(a)=*stmt{return analytics::explain(tx,a,out);}
             let Stmt::Select{table,projection,filter,count,order_by_id,..}=*stmt else{return Err(Error::Invalid("EXPLAIN requires SELECT"));};
             let t=tx.table(&table)?;validate_filter(&t.schema,&filter)?;
             if !count&&projection!=vec!["*"]{for col in projection{if col!="id"{t.schema.column_index(&col)?;}}}
