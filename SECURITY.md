@@ -28,3 +28,5 @@ Optional exact committed encrypted checkpoint verification implemented: BLAKE2b-
 Authenticated write-ahead raw COW intent journal uses XChaCha20-Poly1305 with distinct AAD and fresh random nonce, prior/next generation identity and exact appended ciphertext digest. Unix durable ordering and explicit new-file recovery tested; trusted directory required; deletion/whole-file rollback requires external trust policy. See ENCRYPTED_COMMIT_JOURNAL.md.
 
 Seeded mutation fuzz and generated model-property regression now implemented and executed; see FUZZ_PROPERTY_REPORT.md. Coverage-guided libFuzzer/AFL, exhaustive testing and independent security review remain outstanding.
+
+Optional ATOMENC2 online credential/KEK rewrap with independent random DEK, two authenticated generation-bound slots and strict latest credential policy. Existing encrypted pages/identity/data key unchanged; previously copied wrapper can expose unchanged DEK, so historical revocation requires actual data-key copy/re-encryption and external trusted anchor. Explicit non-destructive credential-slot salvage. See ROTATABLE_CREDENTIALS.md.

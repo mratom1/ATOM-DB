@@ -76,3 +76,5 @@ Shared immutable COW read snapshots now implemented, with serializable writer cl
 Optional authenticated raw COW commit-intent journal implemented on Unix, intent fsynced before superblock publish; explicit NEW-file redo recovery, exact appended ciphertext authentication/digest, no automatic in-place repair. Legacy no sidecar required, pending ordinary encrypted open fail-closed. See ENCRYPTED_COMMIT_JOURNAL.md; full logical WAL/PITR/relational journal and cross-platform runtime pending.
 
 Security QA checkpoint: deterministic mutation fuzz 822k inputs, actual SQL rollback execution, 9,600 model operations and exact index checks; native decoder malformed length/initial generation/overflow hardening. No format/version change.
+
+Optional rotatable encrypted ATOMENC2 envelope and actual live credential rewrap implemented for raw/relational, legacy v1 remains default/readable. Explicit torn-slot NEW-file recovery and non-destructive migration. No claim of true online data key replacement.

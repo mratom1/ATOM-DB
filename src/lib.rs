@@ -446,6 +446,31 @@ impl Db {
     pub fn create_encrypted(path: impl AsRef<Path>, page_size:u32, password:&[u8], key_file:Option<&[u8;32]>) -> Result<Self> {
         Self::create_encrypted_mode(path,page_size,VERSION,password,key_file)
     }
+    /// Optional ATOMENC2 random data key envelope, online credential/KEK
+    /// rewrap capable. Legacy create_encrypted still uses ATOMENC1.
+    pub fn create_encrypted_rotatable(path:impl AsRef<Path>,page_size:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        Self::create_rotatable_mode(path,page_size,VERSION,password,key)
+    }
+    fn create_rotatable_mode(path:impl AsRef<Path>,page_size:u32,version:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        if !valid_page_size(page_size)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid page size or password length"));}
+        journal::ensure_no_pending(path.as_ref())?;
+        let file=Backing::create_rotatable(path.as_ref(),version,page_size,password,key)?;
+        Self::create_on(file,page_size,version)
+    }
+    pub fn credential_status(&self)->Result<Option<rotation::CredentialStatus>>{
+        self.usable()?;Ok(self.file.credential_status())
+    }
+    /// Rotate wrapping credentials while live handle remains open. No DEK
+    /// change or data page rewrite. Failure after mutation poisons handle.
+    pub fn rotate_credentials(&mut self,password:&[u8],key:Option<&[u8;32]>)->Result<rotation::CredentialStatus>{
+        self.usable()?;
+        if self.header_degraded{return Err(Error::Corrupt("credential rotation requires healthy headers"));}
+        if self.file.credential_status().is_none(){return Err(Error::Invalid("ATOMENC2 rotatable envelope required"));}
+        if password.is_empty()||password.len()>1024{return Err(Error::Invalid("password length must be 1..1024 bytes"));}
+        self.poisoned=true;
+        let status=self.file.rotate_credentials(password,key)?;
+        self.poisoned=false;Ok(status)
+    }
     fn create_encrypted_mode(path:impl AsRef<Path>,page_size:u32,version:u32,password:&[u8],key_file:Option<&[u8;32]>) ->Result<Self>{
         if !valid_page_size(page_size)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid page size or password length"));}
         journal::ensure_no_pending(path.as_ref())?;
@@ -1530,5 +1555,7 @@ pub mod ffi;
 pub mod rollback_anchor;
 pub mod snapshot;
 pub mod journal;
+mod rotatable_envelope;
+pub mod rotation;
 #[cfg(test)]
 mod fuzz_regression;

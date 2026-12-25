@@ -48,3 +48,5 @@ Trusted rollback anchors now support exact encrypted checkpoint verification (Ru
 Shared immutable raw/relational snapshots with serialized writers and bounded streamed table scans are now available in Rust. See SNAPSHOT_ISOLATION.md and test report.
 
 Optional raw encrypted commit-intent journal available on Unix with verified explicit NEW-file recovery. See ENCRYPTED_COMMIT_JOURNAL.md and tests. Ordinary COW remains compatible.
+
+Optional ATOMENC2 wrapped-DEK credential rewrap available; existing ATOMENC1 default and compatibility retained. See ROTATABLE_CREDENTIALS.md/test report for distinction from true data-key rotation.

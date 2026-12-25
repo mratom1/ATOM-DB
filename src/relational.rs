@@ -403,6 +403,11 @@ impl RelDb {
     pub fn create_encrypted(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         Ok(Self{db:Db::create_encrypted_mode(path,ps,REL_VERSION,password,key)?})
     }
+    pub fn create_encrypted_rotatable(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        Ok(Self{db:Db::create_rotatable_mode(path,ps,REL_VERSION,password,key)?})
+    }
+    pub fn credential_status(&self)->Result<Option<crate::rotation::CredentialStatus>>{self.db.credential_status()}
+    pub fn rotate_credentials(&mut self,password:&[u8],key:Option<&[u8;32]>)->Result<crate::rotation::CredentialStatus>{self.db.rotate_credentials(password,key)}
     pub fn open_encrypted(path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         let db=Db::open_encrypted_mode(path,REL_VERSION,password,key)?;
         if db.m.count>MAX_TABLES{return Err(Error::Corrupt("catalog size"));}

@@ -40,3 +40,5 @@ Optional externally trusted exact encrypted checkpoint now implemented, with ful
 Authenticated encrypted write-ahead COW commit-intent journal implemented for raw Unix writer and explicit NEW-file recovery. Full general WAL, relational and cross-platform verified writer remain incomplete.
 
 Seeded mutation/model property security regression added: 822k malformed/structured cases across native header/page, typed catalog/rows/index buckets, SQL parsing/execution, anchor and actual journal AEAD; 9,600 model operations over 1,200 transactions. Decoder guards wrong physical length, impossible zero-generation state, offset overflow. See FUZZ_PROPERTY_REPORT.md. Coverage-guided fuzzing and independent review pending.
+
+Credential/KEK live rewrap implemented for opt-in ATOMENC2; actual online data key replacement, historical wrapper revocation, secure storage erasure and combined external-anchor atomic advancement remain incomplete.

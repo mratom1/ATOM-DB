@@ -192,6 +192,7 @@ pub fn restore(source: impl AsRef<Path>, dest: impl AsRef<Path>, password: &[u8]
 pub fn restore_encrypted(source:impl AsRef<Path>,dest:impl AsRef<Path>,archive_password:&[u8],archive_key:Option<&[u8;32]>,database_password:&[u8],database_key:Option<&[u8;32]>)->Result<BackupReport>{
     let dest=dest.as_ref();
     require_new(dest)?;
+    crate::journal::ensure_no_pending(dest)?;
     let mut file=File::open(source)?;
     let h=parse_header(&mut file)?;
     let cipher=derive(&h,archive_password,archive_key)?;

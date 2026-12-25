@@ -13,7 +13,7 @@ const PAGE_BASE: u64 = ENVELOPE + 2 * HDR_FRAME;
 const AUTH_END: usize = ENVELOPE as usize - 16;
 
 fn crypto_error() -> Error { Error::Corrupt("encrypted database authentication failed") }
-fn cipher_for(password: &[u8], key: Option<&[u8;32]>, salt: &[u8]) -> Result<XChaCha20Poly1305> {
+pub(crate) fn cipher_for(password: &[u8], key: Option<&[u8;32]>, salt: &[u8]) -> Result<XChaCha20Poly1305> {
     if password.is_empty() || password.len()>1024 { return Err(Error::Invalid("password length must be 1..1024 bytes")); }
     let params = Params::new(65_536,3,1,Some(32)).map_err(|_| Error::Invalid("invalid KDF parameters"))?;
     let mut blocks=Zeroizing::new(Vec::new());
@@ -25,7 +25,7 @@ fn cipher_for(password: &[u8], key: Option<&[u8;32]>, salt: &[u8]) -> Result<XCh
     kdf.hash_password_into_with_memory(password,salt,&mut *derived,&mut *blocks).map_err(|_| Error::Invalid("key derivation failed"))?;
     XChaCha20Poly1305::new_from_slice(&*derived).map_err(|_| Error::Invalid("key size"))
 }
-fn random(bytes:&mut [u8]) -> Result<()> { getrandom::getrandom(bytes).map_err(|_| Error::Invalid("secure randomness unavailable")) }
+pub(crate) fn random(bytes:&mut [u8]) -> Result<()> { getrandom::getrandom(bytes).map_err(|_| Error::Invalid("secure randomness unavailable")) }
 
 pub(crate) enum Backing {
     Plain(File),
@@ -39,6 +39,7 @@ pub(crate) struct EncryptedFile {
     mode: u8,
     ps: u32,
     recovery_read_only: bool,
+    rotation: Option<crate::rotatable_envelope::RotationState>,
 }
 #[derive(Clone,Copy)]
 struct Location {
@@ -66,11 +67,21 @@ impl EncryptedFile {
         h[AUTH_END..].copy_from_slice(&tag);
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&h)?;
-        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:mode as u8,ps,recovery_read_only:false})
+        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:mode as u8,ps,recovery_read_only:false,rotation:None})
+    }
+    fn create_rotatable(mut file:File,mode:u32,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        let (envelope,meta,state)=crate::rotatable_envelope::new_envelope(mode,ps,password,key)?;
+        let cipher=XChaCha20Poly1305::new_from_slice(&*state.dek).map_err(|_|crypto_error())?;
+        file.seek(SeekFrom::Start(0))?;file.write_all(&envelope)?;
+        Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only:false,rotation:Some(state)})
     }
     fn open(mut file:File,expected_mode:u32,password:&[u8],key:Option<&[u8;32]>,recovery_read_only:bool)->Result<Self>{
         let mut h=[0;ENVELOPE as usize];
         file.read_exact(&mut h)?;
+        if &h[..8]==crate::rotatable_envelope::MAGIC2||&h[crate::rotatable_envelope::SLOT_SIZE..crate::rotatable_envelope::SLOT_SIZE+8]==crate::rotatable_envelope::MAGIC2 {
+            let (meta,state)=crate::rotatable_envelope::open_envelope(&h,password,key)?;
+            return Self::from_rotatable(file,expected_mode,meta,state,recovery_read_only);
+        }
         if &h[..8]!=MAGIC || !matches!(h[8],1|2) || h[9]>1 || h[10..12]!=[0,0] || h[72..AUTH_END].iter().any(|&x|x!=0) {
             return Err(Error::Corrupt("invalid/unsupported encrypted database envelope"));
         }
@@ -80,7 +91,32 @@ impl EncryptedFile {
         cipher.decrypt_in_place_detached(XNonce::from_slice(&h[48..72]),&h[..AUTH_END],&mut [],Tag::from_slice(&h[AUTH_END..])).map_err(|_|crypto_error())?;
         if h[8] as u32!=expected_mode {return Err(Error::Invalid("encrypted raw/relational mode mismatch"));}
         if !recovery_read_only && file.metadata()?.len()<PAGE_BASE {return Err(Error::Corrupt("truncated encrypted superblocks"));}
-        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:h[8],ps,recovery_read_only})
+        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:h[8],ps,recovery_read_only,rotation:None})
+    }
+    fn from_rotatable(file:File,expected_mode:u32,meta:crate::rotatable_envelope::SlotMeta,state:crate::rotatable_envelope::RotationState,recovery_read_only:bool)->Result<Self>{
+        if meta.mode!=expected_mode{return Err(Error::Invalid("encrypted raw/relational mode mismatch"));}
+        if !recovery_read_only&&file.metadata()?.len()<PAGE_BASE{return Err(Error::Corrupt("truncated encrypted superblocks"));}
+        let cipher=XChaCha20Poly1305::new_from_slice(&*state.dek).map_err(|_|crypto_error())?;
+        Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only,rotation:Some(state)})
+    }
+    fn rotate_credentials(&mut self,password:&[u8],key:Option<&[u8;32]>)->Result<crate::rotatable_envelope::CredentialStatus>{
+        if self.recovery_read_only{return Err(Error::Invalid("recovery source is read-only"));}
+        let state=self.rotation.as_mut().ok_or(Error::Invalid("ATOMENC1 requires encrypted copy/rekey; not online rewrap capable"))?;
+        let generation=state.status.generation.checked_add(1).ok_or(Error::Invalid("credential generation exhausted"))?;
+        let meta=crate::rotatable_envelope::SlotMeta{mode:self.mode as u32,ps:self.ps,identity:self.identity,generation,key_file:key.is_some()};
+        let first=1-state.active;let second=state.active;
+        // Prepare both slots in memory before any disk mutation. Each has
+        // independent salt/wrap and DEK-seal nonces. No page rewrites.
+        let a=crate::rotatable_envelope::build_slot(first,meta,&*state.dek,password,key)?;
+        let b=crate::rotatable_envelope::build_slot(second,meta,&*state.dek,password,key)?;
+        self.file.seek(SeekFrom::Start(first as u64*crate::rotatable_envelope::SLOT_SIZE as u64))?;
+        self.file.write_all(&a)?;self.file.sync_all()?;
+        #[cfg(test)] crate::rotation::crash_at("first_slot");
+        self.file.seek(SeekFrom::Start(second as u64*crate::rotatable_envelope::SLOT_SIZE as u64))?;
+        self.file.write_all(&b)?;self.file.sync_all()?;
+        #[cfg(test)] crate::rotation::crash_at("second_slot");
+        state.status=crate::rotatable_envelope::CredentialStatus{generation,redundant:true};state.active=second;
+        Ok(state.status)
     }
     fn locate(&self,pos:u64)->Result<Location>{
         if pos<DATA_BASE {
@@ -165,7 +201,7 @@ impl Backing {
         lock_file(&f)?;
         let mut magic=[0u8;8];
         f.read_exact(&mut magic)?;
-        if &magic==MAGIC{return Err(Error::Invalid("encrypted database requires explicit credentials"));}
+        if &magic==MAGIC||&magic==crate::rotatable_envelope::MAGIC2{return Err(Error::Invalid("encrypted database requires explicit credentials"));}
         f.seek(SeekFrom::Start(0))?;
         Ok(Self::Plain(f))
     }
@@ -174,6 +210,15 @@ impl Backing {
         #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
         let f=opts.open(path)?;
         Self::init_encrypted(f,mode,ps,password,key)
+    }
+    pub(crate) fn create_rotatable(path:&Path,mode:u32,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        let mut opts=OpenOptions::new();opts.read(true).write(true).create_new(true);
+        #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+        Self::init_rotatable(opts.open(path)?,mode,ps,password,key)
+    }
+    pub(crate) fn init_rotatable(f:File,mode:u32,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        lock_file(&f)?;
+        Ok(Self::Encrypted(EncryptedFile::create_rotatable(f,mode,ps,password,key)?))
     }
     pub(crate) fn init_encrypted(f:File,mode:u32,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         lock_file(&f)?;
@@ -190,6 +235,26 @@ impl Backing {
         let f=OpenOptions::new().read(true).open(path)?;
         lock_file(&f)?;
         Ok(Self::Encrypted(EncryptedFile::open(f,mode,password,key,true)?))
+    }
+    pub(crate) fn open_rotatable_selected(path:&Path,mode:u32,password:&[u8],key:Option<&[u8;32]>,slot:u8,generation:u64)->Result<Self>{
+        let mut f=OpenOptions::new().read(true).open(path)?;
+        lock_file(&f)?;let mut h=[0;4096];f.read_exact(&mut h)?;
+        let (meta,state)=crate::rotatable_envelope::open_selected_slot(&h,slot,password,key)?;
+        if meta.generation!=generation{return Err(Error::Invalid("selected credential generation mismatch"));}
+        Ok(Self::Encrypted(EncryptedFile::from_rotatable(f,mode,meta,state,true)?))
+    }
+    pub(crate) fn inspect_rotatable_slots(path:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<[Option<crate::rotatable_envelope::SlotMeta>;2]>{
+        let mut f=OpenOptions::new().read(true).open(path)?;
+        lock_file(&f)?;let mut h=[0;4096];f.read_exact(&mut h)?;
+        if &h[..8]!=crate::rotatable_envelope::MAGIC2&&&h[2048..2056]!=crate::rotatable_envelope::MAGIC2{return Err(Error::Invalid("rotatable envelope required"));}
+        let result=[crate::rotatable_envelope::open_selected_slot(&h,0,password,key).ok().map(|x|x.0),crate::rotatable_envelope::open_selected_slot(&h,1,password,key).ok().map(|x|x.0)];
+        Ok(result)
+    }
+    pub(crate) fn credential_status(&self)->Option<crate::rotatable_envelope::CredentialStatus>{
+        match self{Self::Encrypted(f)=>f.rotation.as_ref().map(|s|s.status),_=>None}
+    }
+    pub(crate) fn rotate_credentials(&mut self,password:&[u8],key:Option<&[u8;32]>)->Result<crate::rotatable_envelope::CredentialStatus>{
+        match self{Self::Encrypted(f)=>f.rotate_credentials(password,key),_=>Err(Error::Invalid("rotatable encrypted database required"))}
     }
     pub(crate) fn recovery_read_only(&self)->bool{
         matches!(self,Self::Encrypted(f) if f.recovery_read_only)

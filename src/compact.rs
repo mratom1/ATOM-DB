@@ -127,13 +127,15 @@ fn check_source(stats:crate::Stats)->Result<()>{
     if stats.header_degraded {return Err(Error::Corrupt("degraded source header; explicit recovery required"));}
     Ok(())
 }
-fn new_staging(dest:&Path,stats:crate::Stats,password:&[u8],key:Option<&[u8;32]>)
+fn new_staging(dest:&Path,stats:crate::Stats,password:&[u8],key:Option<&[u8;32]>,rotatable:bool)
     ->Result<(tempfile::TempPath,Db)>{
     crate::backup::require_new(dest)?;
+    crate::journal::ensure_no_pending(dest)?;
     // NamedTempFile supplies exclusive creation and restrictive defaults; only
     // encrypted bytes ever enter staging, even when the process aborts.
     let (file,path)=tempfile::NamedTempFile::new_in(crate::backup::parent_of(dest))?.into_parts();
-    let storage=crate::encrypted_file::Backing::init_encrypted(file,stats.format_version,stats.page_size,password,key)?;
+    let storage=if rotatable{crate::encrypted_file::Backing::init_rotatable(file,stats.format_version,stats.page_size,password,key)?}
+        else{crate::encrypted_file::Backing::init_encrypted(file,stats.format_version,stats.page_size,password,key)?};
     let db=Db::create_on(storage,stats.page_size,stats.format_version)?;
     Ok((path,db))
 }
@@ -148,12 +150,18 @@ fn report(source:crate::Stats,dest:crate::Stats,tables:u64,records:u64)->Encrypt
 /// Never deletes/overwrites source or destination, never creates plaintext staging.
 pub fn encrypted_raw(source:&mut Db,destination:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)
     ->Result<EncryptedCompactReport>{
-    encrypted_raw_impl(source,destination.as_ref(),password,key,false)
+    encrypted_raw_impl(source,destination.as_ref(),password,key,false,false)
 }
 pub(crate) fn recover_raw_snapshot(source:&mut Db,destination:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<EncryptedCompactReport>{
-    encrypted_raw_impl(source,destination,password,key,true)
+    encrypted_raw_impl(source,destination,password,key,true,false)
 }
-fn encrypted_raw_impl(source:&mut Db,dest:&Path,password:&[u8],key:Option<&[u8;32]>,recovering:bool)->Result<EncryptedCompactReport>{
+pub fn encrypted_raw_rotatable(source:&mut Db,destination:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<EncryptedCompactReport>{
+    encrypted_raw_impl(source,destination.as_ref(),password,key,false,true)
+}
+pub(crate) fn recover_raw_snapshot_rotatable(source:&mut Db,destination:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<EncryptedCompactReport>{
+    encrypted_raw_impl(source,destination,password,key,true,true)
+}
+fn encrypted_raw_impl(source:&mut Db,dest:&Path,password:&[u8],key:Option<&[u8;32]>,recovering:bool,rotatable:bool)->Result<EncryptedCompactReport>{
     let stats=source.stats()?;
     if recovering {
         if !source.file.recovery_read_only()||!stats.encrypted||!stats.header_degraded{
@@ -163,7 +171,7 @@ fn encrypted_raw_impl(source:&mut Db,dest:&Path,password:&[u8],key:Option<&[u8;3
     if stats.format_version!=1{return Err(Error::Invalid("raw compaction requires native raw mode"));}
     crate::backup::require_new(dest)?;
     let expected=source.check()?;
-    let (path,mut target)=new_staging(dest,stats,password,key)?;
+    let (path,mut target)=new_staging(dest,stats,password,key,rotatable)?;
     let mut tx=target.transaction()?;
     let records=tx.bulk_load_sorted(source.cursor()?)?;
     if records!=expected{return Err(Error::Corrupt("compacted raw count mismatch"));}
@@ -182,12 +190,18 @@ fn encrypted_raw_impl(source:&mut Db,dest:&Path,password:&[u8],key:Option<&[u8;3
 /// normalized table/column names, schema types/nullable flags, and raw row bytes.
 pub fn encrypted_relational(source:&mut crate::relational::RelDb,destination:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)
     ->Result<EncryptedCompactReport>{
-    encrypted_relational_impl(source,destination.as_ref(),password,key,false)
+    encrypted_relational_impl(source,destination.as_ref(),password,key,false,false)
 }
 pub(crate) fn recover_relational_snapshot(source:&mut crate::relational::RelDb,dest:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<EncryptedCompactReport>{
-    encrypted_relational_impl(source,dest,password,key,true)
+    encrypted_relational_impl(source,dest,password,key,true,false)
 }
-fn encrypted_relational_impl(source:&mut crate::relational::RelDb,dest:&Path,password:&[u8],key:Option<&[u8;32]>,recovering:bool)->Result<EncryptedCompactReport>{
+pub fn encrypted_relational_rotatable(source:&mut crate::relational::RelDb,destination:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<EncryptedCompactReport>{
+    encrypted_relational_impl(source,destination.as_ref(),password,key,false,true)
+}
+pub(crate) fn recover_relational_snapshot_rotatable(source:&mut crate::relational::RelDb,destination:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<EncryptedCompactReport>{
+    encrypted_relational_impl(source,destination,password,key,true,true)
+}
+fn encrypted_relational_impl(source:&mut crate::relational::RelDb,dest:&Path,password:&[u8],key:Option<&[u8;32]>,recovering:bool,rotatable:bool)->Result<EncryptedCompactReport>{
     let stats=source.stats()?;
     if recovering {
         if !source.db.file.recovery_read_only()||!stats.encrypted||!stats.header_degraded{
@@ -197,7 +211,7 @@ fn encrypted_relational_impl(source:&mut crate::relational::RelDb,dest:&Path,pas
     if stats.format_version!=2{return Err(Error::Invalid("relational compaction requires native relational mode"));}
     crate::backup::require_new(dest)?;
     let expected=source.check()?;
-    let (path,db)=new_staging(dest,stats,password,key)?;
+    let (path,db)=new_staging(dest,stats,password,key,rotatable)?;
     let mut target=crate::relational::RelDb{db};
     let actual=crate::relational::build_packed(source,&mut target)?;
     if actual!=expected{return Err(Error::Corrupt("compacted relational count mismatch"));}

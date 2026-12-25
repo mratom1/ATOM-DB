@@ -35,3 +35,5 @@ MVCC checkpoint: immutable read snapshots over retained COW pages and serial wri
 WAL milestone: real opt-in COW superblock redo intent (raw encrypted Unix writer), authenticated append digest and explicit non-destructive recovery. Full logical WAL, relational support, checkpointing/PITR and Windows directory durability semantics remain future work.
 
 Actual seeded mutation fuzz and model property tests documented in FUZZ_PROPERTY_REPORT.md. Continue coverage-guided fuzzing and independent audit later.
+
+Online credential/KEK rewrap checkpoint (ATOMENC2 dual authenticated slots), not true online DEK re-encryption. Future: versioned data keys/page migration with safe key retirement, security server TLS/auth/RBAC.

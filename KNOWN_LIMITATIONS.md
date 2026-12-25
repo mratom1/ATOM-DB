@@ -26,3 +26,5 @@ Snapshot isolation API supports multiple reader handles and serialized writer tr
 Optional raw encrypted commit-intent redo journal implemented, not complete logical WAL or PITR. Unix only for writer; no automatic in-place recovery, relational journal and network/SDK support pending.
 
 Seeded mutation/model QA executed; not coverage-guided or exhaustive fuzz campaign, no independent audit. FUZZ_PROPERTY_REPORT.md.
+
+Optional ATOMENC2 credential rewrap does not rotate data-encryption key or invalidate stolen/copied historical wrappers. Full DEK change uses new encrypted copy today; true online DEK migration pending. Strict torn-slot recovery to NEW file only.

@@ -99,3 +99,6 @@ Encrypted raw 100k/1M tmpfs synthetic rows, concurrent writer 1000 updates/1000 
 
 ## Optional encrypted commit-intent journal benchmark
 Paired same engine encrypted raw 100k/1M rows (100 commits, batches 1000/10000), tmpfs, all syncs enabled, exact all values compared. COW .642815/6.928371s vs journal .824506/10.171551s; physical sizes identical 19,339,896/182,579,544 B, no pending sidecar after success. See ENCRYPTED_COMMIT_JOURNAL_TEST_REPORT.md. Not physical disk proof.
+
+## Optional live credential rewrap
+Linux tmpfs encrypted raw 100k/1M exact values, post-envelope ciphertext byte-identical, unchanged physical 9,045,392/90,288,840B and data generation. Rewrap .490363/.919494s, new credential open .676308/.553965s, host contention; fixed envelope writes, no data-key change. See ROTATABLE_CREDENTIALS_TEST_REPORT.md.
