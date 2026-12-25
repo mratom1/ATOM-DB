@@ -1,0 +1,212 @@
+//! In-process shared database owner and immutable COW read snapshots.
+//! Writer transactions are serialized; physical backing I/O still uses the
+//! existing exclusive handle and mutex. Read snapshots survive later commits
+//! and keep that handle alive. This is not multi-process or parallel disk I/O.
+use crate::{Db,Error,Meta,Result,Stats,Tx,MAX_VALUE,VERSION};
+use crate::relational::{self,RelDb,RelTx,Row,TableInfo,Value};
+use crate::rollback_anchor::RollbackAnchor;
+use std::{cell::Cell,sync::{Arc,Mutex}};
+
+const BATCH_ROWS:usize=256;
+const BATCH_BYTES:usize=MAX_VALUE;
+thread_local!{static ACTIVE:Cell<bool>=const{Cell::new(false)};}
+struct Active;
+impl Active{
+    fn enter()->Result<Self>{
+        ACTIVE.with(|active|{
+            if active.get(){Err(Error::Invalid("shared database callback reentry while lock held"))}
+            else{active.set(true);Ok(Self)}
+        })
+    }
+}
+impl Drop for Active{fn drop(&mut self){ACTIVE.with(|active|active.set(false));}}
+fn locked<T,R>(owner:&Arc<Mutex<T>>,f:impl FnOnce(&mut T)->Result<R>)->Result<R>{
+    // No nested shared-store locks in callbacks (including other owners);
+    // prevents callback reentry and cross-database lock-order deadlocks.
+    let _active=Active::enter()?;
+    let mut db=owner.lock().map_err(|_|Error::Poisoned)?;
+    f(&mut db)
+}
+fn healthy(db:&Db)->Result<()>{
+    db.usable()?;
+    if db.header_degraded{return Err(Error::Corrupt("shared snapshot requires healthy committed headers"));}
+    Ok(())
+}
+fn valid_snapshot(db:&Db,m:Meta)->Result<()>{
+    healthy(db)?;
+    if m.version!=db.m.version||m.ps!=db.m.ps||m.generation>db.m.generation||m.pages>db.m.pages{
+        return Err(Error::Corrupt("snapshot outside retained committed state"));
+    }
+    Ok(())
+}
+/// Bounded materialization releases the owner lock before user callbacks.
+/// Value bytes at most 16 MiB plus at most 256 small row headers; the core
+/// still allocates one temporary value and bounded page traversal/cache.
+fn batch(db:&mut Db,m:Meta,low:u64,high:u64)->Result<Vec<(u64,Vec<u8>)>>{
+    valid_snapshot(db,m)?;
+    let mut data=Vec::with_capacity(BATCH_ROWS);
+    let mut bytes=0usize;
+    if low<=high&&m.root!=0{
+        db.walk(m.root,m.pages,0,low,high,&mut|key,v|{
+            if data.len()>=BATCH_ROWS||v.len()>BATCH_BYTES.saturating_sub(bytes){return Ok(false);}
+            bytes+=v.len();data.push((key,v.to_vec()));
+            Ok(data.len()<BATCH_ROWS&&bytes<BATCH_BYTES)
+        })?;
+    }
+    Ok(data)
+}
+
+/// Cloneable owner for one raw embedded file. It consumes the existing Db
+/// so no outside caller can replace the underlying file while snapshots live.
+#[derive(Clone)]
+pub struct SharedDb{owner:Arc<Mutex<Db>>}
+#[derive(Clone)]
+pub struct RawSnapshot{owner:Arc<Mutex<Db>>,m:Meta}
+impl SharedDb{
+    pub fn new(db:Db)->Result<Self>{
+        healthy(&db)?;
+        if db.m.version!=VERSION{return Err(Error::Invalid("raw shared database required"));}
+        Ok(Self{owner:Arc::new(Mutex::new(db))})
+    }
+    pub fn snapshot(&self)->Result<RawSnapshot>{
+        let m=locked(&self.owner,|db|{healthy(db)?;Ok(db.m)})?;
+        Ok(RawSnapshot{owner:Arc::clone(&self.owner),m})
+    }
+    /// Closure runs under serialized writer lock. Success commits durably;
+    /// error rolls back. Do not enter another SharedDb/SharedRelDb inside it.
+    pub fn write<T>(&self,op:impl FnOnce(&mut Tx<'_>)->Result<T>)->Result<T>{
+        locked(&self.owner,|db|{
+            let mut tx=db.transaction()?;
+            let result=op(&mut tx)?;
+            tx.commit()?;
+            Ok(result)
+        })
+    }
+    pub fn put(&self,key:u64,value:&[u8])->Result<()>{self.write(|tx|tx.put(key,value))}
+    pub fn delete(&self,key:u64)->Result<bool>{self.write(|tx|tx.delete(key))}
+    pub fn get(&self,key:u64)->Result<Option<Vec<u8>>>{self.snapshot()?.get(key)}
+    pub fn stats(&self)->Result<Stats>{locked(&self.owner,|db|db.stats())}
+    pub fn check(&self)->Result<u64>{locked(&self.owner,|db|db.check())}
+    pub fn capture_rollback_anchor(&self)->Result<RollbackAnchor>{locked(&self.owner,|db|db.capture_rollback_anchor())}
+    pub fn verify_rollback_anchor(&self,a:&RollbackAnchor)->Result<()>{locked(&self.owner,|db|db.verify_rollback_anchor(a))}
+}
+impl RawSnapshot{
+    pub fn generation(&self)->u64{self.m.generation}
+    pub fn record_count(&self)->u64{self.m.count}
+    pub fn get(&self,key:u64)->Result<Option<Vec<u8>>>{
+        locked(&self.owner,|db|{valid_snapshot(db,self.m)?;db.get_at(self.m,key)})
+    }
+    /// Ordered inclusive snapshot scan, writer may commit during callbacks.
+    /// No user callback executes under the owner lock.
+    pub fn scan(&self,low:u64,high:u64,mut visit:impl FnMut(u64,&[u8])->Result<bool>)->Result<()>{
+        let mut next=Some(low);
+        while let Some(start)=next{
+            if start>high{break;}
+            let rows=locked(&self.owner,|db|batch(db,self.m,start,high))?;
+            if rows.is_empty(){break;}
+            next=rows.last().and_then(|(k,_)|k.checked_add(1));
+            for (k,v) in rows{if !visit(k,&v)?{return Ok(());}}
+        }
+        Ok(())
+    }
+}
+
+/// Cloneable owner for one relational database; keeps captured catalog roots,
+/// schemas, table/index pages and row versions alive using existing COW.
+#[derive(Clone)]
+pub struct SharedRelDb{owner:Arc<Mutex<RelDb>>}
+#[derive(Clone)]
+pub struct RelSnapshot{owner:Arc<Mutex<RelDb>>,m:Meta}
+impl SharedRelDb{
+    pub fn new(db:RelDb)->Result<Self>{healthy(&db.db)?;Ok(Self{owner:Arc::new(Mutex::new(db))})}
+    pub fn snapshot(&self)->Result<RelSnapshot>{
+        let m=locked(&self.owner,|db|{healthy(&db.db)?;Ok(db.db.m)})?;
+        Ok(RelSnapshot{owner:Arc::clone(&self.owner),m})
+    }
+    pub fn write<T>(&self,op:impl FnOnce(&mut RelTx<'_>)->Result<T>)->Result<T>{
+        locked(&self.owner,|db|{
+            let mut tx=db.transaction()?;
+            let result=op(&mut tx)?;
+            tx.commit()?;
+            Ok(result)
+        })
+    }
+    /// Atomic existing SQL script, serialized for its full transaction. SQL
+    /// event callback executes under lock, cannot re-enter shared stores.
+    pub fn sql(&self,text:&str,mut visit:impl FnMut(crate::sql::Event)->Result<()>)->Result<()>{
+        locked(&self.owner,|db|crate::sql::execute_script(db,text,|event|{
+            let final_event=matches!(event,crate::sql::Event::Transaction(_));
+            let result=visit(event);
+            if final_event{Ok(())}else{result}
+        }))
+    }
+    pub fn prepared(&self,text:&str,params:&[Value],mut visit:impl FnMut(crate::sql::Event)->Result<()>)->Result<()>{
+        locked(&self.owner,|db|crate::sql::execute_prepared(db,text,params,|event|{
+            let final_event=matches!(event,crate::sql::Event::Transaction(_));
+            let result=visit(event);
+            if final_event{Ok(())}else{result}
+        }))
+    }
+    pub fn get(&self,table:&str,key:u64)->Result<Option<Row>>{self.snapshot()?.get(table,key)}
+    pub fn stats(&self)->Result<Stats>{locked(&self.owner,|db|db.stats())}
+    pub fn check(&self)->Result<(u64,u64)>{locked(&self.owner,|db|db.check())}
+    pub fn capture_rollback_anchor(&self)->Result<RollbackAnchor>{locked(&self.owner,|db|db.capture_rollback_anchor())}
+    pub fn verify_rollback_anchor(&self,a:&RollbackAnchor)->Result<()>{locked(&self.owner,|db|db.verify_rollback_anchor(a))}
+}
+impl RelSnapshot{
+    pub fn generation(&self)->u64{self.m.generation}
+    pub fn table_count(&self)->u64{self.m.count}
+    pub fn table(&self,name:&str)->Result<TableInfo>{
+        locked(&self.owner,|db|{valid_snapshot(&db.db,self.m)?;relational::lookup(&mut db.db,self.m,name)})
+    }
+    pub fn get(&self,table:&str,key:u64)->Result<Option<Row>>{
+        locked(&self.owner,|db|{
+            valid_snapshot(&db.db,self.m)?;
+            let t=relational::lookup(&mut db.db,self.m,table)?;
+            db.db.get_at(relational::table_meta(self.m,&t),key)?
+                .map(|v|relational::decode_row(&t.schema,key,&v)).transpose()
+        })
+    }
+    /// Old schema/table rows remain readable after later catalog changes or
+    /// index rebuilds. User callbacks outside lock for bounded batches.
+    pub fn scan(&self,table:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.table(table)?;let m=relational::table_meta(self.m,&t);
+        let mut next=Some(low);
+        while let Some(start)=next{
+            if start>high{break;}
+            let rows=locked(&self.owner,|db|batch(&mut db.db,m,start,high))?;
+            if rows.is_empty(){break;}
+            next=rows.last().and_then(|(key,_)|key.checked_add(1));
+            for (key,v) in rows{if !visit(relational::decode_row(&t.schema,key,&v)?)?{return Ok(());}}
+        }
+        Ok(())
+    }
+    pub fn lookup_unique(&self,table:&str,column:&str,value:&Value)->Result<Option<Row>>{
+        locked(&self.owner,|db|{
+            valid_snapshot(&db.db,self.m)?;
+            let t=relational::lookup(&mut db.db,self.m,table)?;
+            relational::unique_lookup(&mut db.db,self.m,&t,column,value)
+        })
+    }
+    /// Indexed numeric posting scan uses old catalog and postings. Bounded
+    /// by existing index traversal, but callback holds owner lock; unlike
+    /// table scan, cannot interleave writer while this operation is running.
+    pub fn scan_posting_range(&self,table:&str,column:&str,low:&Value,high:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        locked(&self.owner,|db|{
+            valid_snapshot(&db.db,self.m)?;
+            let t=relational::lookup(&mut db.db,self.m,table)?;
+            let ty=t.schema.columns[t.schema.column_index(column)?].data_type;
+            let lo=relational::encode_index_bound(low,ty)?;let hi=relational::encode_index_bound(high,ty)?;
+            relational::scan_postings(&mut db.db,self.m,&t,column,lo,hi,visit)
+        })
+    }
+    /// Exact text index equality over retained committed snapshot. Callback
+    /// under owner lock; reentry rejected, no unbounded row collection.
+    pub fn scan_text_eq(&self,table:&str,column:&str,value:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        locked(&self.owner,|db|{
+            valid_snapshot(&db.db,self.m)?;
+            let t=relational::lookup(&mut db.db,self.m,table)?;
+            relational::scan_text(&mut db.db,self.m,&t,column,value,visit)
+        })
+    }
+}

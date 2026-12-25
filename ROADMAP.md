@@ -29,3 +29,5 @@ Next indexing phase: ordered string/composite keys and index-aware joins, planne
 Next SDK milestone: real C ABI v1 now available as native foundation; language wrappers with actual per-platform runtime tests and packaged SDK artifacts follow.
 
 Next security: external trust-service policy/atomic advancement and incremental authenticated checkpoint; currently exact anchor implemented, full scan. MVCC snapshots and authenticated WAL design remain phased work.
+
+MVCC checkpoint: immutable read snapshots over retained COW pages and serial writer transactions, not general SQL MVCC. Next: authenticated journal design and crash-safe recovery, parallel reader I/O/reclamation separately.

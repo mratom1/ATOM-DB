@@ -1509,3 +1509,4 @@ impl PackedBuilder {
 
 pub mod ffi;
 pub mod rollback_anchor;
+pub mod snapshot;

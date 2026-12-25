@@ -20,3 +20,5 @@ Numeric unique and nonunique B+ indexes support INTEGER/UNSIGNED and NULL skippi
 Native ABI v1 implemented; remote SDKs, official Dart/JNI/Python/Go/.NET/JS wrappers, Apple runtime/packaging and public stable SDK distribution remain unverified or incomplete. C ABI callers must honor native pointer and ownership contract.
 
 Exact anchored open is opt-in and O(committed physical bytes). Requires independently trusted token with caller-managed advancement; ordinary unanchored open cannot prove freshness, and crash between commit and external token update fails closed. No external trust service or incremental Merkle checkpoint.
+
+Snapshot isolation API supports multiple reader handles and serialized writer transactions, not simultaneous physical disk I/O, general SQL MVCC or multiprocess concurrency. Obsolete pages retained until existing copy-compaction; no background reclamation.

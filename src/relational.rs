@@ -311,7 +311,7 @@ fn encode_row(schema: &Schema, values: &[Value]) -> Result<Vec<u8>> {
     }
     Ok(b)
 }
-fn decode_row(schema: &Schema, id: u64, mut b: &[u8]) -> Result<Row> {
+pub(crate) fn decode_row(schema: &Schema, id: u64, mut b: &[u8]) -> Result<Row> {
     if take(&mut b, 8)? != ROW_MAGIC {
         return Err(Error::Corrupt("row format"));
     }
@@ -362,7 +362,7 @@ fn decode_row(schema: &Schema, id: u64, mut b: &[u8]) -> Result<Row> {
     }
     Ok(Row { id, values })
 }
-fn lookup(db: &mut Db, m: Meta, name: &str) -> Result<TableInfo> {
+pub(crate) fn lookup(db: &mut Db, m: Meta, name: &str) -> Result<TableInfo> {
     let name = ident(name)?;
     let mut result = None;
     if m.root != 0 {
@@ -377,7 +377,7 @@ fn lookup(db: &mut Db, m: Meta, name: &str) -> Result<TableInfo> {
     }
     result.ok_or(Error::NotFound)
 }
-fn table_meta(m: Meta, t: &TableInfo) -> Meta {
+pub(crate) fn table_meta(m: Meta, t: &TableInfo) -> Meta {
     Meta {
         root: t.root,
         count: t.rows,
@@ -1076,7 +1076,7 @@ fn find_index_owner(db:&mut Db,m:Meta,name:&str)->Result<Option<TableInfo>>{
     })?;}
     Ok(found)
 }
-fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value)->Result<Option<Row>>{
+pub(crate) fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value)->Result<Option<Row>>{
     let col=t.schema.column_index(column)?;
     let i=t.indexes.iter().find(|i|i.unique&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
     if i.key_kind==IndexKeyKind::TextHash{
@@ -1392,7 +1392,7 @@ fn visit_posting(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,p:Posting,v
     if seen!=p.count{return Err(Error::Corrupt("posting count mismatch"));}
     Ok(true)
 }
-fn scan_postings(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+pub(crate) fn scan_postings(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let col=t.schema.column_index(column)?;
     let i=t.indexes.iter().find(|i|!i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no nonunique numeric index"))?;
     let mut next=Some(low);
@@ -1463,7 +1463,7 @@ fn check_text_member(db:&mut Db,m:Meta,i:&IndexInfo,key:u64,id:u64)->Result<()>{
 }
 /// Scan a single physical hash bucket. Return only exact UTF-8 equality matches,
 /// not raw hash hits; streaming membership handles collisions without giant lists.
-fn scan_text(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+pub(crate) fn scan_text(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let col=t.schema.column_index(column)?;
     let i=t.indexes.iter().find(|i|i.key_kind==IndexKeyKind::TextHash&&i.column as usize==col).ok_or(Error::Invalid("column has no text equality index"))?;
     scan_text_index(db,m,t,i,value,visit)

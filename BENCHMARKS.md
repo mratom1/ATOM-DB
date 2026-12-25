@@ -93,3 +93,6 @@ Linux tmpfs 1M encrypted text equality exact all million entries and 64 comparis
 
 ## External exact encrypted rollback checkpoint
 Linux tmpfs synthetic raw 100k and 1M, 4KiB pages, 64B sorted records, exact all values verified. Capture including integrity+digest: 0.090816s / 0.908344s; anchored open incl KDF + digest + integrity: 0.368049s / 1.179029s, committed ciphertext 9,045,392 / 90,288,840 B. O(committed bytes); no persistent disk proof or 1B claim. See ROLLBACK_ANCHOR_TEST_REPORT.md.
+
+## Shared immutable snapshot benchmark
+Encrypted raw 100k/1M tmpfs synthetic rows, concurrent writer 1000 updates/1000 deletes/1 insert committed between old reader batches. Exact all old 100k/1M and current 99,001/999,001 values. Writer .010113/.010378s; old scan incl writer .091945/.940737s; new scan .075526/.972031s; retained physical growth 198,528 B each. One run, no physical disk proof. See SNAPSHOT_TEST_REPORT.md.

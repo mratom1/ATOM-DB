@@ -28,3 +28,5 @@ See NATIVE_ABI.md and NATIVE_ABI_TEST_REPORT.md. Native embedded C-compatible sh
 Dart/Flutter FFI source binding implemented in sdk/dart (ABI 1), full u64 BigInt, copied typed SQL events, encrypted opens, raw streaming, explicit close. See sdk/dart/README.md and DART_SDK_TEST_REPORT.md.
 
 Java/Kotlin-callable standard JNI source SDK implemented at sdk/android; actual Linux JVM smoke passed with -Xcheck:jni. Android JNI cross-build/runtime and packaged AAR pending. See JNI_SDK_TEST_REPORT.md.
+
+Shared snapshot isolation implemented for Rust raw/relational API; C/Dart/JNI bindings, network transactions, parallel I/O, reclamation and WAL remain separate milestones.

@@ -44,3 +44,5 @@ Dart SDK source package is in sdk/dart, using real native ABI. See its README an
 Java/Kotlin JNI source package at sdk/android, see its README and JNI_SDK_TEST_REPORT.md.
 
 Trusted rollback anchors now support exact encrypted checkpoint verification (Rust API / standalone CLI). See ROLLBACK_ANCHOR.md; independently trusted token required.
+
+Shared immutable raw/relational snapshots with serialized writers and bounded streamed table scans are now available in Rust. See SNAPSHOT_ISOLATION.md and test report.

@@ -70,3 +70,5 @@ Dart FFI checkpoint: actual JIT and AOT smoke passed Linux; source wrappers and 
 JNI checkpoint: source C shim + Java API, typed prepared SQL and encrypted raw/relational CRUD, verified on Linux JVM with real native library. Android NDK/JNI specific evidence pending; core unchanged.
 
 Rollback anchor checkpoint: real externally trusted exact ciphertext prefix verification, typed raw/relational APIs and CLI capture/verify, old snapshot and authenticated same-location replay detection. No product/storage version bump. External trusted store and atomic commit protocol not implemented.
+
+Shared immutable COW read snapshots now implemented, with serializable writer closures and actual concurrent client threads. Snapshot batch callbacks allow writer interleaving; physical I/O remains mutex serialized, no multi-process/general MVCC/WAL. See SNAPSHOT_ISOLATION.md.
