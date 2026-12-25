@@ -58,3 +58,6 @@ Persistent per-column numeric UNIQUE B+ trees, versioned ATCAT003 descriptors, a
 
 ## Nonunique numeric posting-tree index checkpoint (unreleased 0.4.0)
 ATCAT004 mixed index descriptors, persistent distinct-value B+ tree plus separate posting B+ roots with full 64-bit row IDs, bounded group build, atomic nested COW mutation, equality/range SQL selection/EXPLAIN, complete integrity checks, encrypted snapshot and packed compaction/recovery preservation. See NONUNIQUE_NUMERIC_INDEX.md and NONUNIQUE_INDEX_TEST_REPORT.md. Other key/index types and optimizer remain pending.
+
+## Exact TEXT hash equality checkpoint (unreleased 0.4.0)
+ATCAT005 descriptors, standard BLAKE2b routing, inline singleton hash buckets and full-u64 collision/duplicate posting trees, exact-byte equality and uniqueness, atomic DML, encrypted snapshot/compaction/selected recovery preserve index, rule-based SQL EXPLAIN. See TEXT_EQUALITY_INDEX.md and TEXT_INDEX_TEST_REPORT.md. Composite/ordered-text/full-text/general optimizer remain pending.

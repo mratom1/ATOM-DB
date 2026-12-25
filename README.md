@@ -32,4 +32,6 @@ Verified offline encrypted copy-compaction (compact-encrypted / rel-compact-encr
 
 Explicit surviving authenticated generation inspection and non-destructive recovery to new encrypted output, no automatic fallback or source writes. See ENCRYPTED_RECOVERY.md.
 
-Persistent numeric UNIQUE secondary indexes, transactional maintenance, CREATE UNIQUE INDEX / DROP INDEX / REINDEX / EXPLAIN and indexed equality/range query selection implemented; see UNIQUE_NUMERIC_INDEX.md. Nonunique numeric posting-tree indexes now supported (CREATE INDEX); composite/text/hash and other types remain pending. See NONUNIQUE_NUMERIC_INDEX.md.
+Persistent numeric UNIQUE secondary indexes, transactional maintenance, CREATE UNIQUE INDEX / DROP INDEX / REINDEX / EXPLAIN and indexed equality/range query selection implemented; see UNIQUE_NUMERIC_INDEX.md. Nonunique numeric posting-tree indexes now supported (CREATE INDEX); exact TEXT hash equality now supported (including Myanmar); composite/ordered-text/full-text and other types remain pending. See NONUNIQUE_NUMERIC_INDEX.md.
+
+Exact UTF-8 TEXT equality persistent hash index, CREATE INDEX / CREATE UNIQUE INDEX, collision-safe actual row comparisons and EXPLAIN implemented; see TEXT_EQUALITY_INDEX.md.

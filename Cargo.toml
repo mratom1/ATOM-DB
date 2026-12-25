@@ -18,6 +18,7 @@ chacha20poly1305 = "=0.10.1"
 getrandom = "=0.2.16"
 zeroize = "=1.8.1"
 tempfile = "=3.20.0"
+blake2 = "=0.10.6"
 
 [profile.release]
 lto = "thin"

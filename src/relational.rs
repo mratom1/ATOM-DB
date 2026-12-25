@@ -8,6 +8,7 @@ const MAX_TABLES: u64 = 65536;
 const CAT_MAGIC: &[u8; 8] = b"ATCAT002";
 const INDEX_CAT_MAGIC: &[u8; 8] = b"ATCAT003";
 const POSTING_CAT_MAGIC: &[u8;8]=b"ATCAT004";
+const TEXT_CAT_MAGIC:&[u8;8]=b"ATCAT005";
 const INDEX_BATCH: usize = 1024;
 const ROW_MAGIC: &[u8; 8] = b"ATROW002";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +63,8 @@ pub struct Column {
 pub struct Schema {
     pub columns: Vec<Column>,
 }
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum IndexKeyKind{Numeric,TextHash}
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct IndexInfo {
     pub name:String,
@@ -69,6 +72,7 @@ pub struct IndexInfo {
     pub entries:u64,
     pub unique:bool,
     pub distinct_values:u64,
+    pub key_kind:IndexKeyKind,
     root:u64,
 }
 /// Backward compatible name for the original numeric index descriptor.
@@ -159,8 +163,9 @@ fn get_name(b: &mut &[u8]) -> Result<String> {
 fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
     t.schema.validate()?;
     let mut b = Vec::new();
-    let posting=t.indexes.iter().any(|i|!i.unique);
-    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else if posting{POSTING_CAT_MAGIC}else{INDEX_CAT_MAGIC});
+    let text=t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::TextHash);
+    let posting=text||t.indexes.iter().any(|i|!i.unique);
+    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else if text{TEXT_CAT_MAGIC}else if posting{POSTING_CAT_MAGIC}else{INDEX_CAT_MAGIC});
     b.extend_from_slice(&t.root.to_le_bytes());
     b.extend_from_slice(&t.rows.to_le_bytes());
     put_name(&mut b, &t.name)?;
@@ -179,15 +184,17 @@ fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
             b.extend_from_slice(&i.root.to_le_bytes());
             b.extend_from_slice(&i.entries.to_le_bytes());
             if posting{b.push(u8::from(i.unique));b.extend_from_slice(&i.distinct_values.to_le_bytes());}
+            if text{b.push(match i.key_kind{IndexKeyKind::Numeric=>0,IndexKeyKind::TextHash=>1});}
         }
     }
     Ok(b)
 }
 fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<TableInfo> {
     let magic=take(&mut b,8)?;
-    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC && magic!=POSTING_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
+    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC && magic!=POSTING_CAT_MAGIC && magic!=TEXT_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
     let indexed=magic!=CAT_MAGIC;
-    let posting=magic==POSTING_CAT_MAGIC;
+    let text=magic==TEXT_CAT_MAGIC;
+    let posting=magic==POSTING_CAT_MAGIC||text;
     let root = get_u64(&mut b)?;
     let rows = get_u64(&mut b)?;
     if root > pages || root >= catalog_root && root != 0 || root == 0 && rows != 0 {
@@ -228,16 +235,18 @@ fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<Ta
                 let flag=match take(&mut b,1)?[0]{0=>false,1=>true,_=>return Err(Error::Corrupt("invalid index kind"))};
                 (flag,get_u64(&mut b)?)
             }else{(true,entries)};
+            let key_kind=if text{match take(&mut b,1)?[0]{0=>IndexKeyKind::Numeric,1=>IndexKeyKind::TextHash,_=>return Err(Error::Corrupt("invalid index key kind"))}}else{IndexKeyKind::Numeric};
             if !names.insert(name.clone())||!positions.insert(column)||
-                !columns.get(column as usize).is_some_and(|c|matches!(c.data_type,Type::Integer|Type::Unsigned))||
-                entries>rows||distinct_values>entries||(unique&&distinct_values!=entries)||
+                !columns.get(column as usize).is_some_and(|c|match key_kind{IndexKeyKind::Numeric=>matches!(c.data_type,Type::Integer|Type::Unsigned),IndexKeyKind::TextHash=>c.data_type==Type::Text})||
+                entries>rows||distinct_values>entries||(key_kind==IndexKeyKind::Numeric&&unique&&distinct_values!=entries)||
                 (entries==0&&distinct_values!=0)||(entries!=0&&distinct_values==0)||(index_root==0&&distinct_values!=0)||index_root>pages||(index_root!=0&&(index_root>=catalog_root||!roots.insert(index_root))){
                 return Err(Error::Corrupt("invalid unique index descriptor"));
             }
-            indexes.push(IndexInfo{name,column,entries,unique,distinct_values,root:index_root});
+            indexes.push(IndexInfo{name,column,entries,unique,distinct_values,key_kind,root:index_root});
         }
     }
-    if posting&&!indexes.iter().any(|i|!i.unique){return Err(Error::Corrupt("noncanonical posting catalog descriptor"));}
+    if text&&!indexes.iter().any(|i|i.key_kind==IndexKeyKind::TextHash){return Err(Error::Corrupt("noncanonical text catalog descriptor"));}
+    if posting&&!text&&!indexes.iter().any(|i|!i.unique){return Err(Error::Corrupt("noncanonical posting catalog descriptor"));}
     if !b.is_empty() {return Err(Error::Corrupt("catalog trailing bytes"));}
     let schema = Schema { columns };
     schema
@@ -736,6 +745,42 @@ mod tests {
         assert!(matches!(db.lookup_unique("t","number",&Value::Unsigned(30)),Err(Error::Corrupt(_))));
     }
     #[test]
+    fn forced_text_hash_collision_preserves_exact_unique_and_nonunique_equality(){
+        let mut seen=std::collections::BTreeMap::<u64,Vec<String>>::new();
+        let (a,b,c)= (0..5000).find_map(|n|{
+            let word=format!("မြန်မာ-{n}");let group=seen.entry(text_hash(&word)).or_default();group.push(word);
+            if group.len()==3{Some((group[0].clone(),group[1].clone(),group[2].clone()))}else{None}
+        }).expect("test-only 8-bit collision");
+        assert_eq!(text_hash(&a),text_hash(&b));assert_eq!(text_hash(&b),text_hash(&c));assert_ne!(a,b);
+        let dir=tempfile::tempdir().unwrap();let p=dir.path().join("collision.atomdb");let out=dir.path().join("packed.atomdb");
+        let mut db=RelDb::create_encrypted(&p,4096,b"fixture",None).unwrap();
+        let schema=Schema{columns:vec![Column{name:"word".into(),data_type:Type::Text,nullable:true}]};
+        let mut tx=db.transaction().unwrap();
+        tx.create_table("u",schema.clone()).unwrap();tx.create_table("n",schema).unwrap();
+        for (id,word) in [(1,&a),(2,&b)]{tx.insert("u",Row{id,values:vec![Value::Text(word.clone())]}).unwrap();}
+        for (id,word) in [(1,&a),(2,&b),(3,&a)]{tx.insert("n",Row{id,values:vec![Value::Text(word.clone())]}).unwrap();}
+        tx.create_unique_index("iu","u","word").unwrap();tx.create_index("in","n","word").unwrap();tx.commit().unwrap();
+        assert_eq!(db.check().unwrap(),(2,5));
+        assert_eq!(db.table("u").unwrap().indexes[0].distinct_values,1);
+        assert_eq!(db.lookup_unique("u","word",&Value::Text(a.clone())).unwrap().unwrap().id,1);
+        assert_eq!(db.lookup_unique("u","word",&Value::Text(b.clone())).unwrap().unwrap().id,2);
+        assert!(db.lookup_unique("u","word",&Value::Text(c.clone())).unwrap().is_none());
+        let mut ids=Vec::new();db.scan_text_eq("n","word",&Value::Text(a.clone()),|r|{ids.push(r.id);Ok(true)}).unwrap();assert_eq!(ids,vec![1,3]);
+        let mut tx=db.transaction().unwrap();
+        assert!(tx.update("u",Row{id:2,values:vec![Value::Text(a.clone())]}).is_err());assert!(tx.commit().is_err());
+        let mut tx=db.transaction().unwrap();
+        tx.update("u",Row{id:2,values:vec![Value::Text(c.clone())]}).unwrap();
+        tx.update("n",Row{id:2,values:vec![Value::Text(a.clone())]}).unwrap();tx.commit().unwrap();
+        assert_eq!(db.lookup_unique("u","word",&Value::Text(c.clone())).unwrap().unwrap().id,2);
+        assert!(db.lookup_unique("u","word",&Value::Text(b.clone())).unwrap().is_none());
+        compact_collision(&mut db,&out);
+        let mut copy=RelDb::open_encrypted(&out,b"output",None).unwrap();
+        assert_eq!(copy.check().unwrap(),(2,5));
+        assert_eq!(copy.lookup_unique("u","word",&Value::Text(c)).unwrap().unwrap().id,2);
+        let mut ids=Vec::new();copy.scan_text_eq("n","word",&Value::Text(a),|r|{ids.push(r.id);Ok(true)}).unwrap();assert_eq!(ids,vec![1,2,3]);
+        fn compact_collision(db:&mut RelDb,path:&Path){crate::compact::encrypted_relational(db,path,b"output",None).unwrap();}
+    }
+    #[test]
     fn malformed_posting_count_detected_with_valid_page_crc(){
         let dir=tempfile::tempdir().unwrap();let p=dir.path().join("posting.atomdb");
         let mut db=RelDb::create(&p,4096).unwrap();let mut tx=db.transaction().unwrap();
@@ -813,7 +858,31 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
         let mut index_roots=Vec::with_capacity(table.indexes.len());
         for i in &table.indexes {
             tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
-            if i.unique {
+            if i.key_kind==IndexKeyKind::TextHash{
+                let mut builder=crate::PackedBuilder::new();
+                let mut next=Some(0);let mut total=0u64;
+                while let Some(start)=next{
+                    let (items,following)=text_bucket_batch(&mut source.db,source_meta,i,start)?;
+                    for (key,bucket) in items{
+                        let new=match bucket{
+                            TextBucket::Single(id)=>TextBucket::Single(id),
+                            TextBucket::Multi(p)=>{
+                                tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
+                                let n=tx.bulk_load_sorted(source.db.cursor_at(posting_meta(source_meta,p))?)?;
+                                if n!=p.count{return Err(Error::Corrupt("compacted text posting count mismatch"));}
+                                TextBucket::Multi(Posting{root:tx.m.root,count:n})
+                            }
+                        };
+                        total=total.checked_add(new.count()).ok_or(Error::Corrupt("compacted text count overflow"))?;
+                        builder.push(&mut tx,key,&text_bucket_encode(new))?;
+                    }
+                    next=following;
+                }
+                tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
+                let distinct=builder.finish(&mut tx)?;
+                if distinct!=i.distinct_values||total!=i.entries{return Err(Error::Corrupt("compacted text index count mismatch"));}
+                index_roots.push((tx.m.root,total,distinct));
+            }else if i.unique {
                 let n=tx.bulk_load_sorted(source.db.cursor_at(index_meta(source_meta,i))?)?;
                 if n!=i.entries{return Err(Error::Corrupt("compacted index count mismatch"));}
                 index_roots.push((tx.m.root,n,n));
@@ -890,8 +959,26 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
         )?;
         if a.indexes.len()!=b.indexes.len(){return Err(Error::Corrupt("compacted index count mismatch"));}
         for (x,y) in a.indexes.iter().zip(&b.indexes){
-            if x.name!=y.name||x.column!=y.column||x.entries!=y.entries||x.unique!=y.unique||x.distinct_values!=y.distinct_values{return Err(Error::Corrupt("compacted index descriptor mismatch"));}
-            if x.unique{
+            if x.name!=y.name||x.column!=y.column||x.entries!=y.entries||x.unique!=y.unique||x.distinct_values!=y.distinct_values||x.key_kind!=y.key_kind{return Err(Error::Corrupt("compacted index descriptor mismatch"));}
+            if x.key_kind==IndexKeyKind::TextHash{
+                let mut next=Some(0);
+                while let Some(start)=next{
+                    let (xs,xnext)=text_bucket_batch(&mut source.db,source_meta,x,start)?;
+                    let (ys,ynext)=text_bucket_batch(&mut destination.db,dest_meta,y,start)?;
+                    if xs.len()!=ys.len()||xnext!=ynext{return Err(Error::Corrupt("compacted text bucket stream mismatch"));}
+                    for ((kx,px),(ky,py)) in xs.into_iter().zip(ys){
+                        if kx!=ky{return Err(Error::Corrupt("compacted text bucket key mismatch"));}
+                        match (px,py){
+                            (TextBucket::Single(a),TextBucket::Single(b)) if a==b=>{},
+                            (TextBucket::Multi(a),TextBucket::Multi(b)) if a.count==b.count=>{
+                                crate::compact::compare_cursors(source.db.cursor_at(posting_meta(source_meta,a))?,destination.db.cursor_at(posting_meta(dest_meta,b))?)?;
+                            }
+                            _=>return Err(Error::Corrupt("compacted text bucket payload mismatch"))
+                        }
+                    }
+                    next=xnext;
+                }
+            }else if x.unique{
                 crate::compact::compare_cursors(source.db.cursor_at(index_meta(source_meta,x))?,destination.db.cursor_at(index_meta(dest_meta,y))?)?;
             }else{
                 let mut next=Some(0);
@@ -920,8 +1007,14 @@ fn numeric_key(value:&Value,ty:Type)->Result<Option<u64>>{
         _=>Err(Error::Invalid("unique numeric index value type")),
     }
 }
-fn row_key(t:&TableInfo,i:&UniqueIndex,row:Option<&Row>)->Result<Option<u64>>{
-    match row{None=>Ok(None),Some(r)=>numeric_key(&r.values[i.column as usize],t.schema.columns[i.column as usize].data_type)}
+fn index_key(value:&Value,ty:Type)->Result<Option<u64>>{
+    if ty==Type::Text{
+        return match value{Value::Null=>Ok(None),Value::Text(s)=>Ok(Some(text_hash(s))),_=>Err(Error::Invalid("text index value type"))};
+    }
+    numeric_key(value,ty)
+}
+fn row_key(t:&TableInfo,i:&IndexInfo,row:Option<&Row>)->Result<Option<u64>>{
+    match row{None=>Ok(None),Some(r)=>index_key(&r.values[i.column as usize],t.schema.columns[i.column as usize].data_type)}
 }
 fn payload_id(bytes:&[u8])->Result<u64>{
     Ok(u64::from_le_bytes(bytes.try_into().map_err(|_|Error::Corrupt("unique index payload size"))?))
@@ -940,6 +1033,7 @@ fn row_key_batch(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex,start:u64)->Resul
     Ok((keys,if n==INDEX_BATCH{last.and_then(|x|x.checked_add(1))}else{None}))
 }
 fn verify_index(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex)->Result<()>{
+    if i.key_kind==IndexKeyKind::TextHash{return verify_text_index(db,m,t,i);}
     if !i.unique{return verify_postings(db,m,t,i);}
     let actual=if i.root==0{0}else{db.verify_tree(i.root,0,None,None,&mut |_,v|{payload_id(v)?;Ok(())})?.0};
     if actual!=i.entries{return Err(Error::Corrupt("unique index count mismatch"));}
@@ -970,6 +1064,11 @@ fn find_index_owner(db:&mut Db,m:Meta,name:&str)->Result<Option<TableInfo>>{
 fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value)->Result<Option<Row>>{
     let col=t.schema.column_index(column)?;
     let i=t.indexes.iter().find(|i|i.unique&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
+    if i.key_kind==IndexKeyKind::TextHash{
+        let mut out=None;
+        scan_text(db,m,t,column,value,|r|{if out.is_some(){return Err(Error::Corrupt("unique text index duplicate exact value"));}out=Some(r);Ok(true)})?;
+        return Ok(out);
+    }
     let Some(key)=numeric_key(value,t.schema.columns[col].data_type)? else{return Ok(None);};
     let Some(bytes)=db.get_at(index_meta(m,i),key)? else{return Ok(None);};
     let id=payload_id(&bytes)?;
@@ -980,7 +1079,7 @@ fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value)->Resul
 }
 fn unique_range(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let col=t.schema.column_index(column)?;
-    let i=t.indexes.iter().find(|i|i.unique&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
+    let i=t.indexes.iter().find(|i|i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
     let mut next=Some(low);
     if i.root==0||low>high{return Ok(());}
     while let Some(start)=next{
@@ -1044,10 +1143,11 @@ impl RelTx<'_>{
             let name=ident(name)?;
             let mut t=self.find(table)?;
             let col=t.schema.column_index(column)?;
-            if !matches!(t.schema.columns[col].data_type,Type::Integer|Type::Unsigned){return Err(Error::Invalid("unique indexes currently require INTEGER/UNSIGNED"));}
+            let key_kind=match t.schema.columns[col].data_type{Type::Integer|Type::Unsigned=>IndexKeyKind::Numeric,Type::Text=>IndexKeyKind::TextHash,_=>return Err(Error::Invalid("indexes currently require INTEGER/UNSIGNED/TEXT"))};
             if t.indexes.iter().any(|i|i.column as usize==col)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
-            let mut i=IndexInfo{name,column:col as u16,entries:0,distinct_values:0,unique,root:0};
-            if unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}
+            let mut i=IndexInfo{name,column:col as u16,entries:0,distinct_values:0,unique,key_kind,root:0};
+            if key_kind==IndexKeyKind::TextHash{self.build_text(&t,&mut i)?;}
+            else if unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}
             t.indexes.push(i);self.save_table(&t)
         })();
         self.fail(result)
@@ -1069,7 +1169,8 @@ impl RelTx<'_>{
             let name=ident(name)?;
             let mut t=find_index_owner(self.tx.db,self.tx.m,&name)?.ok_or(Error::NotFound)?;
             let pos=t.indexes.iter().position(|i|i.name==name).ok_or(Error::NotFound)?;
-            let mut i=t.indexes[pos].clone();if i.unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}t.indexes[pos]=i;self.save_table(&t)
+            let mut i=t.indexes[pos].clone();if i.key_kind==IndexKeyKind::TextHash{self.build_text(&t,&mut i)?;}
+            else if i.unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}t.indexes[pos]=i;self.save_table(&t)
         })();
         self.fail(result)
     }
@@ -1090,6 +1191,22 @@ impl RelTx<'_>{
                 let mut i=t.indexes[idx].clone();
                 let a=row_key(&t,&i,old.as_ref())?;
                 let b=row_key(&t,&i,row.as_ref())?;
+                if i.key_kind==IndexKeyKind::TextHash{
+                    if let Some(k)=a{check_text_member(self.tx.db,cat,&i,k,id)?;}
+                    if i.unique{
+                        if let Some(ref r)=row{
+                            if let Value::Text(ref value)=r.values[i.column as usize]{
+                                ensure_text_unique(self.tx.db,cat,&t,&i,value,id)?;
+                            }
+                        }
+                    }
+                    if a!=b{
+                        if let Some(k)=a{mutate_text_bucket(&mut self.tx,&mut cat,&mut i,k,Some(id),&[])?;}
+                        if let Some(k)=b{mutate_text_bucket(&mut self.tx,&mut cat,&mut i,k,None,&[id])?;}
+                        t.indexes[idx]=i;
+                    }
+                    continue;
+                }
                 if !i.unique{
                     if let Some(k)=a{check_posting_member(self.tx.db,cat,&i,k,id)?;}
                     if a!=b{
@@ -1262,7 +1379,7 @@ fn visit_posting(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,p:Posting,v
 }
 fn scan_postings(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let col=t.schema.column_index(column)?;
-    let i=t.indexes.iter().find(|i|!i.unique&&i.column as usize==col).ok_or(Error::Invalid("column has no nonunique numeric index"))?;
+    let i=t.indexes.iter().find(|i|!i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no nonunique numeric index"))?;
     let mut next=Some(low);
     while let Some(start)=next{
         let (items,following)=posting_batch(db,m,i,start,high)?;
@@ -1285,4 +1402,230 @@ impl RelTx<'_>{
     pub(crate) fn scan_posting_encoded(&mut self,table:&str,column:&str,lo:u64,hi:u64,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
         let t=self.find(table)?;scan_postings(self.tx.db,self.tx.m,&t,column,lo,hi,visit)
     }
+}
+
+/// Standard RustCrypto BLAKE2b-512 truncated to 64 bits for B+ routing only.
+/// Exact text bytes are always checked in the fetched row. Unit tests reduce
+/// routing width deliberately so collision-handling paths are exercised;
+/// integration/release builds use the full 64-bit routing key.
+fn text_hash(s:&str)->u64{
+    use blake2::{Blake2b512,Digest};
+    let digest=Blake2b512::digest(s.as_bytes());
+    let full=u64::from_le_bytes(digest[..8].try_into().unwrap());
+    #[cfg(test)] { full & 255 }
+    #[cfg(not(test))] { full }
+}
+#[derive(Clone,Copy,Debug)]
+enum TextBucket{Single(u64),Multi(Posting)}
+impl TextBucket{
+    fn count(self)->u64{match self{Self::Single(_)=>1,Self::Multi(p)=>p.count}}
+}
+fn text_bucket_encode(b:TextBucket)->Vec<u8>{
+    match b{
+        TextBucket::Single(id)=>{let mut b=vec![0];b.extend_from_slice(&id.to_le_bytes());b},
+        TextBucket::Multi(p)=>{let mut b=vec![1];b.extend_from_slice(&posting_encode(p));b},
+    }
+}
+fn text_bucket_decode(b:&[u8],m:Meta,index:&IndexInfo)->Result<TextBucket>{
+    match b.first(){
+        Some(0) if b.len()==9=>Ok(TextBucket::Single(payload_id(&b[1..])?)),
+        Some(1) if b.len()==17=>{let p=posting_decode(&b[1..],m,index)?;if p.count<2{return Err(Error::Corrupt("noncanonical text multi bucket"));}Ok(TextBucket::Multi(p))},
+        _=>Err(Error::Corrupt("invalid text hash bucket")),
+    }
+}
+fn text_bucket_for(db:&mut Db,m:Meta,i:&IndexInfo,key:u64)->Result<Option<TextBucket>>{
+    db.get_at(index_meta(m,i),key)?.map(|b|text_bucket_decode(&b,m,i)).transpose()
+}
+fn check_text_member(db:&mut Db,m:Meta,i:&IndexInfo,key:u64,id:u64)->Result<()>{
+    match text_bucket_for(db,m,i,key)?.ok_or(Error::Corrupt("missing text hash bucket"))?{
+        TextBucket::Single(found) if found==id=>Ok(()),
+        TextBucket::Single(_)=>Err(Error::Corrupt("wrong singleton text row ID")),
+        TextBucket::Multi(p)=>{
+            let b=db.get_at(posting_meta(m,p),id)?.ok_or(Error::Corrupt("missing text posting row ID"))?;
+            if b.is_empty(){Ok(())}else{Err(Error::Corrupt("text posting payload not empty"))}
+        }
+    }
+}
+/// Scan a single physical hash bucket. Return only exact UTF-8 equality matches,
+/// not raw hash hits; streaming membership handles collisions without giant lists.
+fn scan_text(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+    let col=t.schema.column_index(column)?;
+    let i=t.indexes.iter().find(|i|i.key_kind==IndexKeyKind::TextHash&&i.column as usize==col).ok_or(Error::Invalid("column has no text equality index"))?;
+    scan_text_index(db,m,t,i,value,visit)
+}
+fn scan_text_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,value:&Value,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+    let col=i.column as usize;
+    let Value::Text(expected)=value else{
+        return if matches!(value,Value::Null){Ok(())}else{Err(Error::Invalid("text equality value required"))};
+    };
+    let key=text_hash(expected);
+    let Some(bucket)=text_bucket_for(db,m,i,key)? else{return Ok(());};
+    match bucket{
+        TextBucket::Single(id)=>{
+            let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("missing text singleton row"))?;
+            let r=decode_row(&t.schema,id,&b)?;
+            if row_key(t,i,Some(&r))?!=Some(key){return Err(Error::Corrupt("text singleton hash mismatch"));}
+            if matches!(&r.values[col],Value::Text(s) if s==expected){visit(r)?;}
+        }
+        TextBucket::Multi(p)=>{
+            visit_posting(db,m,t,i,key,p,&mut|r|{
+                if matches!(&r.values[col],Value::Text(s) if s==expected){visit(r)}else{Ok(true)}
+            })?;
+        }
+    }
+    Ok(())
+}
+fn ensure_text_unique(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,word:&str,id:u64)->Result<()>{
+    let mut duplicate=false;
+    scan_text_index(db,m,t,i,&Value::Text(word.to_owned()),|r|{
+        if r.id!=id{duplicate=true;Ok(false)}else{Ok(true)}
+    })?;
+    if duplicate{Err(Error::Exists)}else{Ok(())}
+}
+/// Mutate collision-safe hash bucket, representing one matching row inline.
+/// Promote to a separate posting tree only for duplicates/collisions; demote
+/// after deletion to one row. All full 64-bit row IDs preserved.
+fn mutate_text_bucket(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:Option<u64>,adds:&[u64])->Result<()>{
+    let before=text_bucket_for(tx.db,*cat,i,key)?;
+    let after=match before{
+        None=>{
+            if remove.is_some()||adds.is_empty(){return Err(Error::Corrupt("missing text bucket for mutation"));}
+            if adds.len()==1{Some(TextBucket::Single(adds[0]))}else{
+                tx.m=Meta{root:0,count:0,..*cat};
+                tx.bulk_load_sorted(adds.iter().map(|id|Ok((*id,[0u8;0]))))?;
+                Some(TextBucket::Multi(Posting{root:tx.m.root,count:tx.m.count}))
+            }
+        }
+        Some(TextBucket::Single(id))=>{
+            if remove.is_some_and(|x|x!=id){return Err(Error::Corrupt("wrong text singleton removed"));}
+            let mut ids=Vec::with_capacity(adds.len()+1);
+            if remove.is_none(){ids.push(id);}
+            ids.extend_from_slice(adds);ids.sort_unstable();
+            if ids.windows(2).any(|x|x[0]==x[1]){return Err(Error::Corrupt("duplicate posting row ID"));}
+            match ids.len(){0=>None,1=>Some(TextBucket::Single(ids[0])),_=>{
+                tx.m=Meta{root:0,count:0,..*cat};
+                tx.bulk_load_sorted(ids.into_iter().map(|r|Ok((r,[0u8;0]))))?;
+                Some(TextBucket::Multi(Posting{root:tx.m.root,count:tx.m.count}))
+            }}
+        }
+        Some(TextBucket::Multi(p))=>{
+            tx.m=posting_meta(*cat,p);
+            if let Some(id)=remove{
+                let old=tx.get(id)?.ok_or(Error::Corrupt("text posting missing removed ID"))?;
+                if !old.is_empty()||!tx.delete(id)?{return Err(Error::Corrupt("text posting delete invalid"));}
+            }
+            for id in adds{tx.insert(*id,&[])?;}
+            tx.flush_staged()?;
+            match tx.m.count{
+                0=>{
+                    if tx.m.root!=0{tx.db.walk(tx.m.root,tx.m.pages,0,0,u64::MAX,&mut|_,_|Err(Error::Corrupt("text posting count mismatch")))?;}
+                    None
+                },
+                1=>{let mut found=None;tx.db.walk(tx.m.root,tx.m.pages,0,0,u64::MAX,&mut |id,b|{if !b.is_empty()||found.is_some(){return Err(Error::Corrupt("text posting singleton count/payload mismatch"));}found=Some(id);Ok(true)})?;
+                    Some(TextBucket::Single(found.ok_or(Error::Corrupt("text posting singleton missing"))?))},
+                _=>Some(TextBucket::Multi(Posting{root:tx.m.root,count:tx.m.count})),
+            }
+        }
+    };
+    cat.pages=tx.m.pages;
+    tx.m=index_meta(*cat,i);
+    match after{Some(b)=>tx.put(key,&text_bucket_encode(b))?,None=>{if !tx.delete(key)?{return Err(Error::Corrupt("missing text bucket delete"));}}}
+    tx.flush_staged()?;
+    i.root=tx.m.root;i.distinct_values=tx.m.count;
+    i.entries=i.entries.checked_sub(u64::from(remove.is_some())).and_then(|n|n.checked_add(adds.len() as u64)).ok_or(Error::Corrupt("text index entry count overflow"))?;
+    cat.pages=tx.m.pages;tx.m=*cat;Ok(())
+}
+impl RelTx<'_>{
+    fn build_text(&mut self,t:&TableInfo,i:&mut IndexInfo)->Result<()>{
+        let source=self.tx.m;let mut cat=source;
+        i.root=0;i.entries=0;i.distinct_values=0;
+        self.tx.m=index_meta(cat,i);
+        let mut next=Some(0);
+        while let Some(start)=next{
+            let(keys,following)=row_key_batch(self.tx.db,source,t,i,start)?;
+            let mut groups=std::collections::BTreeMap::<u64,Vec<u64>>::new();
+            for (k,id) in keys{groups.entry(k).or_default().push(id);}
+            for (key,ids) in groups{
+                // Common singleton path keeps parent tree in ordinary bounded COW
+                // staging across keys; no per-value 4 KiB posting page.
+                if ids.len()==1&&self.tx.get(key)?.is_none(){
+                    self.tx.insert(key,&text_bucket_encode(TextBucket::Single(ids[0])))?;
+                    i.entries=i.entries.checked_add(1).ok_or(Error::Corrupt("text index count overflow"))?;
+                    continue;
+                }
+                self.tx.flush_staged()?;i.root=self.tx.m.root;i.distinct_values=self.tx.m.count;cat.pages=self.tx.m.pages;self.tx.m=cat;
+                if i.unique{
+                    // Actual hash collision or duplicate; check exact text, not hash.
+                    for id in ids{
+                        let b=self.tx.db.get_at(table_meta(source,t),id)?.ok_or(Error::Corrupt("missing text build row"))?;
+                        let r=decode_row(&t.schema,id,&b)?;
+                        let Value::Text(ref word)=r.values[i.column as usize] else{return Err(Error::Corrupt("text build value type"));};
+                        ensure_text_unique(self.tx.db,cat,t,i,word,id)?;
+                        mutate_text_bucket(&mut self.tx,&mut cat,i,key,None,&[id])?;
+                    }
+                }else{
+                    mutate_text_bucket(&mut self.tx,&mut cat,i,key,None,&ids)?;
+                }
+                self.tx.m=index_meta(cat,i);
+            }
+            next=following;
+        }
+        self.tx.flush_staged()?;i.root=self.tx.m.root;i.distinct_values=self.tx.m.count;
+        self.tx.m=Meta{pages:self.tx.m.pages,..cat};Ok(())
+    }
+    pub(crate) fn scan_text_eq(&mut self,table:&str,column:&str,value:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.find(table)?;scan_text(self.tx.db,self.tx.m,&t,column,value,visit)
+    }
+}
+impl RelDb{
+    /// Exact UTF-8 byte equality, no Unicode normalization or text ordering.
+    pub fn scan_text_eq(&mut self,table:&str,column:&str,value:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.table(table)?;let m=self.db.m;scan_text(&mut self.db,m,&t,column,value,visit)
+    }
+}
+fn text_bucket_batch(db:&mut Db,m:Meta,i:&IndexInfo,start:u64)->Result<(Vec<(u64,TextBucket)>,Option<u64>)>{
+    let mut list=Vec::with_capacity(INDEX_BATCH);
+    if i.root!=0{db.walk(i.root,m.pages,0,start,u64::MAX,&mut|key,b|{
+        list.push((key,text_bucket_decode(b,m,i)?));Ok(list.len()<INDEX_BATCH)
+    })?;}
+    let next=if list.len()==INDEX_BATCH{list.last().and_then(|(k,_)|k.checked_add(1))}else{None};
+    Ok((list,next))
+}
+fn verify_text_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo)->Result<()>{
+    let distinct=if i.root==0{0}else{db.verify_tree(i.root,0,None,None,&mut |_,b|{text_bucket_decode(b,m,i)?;Ok(())})?.0};
+    if distinct!=i.distinct_values{return Err(Error::Corrupt("text bucket count mismatch"));}
+    let mut total=0u64;let mut next=Some(0);
+    while let Some(start)=next{
+        let (items,following)=text_bucket_batch(db,m,i,start)?;
+        for (_,bucket) in items{
+            if let TextBucket::Multi(p)=bucket{
+                let n=db.verify_tree(p.root,0,None,None,&mut|_,b|if b.is_empty(){Ok(())}else{Err(Error::Corrupt("text posting payload not empty"))})?.0;
+                if n!=p.count{return Err(Error::Corrupt("text posting count mismatch"));}
+            }
+            total=total.checked_add(bucket.count()).ok_or(Error::Corrupt("text index total count overflow"))?;
+        }
+        next=following;
+    }
+    if total!=i.entries{return Err(Error::Corrupt("text index entry count mismatch"));}
+    let mut count=0u64;let mut next=Some(0);
+    while let Some(start)=next{
+        let (keys,following)=row_key_batch(db,m,t,i,start)?;
+        for (key,id) in keys{
+            check_text_member(db,m,i,key,id)?;
+            if i.unique{
+                // Singleton is already proven; rare collisions require exact comparison
+                // against other members. Bounded streaming, no whole bucket strings.
+                if matches!(text_bucket_for(db,m,i,key)?,Some(TextBucket::Multi(_))){
+                    let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("missing text integrity row"))?;
+                    let r=decode_row(&t.schema,id,&b)?;
+                    let Value::Text(ref word)=r.values[i.column as usize] else{return Err(Error::Corrupt("text integrity value type"));};
+                    match ensure_text_unique(db,m,t,i,word,id){Err(Error::Exists)=>return Err(Error::Corrupt("duplicate exact text in unique index")),x=>x?,}
+                }
+            }
+            count=count.checked_add(1).ok_or(Error::Corrupt("text index count overflow"))?;
+        }
+        next=following;
+    }
+    if count!=total{return Err(Error::Corrupt("text index extra entries"));}
+    Ok(())
 }

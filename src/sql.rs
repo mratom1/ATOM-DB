@@ -513,7 +513,7 @@ fn validate_filter(schema: &Schema, f: &Option<Filter>) -> Result<()> {
     }
 }
 #[derive(Debug)]
-enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>),PostingEq(String,String,Option<u64>),PostingRange(String,String,Option<(u64,u64)>)}
+enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>),PostingEq(String,String,Option<u64>),PostingRange(String,String,Option<(u64,u64)>),TextEq(String,String,Value)}
 fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool,order_by_id:bool)->Result<Plan>{
     if count&&filter.is_none(){return Ok(Plan::MetadataCount);}
     match filter{
@@ -522,7 +522,8 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
             let idx=t.schema.column_index(c)?;
             if let Some(i)=t.indexes.iter().find(|i|i.column as usize==idx){
                 let ty=t.schema.columns[idx].data_type;let v=l.typed(ty)?;
-                if i.unique{Ok(Plan::UniqueEq(i.name.clone(),c.clone(),v))}
+                if i.key_kind==crate::relational::IndexKeyKind::TextHash{Ok(Plan::TextEq(i.name.clone(),c.clone(),v))}
+                else if i.unique{Ok(Plan::UniqueEq(i.name.clone(),c.clone(),v))}
                 else{let key=if matches!(v,Value::Null){None}else{Some(crate::relational::encode_index_bound(&v,ty)?)};Ok(Plan::PostingEq(i.name.clone(),c.clone(),key))}
             }else{Ok(Plan::Scan)}
         }
@@ -542,7 +543,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
     }
 }
 fn plan_label(p:&Plan)->String{
-    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}")}
+    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}")}
 }
 fn execute(
     tx: &mut RelTx<'_>,
@@ -660,6 +661,7 @@ fn execute(
                 Plan::UniqueRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_unique_encoded(&table,&column,lo,hi,&mut visit)?;}},
                 Plan::PostingEq(_,column,key)=>{if let Some(k)=key{tx.scan_posting_encoded(&table,&column,k,k,&mut visit)?;}},
                 Plan::PostingRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_posting_encoded(&table,&column,lo,hi,&mut visit)?;}},
+                Plan::TextEq(_,column,value)=>tx.scan_text_eq(&table,&column,&value,&mut visit)?,
                 Plan::Scan=>tx.scan(&table,0,u64::MAX,&mut visit)?,
             }
             if count {

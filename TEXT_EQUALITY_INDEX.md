@@ -1,0 +1,30 @@
+# Persistent exact UTF-8 text equality hash index (development)
+ATOM DB 0.4.0 remains the independent Rust page/COW database. New index supports exact TEXT equality for dictionary-like use including Myanmar Unicode. It is a persistent hash-routed B+ tree, not an ordered text B+ tree and not a full-text search engine.
+
+## Routing, exactness and compatibility
+Use pinned RustCrypto BLAKE2b-512, first 8 digest bytes interpreted little-endian as u64 routing key. This is only routing, not cryptographic integrity; database AEAD/CRC controls unchanged. Every hash hit fetches the original table row, validates its hash matches the bucket, then compares the actual complete UTF-8 string bytes to the requested value. Hash collisions cannot produce false positives or a false unique conflict. No Unicode normalization, case folding, collation/prefix or lexical ordering is implied: canonically equivalent but binary-distinct strings remain distinct. Applications can normalize separately. NULL omitted; multiple NULL values permitted.
+
+Per indexed table marker ATCAT005 extends the previous mixed ATCAT004 descriptor with u8 key kind after existing distinct count (0 numeric order, 1 text hash). All fields LE. Native v2 header and ATOMENC1 encrypted backing unchanged; ATCAT002/003/004 records remain readable and unchanged when no text index is present. Old readers reject ATCAT005 descriptor on decode, not necessarily at native v2 open: do not use old binary to write the newer indexed DB. After last text index removed, descriptor returns to ATCAT004/003/002 according to remaining indexes. Index names globally unique, one per supported column. For TEXT hash descriptors, distinct_values counts physical hash buckets, not distinct UTF-8 strings (collisions can share bucket). A unique text index can have more entries than hash buckets due to legitimate collisions.
+
+Main B+ leaf payload:
+- Tag 0, exact 9 bytes: u8 zero then full u64 row ID (inline singleton).
+- Tag 1, exact 17 bytes: u8 one then u64 posting root, u64 posting count (at least 2). Posting B+ keys full u64 row IDs, payload empty. Root precedes parent index root and lies within committed pages; bounded 1024-ID traversal across pages.
+No unbounded collision vector or truncation of row ID. Ordinary dictionary-like unique value uses inline singleton, not separate page per word; duplicate/nonunique or collision values promote to posting tree, deletion down to one demotes back to singleton and obsolete pages await compaction. Parent B+ tree uses immutable pages and checked 64-bit root/offset arithmetic.
+Text build groups bounded 1024-row batches. Common previously unseen singleton path inserts into existing transaction's bounded parent COW staging rather than allocating/flushing a posting page per word. Collision/duplicate buckets maintain posting tree. High write amplification is possible under duplicate-heavy workloads; no claim of optimal construction or strict process RSS.
+
+## SQL / API
+    CREATE INDEX ix_word ON words(word);
+    CREATE UNIQUE INDEX ix_unique_word ON unique_words(word);
+    EXPLAIN SELECT meaning FROM words WHERE word='မြန်မာ';
+    SELECT meaning FROM words WHERE word='မြန်မာ';
+    REINDEX ix_word;
+    DROP INDEX ix_word;
+
+Rule-based selector and EXPLAIN share actual TEXT HASH B+ EQUALITY LOOKUP path. Hash bucket lookup plus exact row comparison, full row IDs sorted within bucket; equality can support LIMIT and ORDER BY id. Prefix LIKE and IS NULL follow existing table scan; lexical text range operators are explicitly unsupported. No ordered text index or substring search claim. Prepared typed value bindings work unchanged. Rust RelDb::scan_text_eq(table,column,&Value::Text(...),visitor), RelDb::lookup_unique on unique text index. IndexInfo key_kind identifies Numeric versus TextHash, unique flag and bucket/entry counts.
+
+INSERT/UPDATE/DELETE and index maintenance publish atomically with COW table/catalog roots. Unique text build/update checks exact text in candidate bucket, ignoring same row ID and allowing different colliding strings. Updates changing text but retaining the same hash still check uniqueness against actual value; postings do not need movement when hash unchanged. Errors poison whole transaction. Non-null index count, bucket count, posting structure and total membership checked. For unique text collision bucket, compare exact texts by streaming rows, with bounded memory; worst-case maliciously large collision group may require quadratic comparison work (no resource guarantee). No automatic attempt/destruction behavior.
+
+## Full verification and encrypted lifecycle
+Integrity check traverses actual B+ and posting structures (page checksums and AEAD in protected DBs), checks bucket descriptor sizes/counts, verifies each non-null table row belongs to specific hash bucket/member and checks cardinality so extra/missing memberships fail. Unique text real collision groups additionally check actual complete string uniqueness; no false uniqueness from hash alone. Query validates actual row key; whole integrity check detects missing mappings/extras. Encrypted backup/restore retain native bytes and indexes with full integrity validation. Encrypted compaction and selected-generation recovery pack each text collision posting tree and outer hash descriptors, preserving singleton IDs and comparing every bucket's logical membership and all table byte values exactly before publication. No plaintext staging.
+
+Forced collision unit testing deliberately reduces routing to 8 bits in the unit-test-only executable (test seam, never production build) to obtain multiple different Burmese strings at the same hash. It exercises unique creation, distinct colliding text accepted, duplicate actual string rejected, same-hash updates, nonunique exact results and encrypted compaction. Release integration and benchmarks run normal full 64-bit routing. No production security or billion-record text-index claim, no composite index or string range/collation, full-text search, cost-based optimizer, WAL/MVCC/server/distribution. See TEXT_INDEX_TEST_REPORT.md for executed evidence.

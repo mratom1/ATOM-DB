@@ -39,3 +39,5 @@ fn insert(db: &mut RelDb) -> atomdb::Result<()> {
 The example value containing quotes/SQL is stored as data, not executed. This provides an injection-safe value binding API; do not build untrusted SQL identifiers or fragments through string interpolation.
 
 Numeric unique secondary B+ indexes now supported: CREATE UNIQUE INDEX name ON table(column), DROP INDEX name, REINDEX name, EXPLAIN SELECT. SQL equality and numeric single-column comparisons (<, <=, >, >=) use indexed lookup/range when appropriate; explicit ORDER BY id on secondary range uses table scan to preserve order. See UNIQUE_NUMERIC_INDEX.md. CREATE INDEX now supports nonunique numeric posting trees; see NONUNIQUE_NUMERIC_INDEX.md. Other secondary index types remain unsupported.
+
+CREATE INDEX and CREATE UNIQUE INDEX also support TEXT exact UTF-8 hash equality with actual row verification (TEXT HASH B+ EQUALITY LOOKUP plan). Text prefix LIKE remains a scan; lexical range unsupported. No normalization/collation or ordered text search implied. See TEXT_EQUALITY_INDEX.md.

@@ -83,3 +83,10 @@ Linux 1M exact indexed mappings and 64 comparisons: scan P95 313,873.300us vs in
 Linux 100k encrypted rows, 80k hot-value duplicates and 128 other groups; 32 selective queries, exact 5,001 matches compared to forced scans; hot 80,000 posting streamed, full 100,000 mappings verified. Forced scan P95 136,088.896us vs posting P95 6,233.075us; index build 4.464847s and full check .247258s. Measured high COW build overhead: physical 9,686,472→170,738,176 bytes, packed encrypted compaction 12,197,024 bytes in 2.236081s, all 100k verified. One synthetic run; see NONUNIQUE_INDEX_TEST_REPORT.md and nonunique_index_bench example.
 
 Windows same encrypted 100k skew test: build 1.585824s, check 0.150281s, 80k streamed hot group 0.106868s, forced scan P95 90,356us vs posting 2,332.4us, packed compaction 1.436273s. Exact 5,001 selective matches and all 100,000 values verified; same physical sizes as Linux.
+
+## Exact UTF-8 encrypted text hash equality benchmark
+Linux 100k synthetic Myanmar dictionary-like text rows verified, 64 exact forced-scan versus text-hash lookup comparisons. Scan P95 119,631.878us vs text hash P95 337.313us, index build 2.722440s. Encrypted physical bytes pre-index 14,347,744→indexed 19,120,688→packed 17,730,992; compaction 2.690397s. All 100k mappings checked, no production guarantee. See TEXT_INDEX_TEST_REPORT.md.
+
+Windows actual encrypted text equality 1M: exact all million entries and 64 comparisons, P95 forced scan 537,709.3us vs hash 102.9us, index build 40.665103s, physical 143,208,960→2,931,133,528→176,971,128 bytes after verified compaction (38.044280s). Substantial COW index-build amplification remains a measured optimization target.
+
+Linux tmpfs 1M encrypted text equality exact all million entries and 64 comparisons, P95 forced scan 1,387,431.048us vs hash 1,904.948us; index build 93.652994s, full check 49.879107s, verified compaction 96.457558s, identical physical sizes to Windows. tmpfs is not persistent disk durability evidence.

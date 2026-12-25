@@ -33,3 +33,6 @@ Unindexed ATCAT002 descriptors retain exact previous bytes. Numeric unique index
 
 ## Numeric posting-index descriptors (ATCAT004)
 Mixed/nonunique index tables use distinct explicit descriptor marker ATCAT004 (ATCAT002 and unique-only ATCAT003 unchanged). Outer numeric B+ values are 16-byte posting root/count; posting B+ keys are full u64 row IDs and payload empty. See NONUNIQUE_NUMERIC_INDEX.md for exact layout, authentication and compatibility.
+
+## Text equality indexed descriptor ATCAT005
+TEXT hash indexes extend existing indexed descriptor with key kind; native v2 and older ATCAT002/003/004 retain exact formats. BLAKE2b-512 truncated routing, inline singleton full row ID and separate persistent collision/duplicate posting B+ trees. Exact row UTF-8 byte verification; no ordered text index. See TEXT_EQUALITY_INDEX.md for format and lifecycle.
