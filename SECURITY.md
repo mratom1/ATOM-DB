@@ -24,3 +24,5 @@ Native ABI is not a sandbox: invalid foreign pointers, data races, caller proces
 
 ## Externally trusted rollback anchor
 Optional exact committed encrypted checkpoint verification implemented: BLAKE2b-512 streaming ciphertext digest plus identity/generation/physical boundary; detects whole-file and same-location ciphertext replay if external anchor remains trusted. Not automatic external trust storage, not atomic cross-system advancement. See ROLLBACK_ANCHOR.md and its test report.
+
+Authenticated write-ahead raw COW intent journal uses XChaCha20-Poly1305 with distinct AAD and fresh random nonce, prior/next generation identity and exact appended ciphertext digest. Unix durable ordering and explicit new-file recovery tested; trusted directory required; deletion/whole-file rollback requires external trust policy. See ENCRYPTED_COMMIT_JOURNAL.md.

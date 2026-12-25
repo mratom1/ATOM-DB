@@ -196,6 +196,38 @@ impl Backing {
     }
     pub(crate) fn raw(&self)->&File{match self{Self::Plain(f)=>f,Self::Encrypted(f)=>&f.file}}
     pub(crate) fn encrypted(&self)->bool{matches!(self,Self::Encrypted(_))}
+    /// Journal domain uses the authenticated database identity and a distinct
+    /// AAD label. Each journal encryption draws a fresh random XChaCha nonce.
+    pub(crate) fn journal_header(&self)->Result<[u8;32]>{
+        match self{
+            Self::Encrypted(f)=>{
+                let mut h=[0;32];h[..8].copy_from_slice(b"ATOMJNL1");h[8..24].copy_from_slice(&f.identity);
+                h[24..28].copy_from_slice(&(f.mode as u32).to_le_bytes());h[28..32].copy_from_slice(&f.ps.to_le_bytes());Ok(h)
+            },
+            _=>Err(Error::Invalid("encrypted journal requires encrypted backing")),
+        }
+    }
+    pub(crate) fn journal_boundary(&self,pages:u64)->Result<u64>{
+        match self{Self::Encrypted(f)=>checked_add(PAGE_BASE,checked_mul(pages,f.ps as u64+OVERHEAD)?),_=>Err(Error::Invalid("encrypted journal requires encrypted backing"))}
+    }
+    pub(crate) fn seal_journal(&self,body:&[u8])->Result<Vec<u8>>{
+        let Self::Encrypted(f)=self else{return Err(Error::Invalid("encrypted journal requires encrypted backing"));};
+        if f.recovery_read_only{return Err(Error::Invalid("recovery backing cannot write journal"));}
+        let header=self.journal_header()?;
+        let mut nonce=[0;24];random(&mut nonce)?;
+        let mut encrypted=Zeroizing::new(body.to_vec());
+        let tag=f.cipher.encrypt_in_place_detached(XNonce::from_slice(&nonce),&header,&mut encrypted).map_err(|_|crypto_error())?;
+        let mut out=Vec::with_capacity(32+24+encrypted.len()+16);
+        out.extend_from_slice(&header);out.extend_from_slice(&nonce);out.extend_from_slice(&encrypted);out.extend_from_slice(&tag);Ok(out)
+    }
+    pub(crate) fn open_journal(&self,bytes:&[u8],body_len:usize)->Result<Zeroizing<Vec<u8>>>{
+        let Self::Encrypted(f)=self else{return Err(Error::Invalid("encrypted journal requires encrypted backing"));};
+        let header=self.journal_header()?;
+        if bytes.len()!=32+24+body_len+16||bytes[..32]!=header{return Err(Error::Corrupt("journal identity/format mismatch"));}
+        let mut body=Zeroizing::new(bytes[56..56+body_len].to_vec());
+        f.cipher.decrypt_in_place_detached(XNonce::from_slice(&bytes[32..56]),&header,&mut body,Tag::from_slice(&bytes[56+body_len..])).map_err(|_|Error::Corrupt("encrypted journal authentication failed"))?;
+        Ok(body)
+    }
     pub(crate) fn anchor_metadata(&self,pages:u64)->Result<([u8;16],u64)>{
         match self{
             Self::Encrypted(f) if !f.recovery_read_only=>Ok((f.identity,checked_add(PAGE_BASE,checked_mul(pages,f.ps as u64+OVERHEAD)?)?)),

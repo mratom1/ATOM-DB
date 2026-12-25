@@ -46,3 +46,5 @@ Java/Kotlin JNI source package at sdk/android, see its README and JNI_SDK_TEST_R
 Trusted rollback anchors now support exact encrypted checkpoint verification (Rust API / standalone CLI). See ROLLBACK_ANCHOR.md; independently trusted token required.
 
 Shared immutable raw/relational snapshots with serialized writers and bounded streamed table scans are now available in Rust. See SNAPSHOT_ISOLATION.md and test report.
+
+Optional raw encrypted commit-intent journal available on Unix with verified explicit NEW-file recovery. See ENCRYPTED_COMMIT_JOURNAL.md and tests. Ordinary COW remains compatible.

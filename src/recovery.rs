@@ -36,6 +36,8 @@ pub struct RecoveryInspection{
     pub page_size:u32,
     pub physical_bytes:u64,
     pub headers:[HeaderInspection;2],
+    /// Pending journal may contain a newer intended commit than these headers.
+    pub pending_journal:bool,
 }
 #[derive(Debug,Clone,Copy)]
 pub struct RecoveryReport{
@@ -47,7 +49,7 @@ pub struct RecoveryReport{
     pub possible_later_commit_loss:bool,
     pub copy:EncryptedCompactReport,
 }
-fn inspect_file(file:&mut Backing,mode:DatabaseMode)->Result<(RecoveryInspection,[Option<Meta>;2])>{
+pub(crate) fn inspect_file(file:&mut Backing,mode:DatabaseMode)->Result<(RecoveryInspection,[Option<Meta>;2])>{
     let page_size=file.expected_page_size().ok_or(Error::Invalid("encrypted recovery envelope required"))?;
     let logical_len=file.logical_len()?;
     let physical_bytes=file.physical_len()?;
@@ -75,19 +77,21 @@ fn inspect_file(file:&mut Backing,mode:DatabaseMode)->Result<(RecoveryInspection
         item.status=HeaderStatus::Candidate;
         candidates[slot]=Some(m);
     }
-    Ok((RecoveryInspection{mode,page_size,physical_bytes,headers:slots},candidates))
+    Ok((RecoveryInspection{mode,page_size,physical_bytes,headers:slots,pending_journal:false},candidates))
 }
 /// Authenticates the envelope and examines each header slot independently under
 /// an exclusive read-only source lock. No snapshot is automatically selected.
 pub fn inspect(source:impl AsRef<Path>,mode:DatabaseMode,password:&[u8],key:Option<&[u8;32]>)->Result<RecoveryInspection>{
     let mut file=Backing::open_encrypted_recovery(source.as_ref(),mode.native(),password,key)?;
-    let (report,_)=inspect_file(&mut file,mode)?;
+    let (mut report,_)=inspect_file(&mut file,mode)?;
+    report.pending_journal=crate::journal::pending_exists(source.as_ref())?;
     Ok(report)
 }
 fn selected(source:&Path,mode:DatabaseMode,password:&[u8],key:Option<&[u8;32]>,generation:u64)
     ->Result<(Db,RecoveryInspection,bool)>{
     let mut file=Backing::open_encrypted_recovery(source,mode.native(),password,key)?;
-    let (inspection,candidates)=inspect_file(&mut file,mode)?;
+    let (mut inspection,candidates)=inspect_file(&mut file,mode)?;
+    inspection.pending_journal=crate::journal::pending_exists(source)?;
     // Require the caller's explicit generation. Identical initial generation-0
     // headers are equivalent; parity makes other duplicate generations invalid.
     let mut matching=candidates.iter().flatten().filter(|m|m.generation==generation);
@@ -97,7 +101,7 @@ fn selected(source:&Path,mode:DatabaseMode,password:&[u8],key:Option<&[u8;32]>,g
             return Err(Error::Corrupt("ambiguous selected generation"));
         }
     }
-    let possible_loss=inspection.headers.iter().any(|h|h.status!=HeaderStatus::Candidate||h.generation.is_some_and(|g|g>generation));
+    let possible_loss=inspection.pending_journal||inspection.headers.iter().any(|h|h.status!=HeaderStatus::Candidate||h.generation.is_some_and(|g|g>generation));
     // Never expose this internal source as a public mutable Db. The OS handle
     // is read-only, Backing rejects writes, and header_degraded blocks Tx.
     let db=Db{

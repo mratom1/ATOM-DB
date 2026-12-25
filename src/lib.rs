@@ -188,7 +188,7 @@ fn unlock_file(file: &File) -> io::Result<()> {
 fn valid_page_size(ps: u32) -> bool {
     matches!(ps, 4096 | 8192 | 16384 | 32768 | 65536)
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Meta {
     version: u32,
     generation: u64,
@@ -444,6 +444,7 @@ impl Db {
     }
     fn create_encrypted_mode(path:impl AsRef<Path>,page_size:u32,version:u32,password:&[u8],key_file:Option<&[u8;32]>) ->Result<Self>{
         if !valid_page_size(page_size)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid page size or password length"));}
+        journal::ensure_no_pending(path.as_ref())?;
         let file=Backing::create_encrypted(path.as_ref(),version,page_size,password,key_file)?;
         Self::create_on(file,page_size,version)
     }
@@ -505,7 +506,10 @@ impl Db {
         Ok(())
     }
     fn open_encrypted_mode(path:impl AsRef<Path>,version:u32,password:&[u8],key_file:Option<&[u8;32]>)->Result<Self>{
-        Self::open_on(Backing::open_encrypted(path.as_ref(),version,password,key_file)?,version)
+        let path=path.as_ref();
+        let backing=Backing::open_encrypted(path,version,password,key_file)?;
+        journal::ensure_no_pending(path)?;
+        Self::open_on(backing,version)
     }
     fn open_on(mut file:Backing,version:u32)->Result<Self>{
         let mut b = vec![0; HEADER_SLOT as usize];
@@ -1366,7 +1370,9 @@ impl Tx<'_> {
     /// Drop or explicitly roll back: no commit header is published.
     pub fn rollback(self) {}
     /// Data sync precedes publishing the alternate checksummed superblock.
-    pub fn commit(mut self) -> Result<()> {
+    pub fn commit(self) -> Result<()> {self.commit_impl(None)}
+    pub(crate) fn commit_journal(self,path:&Path)->Result<()>{self.commit_impl(Some(path))}
+    fn commit_impl(mut self,journal_path:Option<&Path>) -> Result<()> {
         if self.failed {
             return Err(Error::Invalid("failed transaction"));
         }
@@ -1382,12 +1388,21 @@ impl Tx<'_> {
             .ok_or(Error::Invalid("generation exhausted"))?;
         self.db.poisoned = true;
         self.db.file.sync_data()?;
+        if let Some(path)=journal_path {
+            #[cfg(test)] journal::crash_at("before_intent");
+            journal::write_intent(&self.db.file,self.db.m,self.m,path)?;
+            #[cfg(test)] journal::crash_at("after_intent");
+        }
         self.db
             .file
             .seek(SeekFrom::Start((self.m.generation % 2) * HEADER_SLOT))?;
         self.db.file.write_all(&encode_header(self.m))?;
         self.db.file.sync_all()?;
         self.db.m = self.m;
+        if let Some(path)=journal_path {
+            #[cfg(test)] journal::crash_at("after_header");
+            journal::clear_committed(path)?;
+        }
         self.db.poisoned = false;
         self.db.header_degraded = false;
         Ok(())
@@ -1510,3 +1525,4 @@ impl PackedBuilder {
 pub mod ffi;
 pub mod rollback_anchor;
 pub mod snapshot;
+pub mod journal;

@@ -96,3 +96,6 @@ Linux tmpfs synthetic raw 100k and 1M, 4KiB pages, 64B sorted records, exact all
 
 ## Shared immutable snapshot benchmark
 Encrypted raw 100k/1M tmpfs synthetic rows, concurrent writer 1000 updates/1000 deletes/1 insert committed between old reader batches. Exact all old 100k/1M and current 99,001/999,001 values. Writer .010113/.010378s; old scan incl writer .091945/.940737s; new scan .075526/.972031s; retained physical growth 198,528 B each. One run, no physical disk proof. See SNAPSHOT_TEST_REPORT.md.
+
+## Optional encrypted commit-intent journal benchmark
+Paired same engine encrypted raw 100k/1M rows (100 commits, batches 1000/10000), tmpfs, all syncs enabled, exact all values compared. COW .642815/6.928371s vs journal .824506/10.171551s; physical sizes identical 19,339,896/182,579,544 B, no pending sidecar after success. See ENCRYPTED_COMMIT_JOURNAL_TEST_REPORT.md. Not physical disk proof.

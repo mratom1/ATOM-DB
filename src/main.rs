@@ -154,7 +154,7 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
     let cmd = arg(a, 1)?;
     if cmd == "help" || cmd == "--help" {
         println!(
-            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nanchor-capture FILE\nrel-anchor-capture FILE\nanchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\nrel-anchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
+            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\njournal-create FILE [PAGE_SIZE]\njournal-put FILE KEY UTF8_VALUE\njournal-delete FILE KEY\njournal-inspect FILE\njournal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nanchor-capture FILE\nrel-anchor-capture FILE\nanchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\nrel-anchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
         );
         return Ok(());
     }
@@ -188,6 +188,32 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
             };
             println!("{result:#?}");
         }
+        "journal-create" => {
+            let s=live.ok_or(invalid("encrypted prefix required"))?;
+            let ps=a.get(3).map(|v|v.parse::<u32>().map_err(|_|invalid("invalid page size"))).transpose()?.unwrap_or(4096);
+            let _db=atomdb::journal::JournalDb::create(file,ps,&s.password,s.key())?;
+            println!("created encrypted raw journal-capable database; journal opt-in per transaction");
+        }
+        "journal-put" | "journal-delete" => {
+            let s=live.ok_or(invalid("encrypted prefix required"))?;
+            let mut db=atomdb::journal::JournalDb::open(file,&s.password,s.key())?;
+            let key=num(a.get(3))?;
+            if cmd=="journal-put"{db.put(key,arg(a,4)?.as_bytes())?;}else{db.delete(key)?;}
+            println!("committed with authenticated intent journal");
+        }
+        "journal-inspect" => {
+            let s=live.ok_or(invalid("encrypted prefix required"))?;
+            let r=atomdb::journal::inspect(file,&s.password,s.key())?;
+            println!("previous_generation={} intended_generation={} records={} state={:?}",r.previous_generation,r.intended_generation,r.records,r.state);
+            println!("Read-only inspection; explicit journal-recover to NEW_FILE required, no source changes.");
+        }
+        "journal-recover" => {
+            let s=live.ok_or(invalid("encrypted prefix required"))?;
+            let dest=arg(a,3)?;let generation=num(a.get(4))?;
+            let output=Secrets::read(arg(a,5)?,a.get(6).map(String::as_str))?;
+            let r=atomdb::journal::recover_raw(file,dest,generation,&s.password,s.key(),&output.password,output.key())?;
+            println!("recovered intended generation={} exact records={} into NEW encrypted file; source and journal unchanged",r.inspection.intended_generation,r.copy.records);
+        }
         "anchor-capture" | "rel-anchor-capture" => {
             if live.is_none(){return Err(invalid("encrypted prefix required"));}
             if a.len()!=3{return Err(invalid("anchor capture takes one database file"));}
@@ -212,6 +238,7 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
             let mode=if cmd=="inspect-recovery"{atomdb::recovery::DatabaseMode::Raw}else{atomdb::recovery::DatabaseMode::Relational};
             let report=atomdb::recovery::inspect(file,mode,&s.password,s.key())?;
             println!("{report:#?}");
+            if report.pending_journal{println!("WARNING: pending encrypted commit journal may contain a newer intended commit; inspect journal first.");}
             println!("Candidate headers are authenticated metadata only; recovery verifies every reachable value. No generation is selected automatically.");
         }
         "recover-encrypted" | "rel-recover-encrypted" => {

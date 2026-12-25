@@ -72,3 +72,5 @@ JNI checkpoint: source C shim + Java API, typed prepared SQL and encrypted raw/r
 Rollback anchor checkpoint: real externally trusted exact ciphertext prefix verification, typed raw/relational APIs and CLI capture/verify, old snapshot and authenticated same-location replay detection. No product/storage version bump. External trusted store and atomic commit protocol not implemented.
 
 Shared immutable COW read snapshots now implemented, with serializable writer closures and actual concurrent client threads. Snapshot batch callbacks allow writer interleaving; physical I/O remains mutex serialized, no multi-process/general MVCC/WAL. See SNAPSHOT_ISOLATION.md.
+
+Optional authenticated raw COW commit-intent journal implemented on Unix, intent fsynced before superblock publish; explicit NEW-file redo recovery, exact appended ciphertext authentication/digest, no automatic in-place repair. Legacy no sidecar required, pending ordinary encrypted open fail-closed. See ENCRYPTED_COMMIT_JOURNAL.md; full logical WAL/PITR/relational journal and cross-platform runtime pending.
