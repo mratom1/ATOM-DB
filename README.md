@@ -35,3 +35,6 @@ Explicit surviving authenticated generation inspection and non-destructive recov
 Persistent numeric UNIQUE secondary indexes, transactional maintenance, CREATE UNIQUE INDEX / DROP INDEX / REINDEX / EXPLAIN and indexed equality/range query selection implemented; see UNIQUE_NUMERIC_INDEX.md. Nonunique numeric posting-tree indexes now supported (CREATE INDEX); exact TEXT hash equality now supported (including Myanmar); composite/ordered-text/full-text and other types remain pending. See NONUNIQUE_NUMERIC_INDEX.md.
 
 Exact UTF-8 TEXT equality persistent hash index, CREATE INDEX / CREATE UNIQUE INDEX, collision-safe actual row comparisons and EXPLAIN implemented; see TEXT_EQUALITY_INDEX.md.
+
+## Native ABI v1
+Build the same engine as a C shared/static library. Header, ownership contract, working C smoke and platform integration are documented in NATIVE_ABI.md. Android JNI, Dart wrapper, language-specific SDKs and remote server are future milestones.

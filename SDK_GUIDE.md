@@ -21,3 +21,6 @@ Logical export/import: `atomdb::record_stream::export(&mut source, writer)` and 
 
 ## Relational Rust API 0.4.0
 Use `atomdb::relational::RelDb::create(path,4096)` for v2. `transaction()` returns RelTx: `create_table(name, Schema{columns:vec![Column{name, data_type:Type::Text, nullable:false}]})`, `insert(name,Row{id,values})`, `insert_many`, `bulk_insert_sorted`, `update`, `delete`, `get`, `scan`, then commit or rollback. Full `RelDb::check()` returns `(tables, total_rows)`. Raw v1 `Db` API unchanged; v2 not accepted by raw API. `atomdb::sql::execute_script(&mut db, script, visitor)` streams typed `Event` values; supported subset in SQL_COMPATIBILITY.md. Typed Rust API avoids constructing SQL from user strings; prepared SQL still pending.
+
+## Native ABI v1
+See NATIVE_ABI.md and NATIVE_ABI_TEST_REPORT.md. Native embedded C-compatible shared/static library supports raw and relational encrypted opens, bounded typed SQL bindings and synchronous streaming callbacks. Rust core remains independent, ABI/version and storage compatibility distinct. Other language wrappers and network SDKs pending.

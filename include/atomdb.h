@@ -1,0 +1,61 @@
+#ifndef ATOMDB_H
+#define ATOMDB_H
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* ABI version 1. All text is UTF-8, length-delimited, not NUL-terminated.
+ * All caller buffers must be valid for the specified lengths and aligned
+ * for their declared types; never retain borrowed callback pointers.
+ * A handle is process-local, not a pointer. Calls are synchronous. */
+enum atomdb_status { ATOMDB_OK=0, ATOMDB_NOT_FOUND=1, ATOMDB_INVALID=2,
+ ATOMDB_IO=3, ATOMDB_CORRUPT=4, ATOMDB_EXISTS=5, ATOMDB_BUSY=6,
+ ATOMDB_PANIC=7, ATOMDB_CANCELLED=8, ATOMDB_POISONED=9 };
+enum atomdb_open_flags { ATOMDB_CREATE=1, ATOMDB_RELATIONAL=2, ATOMDB_ENCRYPTED=4 };
+enum atomdb_tag { ATOMDB_NULL=0, ATOMDB_INTEGER=1, ATOMDB_UNSIGNED=2,
+ ATOMDB_REAL=3, ATOMDB_BOOLEAN=4, ATOMDB_TEXT=5, ATOMDB_BLOB=6 };
+enum atomdb_event_kind { ATOMDB_COLUMNS=1, ATOMDB_ROW=2, ATOMDB_AFFECTED=3, ATOMDB_TRANSACTION=4 };
+typedef uint64_t atomdb_handle;
+typedef struct atomdb_value {
+ uint32_t tag, reserved;
+ int64_t integer;
+ uint64_t unsigned_value;
+ double real;
+ const uint8_t *bytes;
+ size_t len;
+} atomdb_value;
+typedef struct atomdb_event {
+ uint32_t kind, reserved;
+ const atomdb_value *values;
+ size_t count;
+ uint64_t affected;
+} atomdb_event;
+typedef int32_t (*atomdb_raw_callback)(void *,uint64_t,const uint8_t *,size_t);
+typedef int32_t (*atomdb_sql_callback)(void *,const atomdb_event *);
+uint32_t atomdb_abi_version(void);
+/* Thread-local diagnostic; required length includes NUL. Null/0 queries size. */
+size_t atomdb_last_error(uint8_t *out,size_t capacity);
+/* Create with page size 0 (default 4096) or supported page size.
+ * Open existing requires page_size=0. Encryption requires password and
+ * optional exact 32-byte key; plaintext requires empty password/key. */
+int32_t atomdb_open(const uint8_t *path,size_t path_len,uint32_t flags,uint32_t page_size,
+ const uint8_t *password,size_t password_len,const uint8_t *key,size_t key_len,atomdb_handle *out);
+int32_t atomdb_close(atomdb_handle handle);
+int32_t atomdb_raw_put(atomdb_handle handle,uint64_t key,const uint8_t *bytes,size_t len);
+int32_t atomdb_raw_get(atomdb_handle handle,uint64_t key,atomdb_raw_callback callback,void *user);
+int32_t atomdb_raw_delete(atomdb_handle handle,uint64_t key);
+int32_t atomdb_raw_scan(atomdb_handle handle,uint64_t low,uint64_t high,atomdb_raw_callback callback,void *user);
+int32_t atomdb_check(atomdb_handle handle,uint64_t *tables,uint64_t *records);
+/* Zero params executes one atomic script; nonzero executes one prepared
+ * statement. BOOL uses unsigned_value 0/1. Reserved fields must be zero.
+ * Callback returns nonzero to cancel/rollback prior to transaction event;
+ * commit/rollback event result ignored because resolution already occurred.
+ * Earlier result events are provisional. Callback can be NULL to discard.
+ * Same handle re-entry returns BUSY. Do not close from a callback. */
+int32_t atomdb_sql(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
+ const atomdb_value *params,size_t param_count,atomdb_sql_callback callback,void *user);
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -25,3 +25,5 @@ Data model: relational + JSON, exact decimal, integers/float, bool, UTF-8 includ
 Security upgrade subphase: authenticated, streaming offline full backup and verified no-clobber restore code delivered; opt-in encrypted live page format implemented; encrypted raw/relational copy-compaction implemented; WAL, online key rotation, in-place reclamation and arbitrary corrupt-page repair pending; explicit selected surviving-header recovery implemented. See SECURITY_UPGRADE_CHECKLIST.md for scoped audit and continuation gates.
 
 Next indexing phase: ordered string/composite keys and index-aware joins, planner and bounded streaming build improvements; do not claim completed before verified.
+
+Next SDK milestone: real C ABI v1 now available as native foundation; language wrappers with actual per-platform runtime tests and packaged SDK artifacts follow.

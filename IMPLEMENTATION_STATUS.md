@@ -61,3 +61,6 @@ ATCAT004 mixed index descriptors, persistent distinct-value B+ tree plus separat
 
 ## Exact TEXT hash equality checkpoint (unreleased 0.4.0)
 ATCAT005 descriptors, standard BLAKE2b routing, inline singleton hash buckets and full-u64 collision/duplicate posting trees, exact-byte equality and uniqueness, atomic DML, encrypted snapshot/compaction/selected recovery preserve index, rule-based SQL EXPLAIN. See TEXT_EQUALITY_INDEX.md and TEXT_INDEX_TEST_REPORT.md. Composite/ordered-text/full-text/general optimizer remain pending.
+
+## Native ABI v1 checkpoint
+Real C-compatible ABI, opaque handles, raw CRUD/range callback, relational typed SQL and streamed callbacks, encryption password/optional key bytes, checked status and caller-owned buffers. See NATIVE_ABI.md. No production release until cross-platform QA; wrappers, server and distribution remain pending.

@@ -1,0 +1,77 @@
+use atomdb::ffi::*;
+use std::{ffi::c_void, ptr, slice};
+fn open(p:&str,flags:u32,pw:&[u8],key:&[u8])->(i32,u64){
+ let mut h=0;
+ let rc=unsafe{atomdb_open(p.as_ptr(),p.len(),flags,0,pw.as_ptr(),pw.len(),key.as_ptr(),key.len(),&mut h)};
+ (rc,h)
+}
+fn raw_put(h:u64,k:u64,b:&[u8])->i32{unsafe{atomdb_raw_put(h,k,b.as_ptr(),b.len())}}
+fn sql(h:u64,s:&str,v:&[AtomValue],cb:SqlCallback,user:*mut c_void)->i32{
+ unsafe{atomdb_sql(h,s.as_ptr(),s.len(),v.as_ptr(),v.len(),cb,user)}
+}
+fn val(tag:u32)->AtomValue{AtomValue{tag,reserved:0,integer:0,unsigned:0,real:0.,bytes:ptr::null(),len:0}}
+struct Data{h:u64,seen:Vec<(u64,Vec<u8>)>,reentry:i32,cancel:bool}
+unsafe extern "C" fn read(user:*mut c_void,k:u64,p:*const u8,n:usize)->i32{
+ let d=unsafe{&mut *(user as *mut Data)};
+ d.seen.push((k,unsafe{slice::from_raw_parts(p,n)}.to_vec()));
+ d.reentry=raw_put(d.h,99,b"unexpected");i32::from(d.cancel)
+}
+#[test]
+fn raw_encryption_ownership_reentry_and_invalid_handles() {
+ let dir=tempfile::tempdir().unwrap();let path=dir.path().join("raw.atomdb");let p=path.to_str().unwrap();
+ let key=[7u8;32];let (rc,h)=open(p,CREATE|ENCRYPTED,b"fixture",&key);assert_eq!(rc,OK);assert_ne!(h,0);
+ assert_eq!(raw_put(h,0,b""),OK);assert_eq!(raw_put(h,u64::MAX,"မြန်မာ".as_bytes()),OK);
+ let mut d=Data{h,seen:vec![],reentry:0,cancel:false};
+ let user=&mut d as *mut _ as *mut c_void;
+ assert_eq!(unsafe{atomdb_raw_scan(h,0,u64::MAX,Some(read),user)},OK);
+ assert_eq!(d.seen,vec![(0,vec![]),(u64::MAX,"မြန်မာ".as_bytes().to_vec())]);assert_eq!(d.reentry,BUSY);
+ d.cancel=true;assert_eq!(unsafe{atomdb_raw_scan(h,0,u64::MAX,Some(read),user)},CANCELLED);
+ assert_eq!(atomdb_close(h),OK);assert_eq!(atomdb_close(h),INVALID);assert_eq!(raw_put(h,0,b""),INVALID);
+ assert_ne!(open(p,ENCRYPTED,b"wrong",&key).0,OK);
+ assert_ne!(open(p,ENCRYPTED,b"fixture",&[8u8;32]).0,OK);
+ let (rc,h2)=open(p,ENCRYPTED,b"fixture",&key);assert_eq!(rc,OK);assert_ne!(h,h2);
+ assert_eq!(atomdb_raw_delete(h2,u64::MAX),OK);assert_eq!(atomdb_raw_delete(h2,u64::MAX),NOT_FOUND);
+ assert_eq!(atomdb_close(h2),OK);
+}
+#[derive(Default)]
+struct SqlData { rows:Vec<Vec<(u32,String)>>, commits:usize, cancel:bool }
+unsafe extern "C" fn events(user:*mut c_void,e:*const AtomEvent)->i32{
+ let d=unsafe{&mut *(user as *mut SqlData)};let e=unsafe{&*e};
+ if e.kind==ROW{
+  let vs=unsafe{slice::from_raw_parts(e.values,e.count)};
+  d.rows.push(vs.iter().map(|v|(v.tag,match v.tag{
+   TEXT|BLOB=>String::from_utf8_lossy(unsafe{slice::from_raw_parts(v.bytes,v.len)}).into_owned(),INTEGER=>v.integer.to_string(),UNSIGNED|BOOLEAN=>v.unsigned.to_string(),REAL=>v.real.to_string(),_=>String::new()
+  })).collect());
+ }
+ if e.kind==TRANSACTION{d.commits+=1;return 1;}
+ i32::from(d.cancel&&e.kind==AFFECTED)
+}
+#[test]
+fn typed_relational_and_cancelled_mutation_rollback(){
+ let dir=tempfile::tempdir().unwrap();let p=dir.path().join("rel.atomdb");let p=p.to_str().unwrap();
+ let (rc,h)=open(p,CREATE|RELATIONAL|ENCRYPTED,b"fixture",b"");assert_eq!(rc,OK);
+ let mut d=SqlData::default();let user=&mut d as *mut _ as *mut c_void;
+ assert_eq!(sql(h,"CREATE TABLE terms (id UNSIGNED PRIMARY KEY, word TEXT, n INTEGER, b BOOLEAN, raw BLOB, r REAL, nil TEXT)",&[],Some(events),user),OK);
+ let text="မြန်မာ; DELETE FROM terms".as_bytes();let blob=b"bin\0ary";
+ let mut p=[val(UNSIGNED),val(TEXT),val(INTEGER),val(BOOLEAN),val(BLOB),val(REAL),val(NULL)];
+ p[0].unsigned=u64::MAX;p[1].bytes=text.as_ptr();p[1].len=text.len();p[2].integer=-4;p[3].unsigned=1;p[4].bytes=blob.as_ptr();p[4].len=blob.len();p[5].real=3.25;
+ assert_eq!(sql(h,"INSERT INTO terms VALUES (?, ?, ?, ?, ?, ?, ?)", &p,Some(events),user),OK);
+ assert_eq!(sql(h,"SELECT * FROM terms WHERE id = ?", &p[..1],Some(events),user),OK);
+ assert_eq!(d.rows,vec![vec![(UNSIGNED,u64::MAX.to_string()),(TEXT,String::from_utf8_lossy(text).into_owned()),(INTEGER,"-4".into()),(BOOLEAN,"1".into()),(BLOB,String::from_utf8_lossy(blob).into_owned()),(REAL,"3.25".into()),(NULL,String::new())]]);
+ assert_eq!(d.commits,3);d.cancel=true;
+ assert_eq!(sql(h,"DELETE FROM terms WHERE id = ?", &p[..1],Some(events),user),CANCELLED);
+ let mut t=0;let mut r=0;assert_eq!(unsafe{atomdb_check(h,&mut t,&mut r)},OK);assert_eq!((t,r),(1,1));
+ assert_eq!(raw_put(h,0,b""),INVALID);
+ p[1].reserved=1;assert_eq!(sql(h,"INSERT INTO terms VALUES (?, ?, ?, ?, ?, ?, ?)",&p,None,ptr::null_mut()),INVALID);
+ let need=unsafe{atomdb_last_error(ptr::null_mut(),0)};assert!(need>1);let mut tiny=[255u8;4];
+ assert_eq!(unsafe{atomdb_last_error(tiny.as_mut_ptr(),tiny.len())},need);assert_eq!(tiny[3],0);
+ assert_eq!(atomdb_close(h),OK);
+}
+#[test]
+fn bad_buffers_flags_and_lengths_are_rejected(){
+ let mut h=55;
+ assert_eq!(unsafe{atomdb_open(ptr::null(),1,0,0,ptr::null(),0,ptr::null(),0,&mut h)},INVALID);assert_eq!(h,0);
+ assert_eq!(unsafe{atomdb_raw_put(0,0,ptr::null(),100)},INVALID);
+ assert_eq!(unsafe{atomdb_sql(0,ptr::null(),0,ptr::null(),usize::MAX,None,ptr::null_mut())},INVALID);
+ assert_eq!(unsafe{atomdb_check(0,ptr::null_mut(),ptr::null_mut())},INVALID);
+}

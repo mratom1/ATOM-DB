@@ -16,3 +16,5 @@ Explicit offline encrypted copy-compaction supports raw and relational modes, wi
 Explicit recovery can copy a selected surviving authenticated header generation to new encrypted output; ordinary open stays strict, no automatic rollback or in-place repair. If selected reachable pages are corrupt, copy fails; operator may choose a different authenticated candidate explicitly. No guarantee of the latest commit when a slot is unavailable.
 
 Numeric unique and nonunique B+ indexes support INTEGER/UNSIGNED and NULL skipping. Exact UTF-8 text hash equality supported, no lexical text ranges. Other index types, indexed sorted bulk load, advanced planner/joins, explicit older binary compatibility restrictions remain. Nonunique build can produce substantial historical COW pages until explicit encrypted compaction. See UNIQUE_NUMERIC_INDEX.md.
+
+Native ABI v1 implemented; remote SDKs, official Dart/JNI/Python/Go/.NET/JS wrappers, Apple runtime/packaging and public stable SDK distribution remain unverified or incomplete. C ABI callers must honor native pointer and ownership contract.

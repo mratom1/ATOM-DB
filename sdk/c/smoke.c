@@ -1,0 +1,36 @@
+#include "atomdb.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#define B(s) ((const uint8_t *)(s)), (sizeof(s)-1)
+static unsigned raws, rows, commits;
+static int32_t raw_cb(void *u,uint64_t key,const uint8_t *p,size_t n) {
+ (void)u; assert(key==UINT64_MAX && n==3 && memcmp(p,"abc",3)==0); raws++; return 0;
+}
+static int32_t sql_cb(void *u,const atomdb_event *e) {
+ (void)u;
+ if(e->kind==ATOMDB_ROW){assert(e->count==2); assert(e->values[0].tag==ATOMDB_UNSIGNED); assert(e->values[0].unsigned_value==UINT64_MAX);
+ assert(e->values[1].tag==ATOMDB_TEXT && e->values[1].len==strlen("မြန်မာ") && memcmp(e->values[1].bytes,"မြန်မာ",strlen("မြန်မာ"))==0); rows++;}
+ if(e->kind==ATOMDB_TRANSACTION) commits++;
+ return 0;
+}
+static int32_t cancel(void *u,const atomdb_event *e){(void)u;return e->kind==ATOMDB_AFFECTED;}
+static void ok(int32_t rc){if(rc){uint8_t buf[512];atomdb_last_error(buf,sizeof(buf));fprintf(stderr,"%d: %s\n",rc,buf);assert(!rc);}}
+int main(int argc,char **argv){
+ assert(argc==3 && atomdb_abi_version()==1); atomdb_handle h=0; uint64_t t=0,r=0;
+ ok(atomdb_open((uint8_t*)argv[1],strlen(argv[1]),ATOMDB_CREATE|ATOMDB_ENCRYPTED,0,B("fixture-only"),NULL,0,&h));
+ ok(atomdb_raw_put(h,UINT64_MAX,B("abc"))); ok(atomdb_raw_get(h,UINT64_MAX,raw_cb,NULL)); ok(atomdb_raw_scan(h,0,UINT64_MAX,raw_cb,NULL));
+ assert(raws==2); ok(atomdb_check(h,&t,&r)); assert(t==0&&r==1); ok(atomdb_close(h)); assert(atomdb_close(h)==ATOMDB_INVALID);
+ assert(atomdb_open((uint8_t*)argv[1],strlen(argv[1]),ATOMDB_ENCRYPTED,0,B("wrong"),NULL,0,&h)!=ATOMDB_OK && h==0);
+ ok(atomdb_open((uint8_t*)argv[1],strlen(argv[1]),ATOMDB_ENCRYPTED,0,B("fixture-only"),NULL,0,&h));
+ ok(atomdb_raw_delete(h,UINT64_MAX));assert(atomdb_raw_get(h,UINT64_MAX,raw_cb,NULL)==ATOMDB_NOT_FOUND);ok(atomdb_close(h));
+ ok(atomdb_open((uint8_t*)argv[2],strlen(argv[2]),ATOMDB_CREATE|ATOMDB_RELATIONAL|ATOMDB_ENCRYPTED,0,B("fixture-only"),NULL,0,&h));
+ ok(atomdb_sql(h,B("CREATE TABLE words (id UNSIGNED PRIMARY KEY, word TEXT)"),NULL,0,NULL,NULL));
+ atomdb_value v[2]={{.tag=ATOMDB_UNSIGNED,.unsigned_value=UINT64_MAX},{.tag=ATOMDB_TEXT,.bytes=(const uint8_t*)"မြန်မာ",.len=sizeof("မြန်မာ")-1}};
+ ok(atomdb_sql(h,B("INSERT INTO words VALUES (?, ?)"),v,2,NULL,NULL));
+ ok(atomdb_sql(h,B("SELECT * FROM words WHERE id = ?"),v,1,sql_cb,NULL));
+ assert(rows==1 && commits==1);
+ assert(atomdb_sql(h,B("DELETE FROM words WHERE id = ?"),v,1,cancel,NULL)==ATOMDB_CANCELLED);
+ ok(atomdb_check(h,&t,&r)); assert(t==1&&r==1);ok(atomdb_close(h));
+ puts("C ABI smoke passed");return 0;
+}
