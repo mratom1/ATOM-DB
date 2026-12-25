@@ -38,3 +38,5 @@ Exact UTF-8 TEXT equality persistent hash index, CREATE INDEX / CREATE UNIQUE IN
 
 ## Native ABI v1
 Build the same engine as a C shared/static library. Header, ownership contract, working C smoke and platform integration are documented in NATIVE_ABI.md. Android JNI, Dart wrapper, language-specific SDKs and remote server are future milestones.
+
+Dart SDK source package is in sdk/dart, using real native ABI. See its README and DART_SDK_TEST_REPORT.md for tested targets.

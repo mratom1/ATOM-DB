@@ -64,3 +64,5 @@ ATCAT005 descriptors, standard BLAKE2b routing, inline singleton hash buckets an
 
 ## Native ABI v1 checkpoint
 Real C-compatible ABI, opaque handles, raw CRUD/range callback, relational typed SQL and streamed callbacks, encryption password/optional key bytes, checked status and caller-owned buffers. See NATIVE_ABI.md. No production release until cross-platform QA; wrappers, server and distribution remain pending.
+
+Dart FFI checkpoint: actual JIT and AOT smoke passed Linux; source wrappers and test details in DART_SDK_TEST_REPORT.md. Core unchanged. JNI and other language-specific wrappers remain future milestones.
