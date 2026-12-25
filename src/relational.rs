@@ -1644,3 +1644,55 @@ fn verify_text_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo)->Result<()>{
     if count!=total{return Err(Error::Corrupt("text index extra entries"));}
     Ok(())
 }
+
+#[cfg(test)]
+mod seeded_relational_fuzz{
+    use super::*;
+    use crate::fuzz_regression::{Rng,mutate};
+    #[test]
+    fn seeded_catalog_row_and_index_bucket_mutation_fuzz(){
+        let schema=Schema{columns:vec![
+            Column{name:"n".into(),data_type:Type::Integer,nullable:false},
+            Column{name:"u".into(),data_type:Type::Unsigned,nullable:true},
+            Column{name:"word".into(),data_type:Type::Text,nullable:true},
+            Column{name:"raw".into(),data_type:Type::Blob,nullable:true},
+            Column{name:"active".into(),data_type:Type::Boolean,nullable:false},
+            Column{name:"real_value".into(),data_type:Type::Real,nullable:true},
+        ]};
+        let values=vec![Value::Integer(-9),Value::Unsigned(u64::MAX),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1]),Value::Boolean(true),Value::Real(3.25)];
+        let row=encode_row(&schema,&values).unwrap();
+        let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,indexes:vec![
+            IndexInfo{name:"ix_u".into(),column:1,unique:true,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:4},
+            IndexInfo{name:"ix_word".into(),column:2,unique:false,key_kind:IndexKeyKind::TextHash,root:22,entries:4,distinct_values:2},
+        ]};
+        let catalog=cat_encode(&table).unwrap();
+        let mut rng=Rng(0x9981ba4f260cde73);
+        let mut valid_rows=0usize;let mut valid_cats=0usize;
+        for i in 0..100_000{
+            let b=if i%23==0{let mut b=vec![0;rng.range(512)];rng.fill(&mut b);b}else{mutate(&mut rng,row.clone(),true)};
+            if let Ok(r)=decode_row(&schema,1,&b){
+                valid_rows+=1;assert_eq!(encode_row(&schema,&r.values).unwrap(),b);
+            }
+            let b=if i%29==0{let mut b=vec![0;rng.range(512)];rng.fill(&mut b);b}else{mutate(&mut rng,catalog.clone(),true)};
+            if let Ok(t)=cat_decode(1,&b,50,100){
+                valid_cats+=1;
+                assert_eq!(cat_decode(1,&cat_encode(&t).unwrap(),50,100).unwrap(),t);
+            }
+        }
+        let meta=Meta{version:crate::REL_VERSION,ps:4096,generation:3,root:50,pages:100,count:1};
+        let index=&table.indexes[1];
+        let base_posting=posting_encode(Posting{root:18,count:2}).to_vec();
+        let one=text_bucket_encode(TextBucket::Single(u64::MAX));
+        let many=text_bucket_encode(TextBucket::Multi(Posting{root:18,count:2}));
+        let mut posting_ok=0;let mut bucket_ok=0;
+        for i in 0..100_000{
+            let b=mutate(&mut rng,base_posting.clone(),true);
+            if let Ok(p)=posting_decode(&b,meta,index){posting_ok+=1;assert_eq!(posting_encode(p).as_slice(),b.as_slice());}
+            let b=mutate(&mut rng,if i%2==0{one.clone()}else{many.clone()},true);
+            if let Ok(p)=text_bucket_decode(&b,meta,index){bucket_ok+=1;assert_eq!(text_bucket_encode(p),b);}
+        }
+        assert!(valid_rows>0&&valid_rows<100000&&valid_cats>0&&valid_cats<100000);
+        assert!(posting_ok>0&&posting_ok<100000&&bucket_ok>0&&bucket_ok<100000);
+        println!("relational fuzz seed=9981ba4f260cde73 row_cases=100000 valid={valid_rows} catalog_cases=100000 valid={valid_cats} posting_cases=100000 valid={posting_ok} text_bucket_cases=100000 valid={bucket_ok}");
+    }
+}

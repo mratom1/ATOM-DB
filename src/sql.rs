@@ -817,3 +817,83 @@ pub fn execute_prepared(
 ) -> Result<()> {
     PreparedStatement::prepare(sql)?.execute(db, parameters, out)
 }
+
+#[cfg(test)]
+mod seeded_sql_fuzz{
+    use super::*;
+    use crate::fuzz_regression::{Rng,mutate};
+    #[test]
+    fn seeded_mutated_sql_tokenizer_parser_no_panic_or_stall(){
+        let seeds=[
+            "CREATE TABLE words (id UNSIGNED PRIMARY KEY, word TEXT, n INTEGER)",
+            "INSERT INTO words VALUES (18446744073709551615,'မြန်မာ',-3)",
+            "INSERT INTO words VALUES (?, ?, ?)",
+            "UPDATE words SET word='a''b' WHERE id=1",
+            "DELETE FROM words WHERE id=1",
+            "CREATE UNIQUE INDEX ix_word ON words(word)",
+            "CREATE INDEX ix_number ON words(n)",
+            "DROP INDEX ix_word; REINDEX ix_number",
+            "EXPLAIN SELECT * FROM words WHERE word='မြန်မာ'",
+            "SELECT count(*) FROM words WHERE n>=-1",
+            "SELECT * FROM words WHERE word LIKE 'prefix%' ORDER BY id LIMIT 100",
+            "BEGIN; SELECT * FROM words; ROLLBACK;",
+            "CREATE TABLE blobdata (id UNSIGNED PRIMARY KEY, raw BLOB); INSERT INTO blobdata VALUES(1,x'00ff')",
+        ];
+        let mut rng=Rng(0x7410abd8993cfe12);
+        let mut token_ok=0;let mut statement_ok=0;let mut rejected=0;
+        for i in 0..100_000{
+            let b=if i%19==0{
+                let mut b=vec![0;rng.range(512)];rng.fill(&mut b);b
+            }else{mutate(&mut rng,seeds[i%seeds.len()].as_bytes().to_vec(),true)};
+            let text=String::from_utf8_lossy(&b);
+            match tokenize(&text){
+                Err(_)=>rejected+=1,
+                Ok(tokens)=>{
+                    token_ok+=1;
+                    let mut p=Parser{tokens,i:0};let mut count=0;
+                    while p.peek().is_some(){
+                        let before=p.i;
+                        if p.sym(';'){continue;}
+                        match p.statement(){
+                            Err(_)=>{rejected+=1;break;},
+                            Ok(_)=>{statement_ok+=1;count+=1;assert!(p.i>before,"parser made no progress");}
+                        }
+                        if p.peek().is_some()&&!p.sym(';'){rejected+=1;break;}
+                        assert!(count<=p.tokens.len());
+                    }
+                }
+            }
+            let _=PreparedStatement::prepare(&text);
+        }
+        assert!(token_ok>0&&statement_ok>0&&rejected>0);
+        println!("sql fuzz seed=7410abd8993cfe12 cases=100000 tokenized={token_ok} parsed_statements={statement_ok} rejections={rejected}");
+    }
+}
+
+
+#[cfg(test)]
+mod seeded_sql_execution_fuzz{
+    use super::*;
+    use crate::fuzz_regression::{Rng,mutate};
+    #[test]
+    fn mutated_sql_scripts_never_publish_rollback_wrapped_changes(){
+        let dir=tempfile::tempdir().unwrap();
+        let mut db=RelDb::create(dir.path().join("fuzz.atomdb"),4096).unwrap();
+        execute_script(&mut db,"CREATE TABLE words (id UNSIGNED PRIMARY KEY, word TEXT); INSERT INTO words VALUES(1,'original')",|_|Ok(())).unwrap();
+        let mut rng=Rng(0x1432a1fefaa91772);
+        let corpus=["INSERT INTO words VALUES (2,'မြန်မာ')","UPDATE words SET word='changed' WHERE id=1","DELETE FROM words WHERE id=1","SELECT * FROM words WHERE word LIKE 'or%'"];
+        let mut accepted=0;let mut rejected=0;
+        for i in 0..2000{
+            let data=mutate(&mut rng,corpus[i%corpus.len()].as_bytes().to_vec(),true);
+            let inner=String::from_utf8_lossy(&data);
+            let text=format!("BEGIN; {inner}; ROLLBACK;");
+            if execute_script(&mut db,&text,|_|Ok(())).is_ok(){accepted+=1;}else{rejected+=1;}
+            let row=db.get("words",1).unwrap().unwrap();
+            assert_eq!(row.values,vec![Value::Text("original".into())]);
+            assert!(db.get("words",2).unwrap().is_none());
+            assert_eq!(db.check().unwrap(),(1,1));
+        }
+        assert!(accepted>0&&rejected>0);
+        println!("SQL execution mutation seed=1432a1fefaa91772 cases=2000 accepted_rollback={accepted} rejected={rejected}; zero published changes");
+    }
+}

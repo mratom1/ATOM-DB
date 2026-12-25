@@ -33,3 +33,5 @@ Next security: external trust-service policy/atomic advancement and incremental 
 MVCC checkpoint: immutable read snapshots over retained COW pages and serial writer transactions, not general SQL MVCC. Next: authenticated journal design and crash-safe recovery, parallel reader I/O/reclamation separately.
 
 WAL milestone: real opt-in COW superblock redo intent (raw encrypted Unix writer), authenticated append digest and explicit non-destructive recovery. Full logical WAL, relational support, checkpointing/PITR and Windows directory durability semantics remain future work.
+
+Actual seeded mutation fuzz and model property tests documented in FUZZ_PROPERTY_REPORT.md. Continue coverage-guided fuzzing and independent audit later.

@@ -212,6 +212,7 @@ fn encode_header(m: Meta) -> Vec<u8> {
     b
 }
 fn decode_header(b: &[u8]) -> Result<Meta> {
+    if b.len()!=HEADER_SLOT as usize{return Err(Error::Corrupt("header length"));}
     let n = b.len() - 4;
     if crc(&b[..n]) != u32_at(b, n) {
         return Err(Error::Corrupt("header checksum"));
@@ -231,9 +232,11 @@ fn decode_header(b: &[u8]) -> Result<Meta> {
         pages: u64_at(b, 32),
         count: u64_at(b, 40),
     };
-    if !valid_page_size(m.ps) || m.root > m.pages || (m.root == 0 && m.count != 0) {
+    if !valid_page_size(m.ps) || m.root > m.pages || (m.root == 0 && m.count != 0)
+        || (m.generation==0&&(m.root!=0||m.pages!=0||m.count!=0)) {
         return Err(Error::Corrupt("header fields"));
     }
+    end_offset(m.pages,m.ps)?;
     Ok(m)
 }
 #[derive(Clone, Debug)]
@@ -317,6 +320,7 @@ fn encode_page(p: &Page, ps: usize) -> Result<Vec<u8>> {
     Ok(b)
 }
 fn decode_page(b: &[u8], id: u64) -> Result<Page> {
+    if id==0||!matches!(b.len(),4096|8192|16384|32768|65536){return Err(Error::Corrupt("page size or ID"));}
     if crc(&b[4..]) != u32_at(b, 0) {
         return Err(Error::Corrupt("page checksum"));
     }
@@ -1526,3 +1530,5 @@ pub mod ffi;
 pub mod rollback_anchor;
 pub mod snapshot;
 pub mod journal;
+#[cfg(test)]
+mod fuzz_regression;

@@ -74,3 +74,5 @@ Rollback anchor checkpoint: real externally trusted exact ciphertext prefix veri
 Shared immutable COW read snapshots now implemented, with serializable writer closures and actual concurrent client threads. Snapshot batch callbacks allow writer interleaving; physical I/O remains mutex serialized, no multi-process/general MVCC/WAL. See SNAPSHOT_ISOLATION.md.
 
 Optional authenticated raw COW commit-intent journal implemented on Unix, intent fsynced before superblock publish; explicit NEW-file redo recovery, exact appended ciphertext authentication/digest, no automatic in-place repair. Legacy no sidecar required, pending ordinary encrypted open fail-closed. See ENCRYPTED_COMMIT_JOURNAL.md; full logical WAL/PITR/relational journal and cross-platform runtime pending.
+
+Security QA checkpoint: deterministic mutation fuzz 822k inputs, actual SQL rollback execution, 9,600 model operations and exact index checks; native decoder malformed length/initial generation/overflow hardening. No format/version change.

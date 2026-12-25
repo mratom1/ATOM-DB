@@ -38,3 +38,5 @@ Next after opt-in live encryption: independent threat-model review, authenticate
 Optional externally trusted exact encrypted checkpoint now implemented, with full integrity and digest verification; no secure store, automatic advancement or anti-rollback guarantee if both file and token controlled by attacker. See ROLLBACK_ANCHOR.md.
 
 Authenticated encrypted write-ahead COW commit-intent journal implemented for raw Unix writer and explicit NEW-file recovery. Full general WAL, relational and cross-platform verified writer remain incomplete.
+
+Seeded mutation/model property security regression added: 822k malformed/structured cases across native header/page, typed catalog/rows/index buckets, SQL parsing/execution, anchor and actual journal AEAD; 9,600 model operations over 1,200 transactions. Decoder guards wrong physical length, impossible zero-generation state, offset overflow. See FUZZ_PROPERTY_REPORT.md. Coverage-guided fuzzing and independent review pending.

@@ -24,3 +24,5 @@ Exact anchored open is opt-in and O(committed physical bytes). Requires independ
 Snapshot isolation API supports multiple reader handles and serialized writer transactions, not simultaneous physical disk I/O, general SQL MVCC or multiprocess concurrency. Obsolete pages retained until existing copy-compaction; no background reclamation.
 
 Optional raw encrypted commit-intent redo journal implemented, not complete logical WAL or PITR. Unix only for writer; no automatic in-place recovery, relational journal and network/SDK support pending.
+
+Seeded mutation/model QA executed; not coverage-guided or exhaustive fuzz campaign, no independent audit. FUZZ_PROPERTY_REPORT.md.
