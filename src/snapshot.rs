@@ -85,6 +85,7 @@ impl SharedDb{
     pub fn put(&self,key:u64,value:&[u8])->Result<()>{self.write(|tx|tx.put(key,value))}
     pub fn delete(&self,key:u64)->Result<bool>{self.write(|tx|tx.delete(key))}
     pub fn get(&self,key:u64)->Result<Option<Vec<u8>>>{self.snapshot()?.get(key)}
+    pub fn get_bounded(&self,key:u64,max:usize)->Result<Option<Vec<u8>>>{self.snapshot()?.get_bounded(key,max)}
     pub fn stats(&self)->Result<Stats>{locked(&self.owner,|db|db.stats())}
     pub fn check(&self)->Result<u64>{locked(&self.owner,|db|db.check())}
     pub fn rotate_credentials(&self,password:&[u8],key:Option<&[u8;32]>)->Result<crate::rotation::CredentialStatus>{locked(&self.owner,|db|db.rotate_credentials(password,key))}
@@ -96,6 +97,10 @@ impl RawSnapshot{
     pub fn record_count(&self)->u64{self.m.count}
     pub fn get(&self,key:u64)->Result<Option<Vec<u8>>>{
         locked(&self.owner,|db|{valid_snapshot(db,self.m)?;db.get_at(self.m,key)})
+    }
+    pub fn get_bounded(&self,key:u64,max:usize)->Result<Option<Vec<u8>>>{
+        if max>MAX_VALUE{return Err(Error::Invalid("record byte limit exceeds maximum"));}
+        locked(&self.owner,|db|{valid_snapshot(db,self.m)?;db.get_at_bounded(self.m,key,max)})
     }
     /// Ordered inclusive snapshot scan, writer may commit during callbacks.
     /// No user callback executes under the owner lock.

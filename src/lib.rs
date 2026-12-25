@@ -688,7 +688,8 @@ impl Db {
             }
         }
     }
-    fn get_at(&mut self, m: Meta, key: u64) -> Result<Option<Vec<u8>>> {
+    fn get_at(&mut self,m:Meta,key:u64)->Result<Option<Vec<u8>>>{self.get_at_bounded(m,key,MAX_VALUE)}
+    fn get_at_bounded(&mut self, m: Meta, key: u64,max:usize) -> Result<Option<Vec<u8>>> {
         let mut id = m.root;
         if id == 0 {
             return Ok(None);
@@ -698,7 +699,11 @@ impl Db {
             match page.as_ref() {
                 Page::Leaf(e) => {
                     return match e.binary_search_by_key(&key, |v| v.key) {
-                        Ok(i) => Ok(Some(self.read_value(&e[i].value, m.pages)?)),
+                        Ok(i) => {
+                            let len=match &e[i].value{Value::Inline(b)=>b.len(),Value::Overflow{len,..}=>*len as usize};
+                            if len>max{return Err(Error::Invalid("record exceeds requested byte limit"));}
+                            Ok(Some(self.read_value(&e[i].value,m.pages)?))
+                        },
                         Err(_) => Ok(None),
                     };
                 }
@@ -1557,5 +1562,7 @@ pub mod snapshot;
 pub mod journal;
 mod rotatable_envelope;
 pub mod rotation;
+#[cfg(feature="server")]
+pub mod server;
 #[cfg(test)]
 mod fuzz_regression;

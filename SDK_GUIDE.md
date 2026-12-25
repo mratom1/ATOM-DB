@@ -30,3 +30,5 @@ Dart/Flutter FFI source binding implemented in sdk/dart (ABI 1), full u64 BigInt
 Java/Kotlin-callable standard JNI source SDK implemented at sdk/android; actual Linux JVM smoke passed with -Xcheck:jni. Android JNI cross-build/runtime and packaged AAR pending. See JNI_SDK_TEST_REPORT.md.
 
 Shared snapshot isolation implemented for Rust raw/relational API; C/Dart/JNI bindings, network transactions, parallel I/O, reclamation and WAL remain separate milestones.
+
+Remote raw Rust client and CLI via optional server feature now implemented; no relational remote query, language-specific remote SDK or connection pool. See SECURE_TLS_RAW_SERVER.md/test report.

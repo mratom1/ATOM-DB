@@ -28,3 +28,5 @@ Optional raw encrypted commit-intent redo journal implemented, not complete logi
 Seeded mutation/model QA executed; not coverage-guided or exhaustive fuzz campaign, no independent audit. FUZZ_PROPERTY_REPORT.md.
 
 Optional ATOMENC2 credential rewrap does not rotate data-encryption key or invalidate stolen/copied historical wrappers. Full DEK change uses new encrypted copy today; true online DEK migration pending. Strict torn-slot recovery to NEW file only.
+
+Optional raw server feature available, real verified TLS1.3, authentication, coarse database roles and bounded client resources. No remote relational SQL/table RBAC, connection pool, public deployment, live account management or distributed mode.

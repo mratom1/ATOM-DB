@@ -78,3 +78,5 @@ Optional authenticated raw COW commit-intent journal implemented on Unix, intent
 Security QA checkpoint: deterministic mutation fuzz 822k inputs, actual SQL rollback execution, 9,600 model operations and exact index checks; native decoder malformed length/initial generation/overflow hardening. No format/version change.
 
 Optional rotatable encrypted ATOMENC2 envelope and actual live credential rewrap implemented for raw/relational, legacy v1 remains default/readable. Explicit torn-slot NEW-file recovery and non-destructive migration. No claim of true online data key replacement.
+
+Opt-in actual TLS1.3 raw server (Rustls/ring classical), strict Argon2id users, database-level roles, bounded network frames/absolute deadlines/connections/auth-rate state, audit new private segments and verified client. Default embedded feature excludes TLS. See SECURE_TLS_RAW_SERVER.md. No relational/table ACL/remote SQL or public deployment yet.

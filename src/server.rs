@@ -1,0 +1,462 @@
+//! Opt-in TLS 1.3 raw server. No network listener in default embedded build.
+use crate::{Error,Result,snapshot::SharedDb};
+use argon2::{Argon2,Algorithm,Version,Params,PasswordHasher,PasswordVerifier,password_hash::{PasswordHash,SaltString}};
+use rustls::{ClientConfig,ClientConnection,RootCertStore,ServerConfig as TlsConfig,ServerConnection,StreamOwned,pki_types::ServerName};
+use std::{
+    collections::BTreeMap,fs::{self,File,OpenOptions},io::{self,Read,Write,BufReader},
+    net::{IpAddr,SocketAddr,TcpListener,TcpStream},path::Path,
+    sync::{Arc,Mutex,atomic::{AtomicBool,AtomicUsize,Ordering}},
+    thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH},
+};
+use zeroize::Zeroizing;
+
+const FORMAT:&str="ATOMDB-AUTH1";
+const ALPN:&[u8]=b"atomdb-raw-v1";
+const MAX_USERS:usize=1024;
+const MAX_AUTH_FILE:usize=1024*1024;
+const MAX_AUTH_FRAME:usize=1+1+64+1024;
+const MAX_PEERS:usize=4096;
+const MAX_VALUE:usize=16*1024*1024;
+pub const AUTH:u8=1;
+pub const GET:u8=2;
+pub const PUT:u8=3;
+pub const DELETE:u8=4;
+pub const CHECK:u8=5;
+pub const QUIT:u8=6;
+pub const OK:u8=0;
+pub const NOT_FOUND:u8=1;
+pub const INVALID:u8=2;
+pub const AUTH_REQUIRED:u8=3;
+pub const DENIED:u8=4;
+pub const RATE_LIMITED:u8=5;
+pub const BUSY:u8=6;
+pub const SERVER_ERROR:u8=7;
+
+fn io_other(e:impl std::fmt::Display)->Error{Error::Io(io::Error::other(e.to_string()))}
+fn username(s:&str)->bool{
+    s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)&&s.len()<=64&&s.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-'|b'.'))
+}
+fn kdf()->Result<Argon2<'static>>{
+    Ok(Argon2::new(Algorithm::Argon2id,Version::V0x13,Params::new(65_536,3,1,Some(32)).map_err(|_|Error::Invalid("invalid auth KDF parameters"))?))
+}
+fn hash_password(password:&[u8])->Result<String>{
+    if password.len()<12||password.len()>1024{return Err(Error::Invalid("new auth password length 12..1024 bytes"));}
+    let mut salt=[0u8;16];getrandom::getrandom(&mut salt).map_err(|_|Error::Invalid("secure randomness unavailable"))?;
+    let salt=SaltString::encode_b64(&salt).map_err(io_other)?;
+    Ok(kdf()?.hash_password(password,&salt).map_err(io_other)?.to_string())
+}
+fn parse_hash(phc:&str)->Result<PasswordHash<'_>>{
+    // Never allow arbitrary PHC-supplied memory/time cost or custom parameters.
+    if phc.len()>512{return Err(Error::Invalid("auth verifier length"));}
+    let h=PasswordHash::new(phc).map_err(|_|Error::Invalid("malformed auth verifier"))?;
+    if h.algorithm.as_str()!="argon2id"||h.version!=Some(19)||
+        h.params.iter().count()!=3||h.params.get_decimal("m")!=Some(65_536)||
+        h.params.get_decimal("t")!=Some(3)||h.params.get_decimal("p")!=Some(1)||
+        !h.hash.as_ref().is_some_and(|x|x.len()==32){
+        return Err(Error::Invalid("auth verifier parameters not allowed"));
+    }
+    let mut salt=[0;64];
+    if !h.salt.as_ref().and_then(|s|s.decode_b64(&mut salt).ok()).is_some_and(|s|s.len()==16){
+        return Err(Error::Invalid("auth verifier salt length"));
+    }
+    Ok(h)
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Role{ReadOnly,Writer,Admin}
+impl Role{
+    pub fn parse(s:&str)->Result<Self>{match s{"readonly"=>Ok(Self::ReadOnly),"writer"=>Ok(Self::Writer),"admin"=>Ok(Self::Admin),_=>Err(Error::Invalid("unknown role"))}}
+    pub fn name(self)->&'static str{match self{Self::ReadOnly=>"readonly",Self::Writer=>"writer",Self::Admin=>"admin"}}
+    fn permits(self,command:u8)->bool{
+        match command{GET|QUIT=>true,PUT|DELETE=>matches!(self,Self::Writer|Self::Admin),CHECK=>self==Self::Admin,_=>false}
+    }
+}
+struct User{role:Role,phc:String}
+/// Offline provisioning only. PHC verifier strings, not plaintext passwords.
+pub struct Users{users:BTreeMap<String,User>,dummy:String}
+impl Users{
+    pub fn new()->Result<Self>{
+        let mut dummy=Zeroizing::new([0;32]);
+        getrandom::getrandom(&mut *dummy).map_err(|_|Error::Invalid("secure randomness unavailable"))?;
+        Ok(Self{users:BTreeMap::new(),dummy:hash_password(&*dummy)?})
+    }
+    pub fn add(&mut self,name:&str,role:Role,password:&[u8])->Result<()>{
+        if !username(name)||self.users.len()>=MAX_USERS{return Err(Error::Invalid("invalid username/user count"));}
+        if self.users.contains_key(name){return Err(Error::Exists);}
+        let phc=hash_password(password)?;
+        self.users.insert(name.into(),User{role,phc});Ok(())
+    }
+    pub fn save_new(&self,path:impl AsRef<Path>)->Result<()>{
+        let p=path.as_ref();crate::backup::require_new(p)?;
+        if self.users.is_empty(){return Err(Error::Invalid("no users configured"));}
+        let mut f=tempfile::NamedTempFile::new_in(crate::backup::parent_of(p))?;
+        writeln!(f,"{FORMAT}")?;
+        for (name,u) in &self.users{writeln!(f,"{}\t{}\t{}",name,u.role.name(),u.phc)?;}
+        f.as_file().sync_all()?;
+        f.persist_noclobber(p).map_err(|e|Error::Io(e.error))?;
+        #[cfg(unix)] File::open(crate::backup::parent_of(p))?.sync_all()?;
+        Ok(())
+    }
+    pub fn load(path:impl AsRef<Path>)->Result<Self>{
+        let p=path.as_ref();let m=fs::symlink_metadata(p)?;
+        if !m.file_type().is_file()||m.len()>MAX_AUTH_FILE as u64{return Err(Error::Invalid("auth file type/size"));}
+        private_permissions(&m)?;
+        let mut text=String::new();File::open(p)?.take(MAX_AUTH_FILE as u64+1).read_to_string(&mut text)?;
+        if text.len()>MAX_AUTH_FILE{return Err(Error::Invalid("auth file too large"));}
+        let mut lines=text.lines();if lines.next()!=Some(FORMAT){return Err(Error::Invalid("auth file format"));}
+        let mut result=Self::new()?;
+        for line in lines{
+            let mut fields=line.split('\t');let name=fields.next().unwrap_or("");
+            let role=Role::parse(fields.next().ok_or(Error::Invalid("missing auth role"))?)?;
+            let phc=fields.next().ok_or(Error::Invalid("missing auth verifier"))?;
+            if fields.next().is_some()||!username(name)||result.users.len()>=MAX_USERS||result.users.contains_key(name){return Err(Error::Invalid("auth file record"));}
+            parse_hash(phc)?;
+            result.users.insert(name.into(),User{role,phc:phc.into()});
+        }
+        if result.users.is_empty(){return Err(Error::Invalid("no configured users"));}
+        Ok(result)
+    }
+    fn verify(&self,name:&str,password:&[u8])->Result<Option<Role>>{
+        if password.is_empty()||password.len()>1024{return Ok(None);}
+        // Unknown usernames still run the same bounded KDF on a dummy verifier.
+        let user=self.users.get(name);
+        let phc=user.map(|u|u.phc.as_str()).unwrap_or(&self.dummy);
+        let h=parse_hash(phc)?;
+        let valid=kdf()?.verify_password(password,&h).is_ok();
+        Ok(if valid{user.map(|u|u.role)}else{None})
+    }
+}
+fn private_permissions(m:&fs::Metadata)->Result<()>{
+    #[cfg(unix)]{
+        use std::os::unix::fs::PermissionsExt;
+        if m.permissions().mode()&0o077!=0{return Err(Error::Invalid("auth/audit file must not be group/world accessible"));}
+    }
+    #[cfg(not(unix))]let _=m;
+    Ok(())
+}
+fn bounded_file(path:&Path)->Result<BufReader<io::Take<File>>>{
+    let f=File::open(path)?;
+    if f.metadata()?.len()>1024*1024{return Err(Error::Invalid("TLS certificate/key file too large"));}
+    Ok(BufReader::new(f.take(1024*1024+1)))
+}
+#[allow(deprecated)] // Explicit classical ring TLS1.3 provider; no PQ claim.
+pub fn tls_config(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
+    let mut cert_file=bounded_file(cert.as_ref())?;
+    let certs=rustls_pemfile::certs(&mut cert_file).collect::<std::result::Result<Vec<_>,_>>()?;
+    private_permissions(&fs::metadata(key.as_ref())?)?;
+    let mut key_file=bounded_file(key.as_ref())?;
+    let key=rustls_pemfile::private_key(&mut key_file)?.ok_or(Error::Invalid("missing TLS private key"))?;
+    let mut config=TlsConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
+        .with_no_client_auth().with_single_cert(certs,key).map_err(io_other)?;
+    config.alpn_protocols=vec![ALPN.to_vec()];Ok(Arc::new(config))
+}
+
+#[derive(Clone,Debug)]
+pub struct Options{
+    pub max_connections:usize,
+    pub max_auth_inflight:usize,
+    pub max_value_bytes:usize,
+    pub attempts_per_window:u32,
+    pub auth_window:Duration,
+    pub io_timeout:Duration,
+    pub max_audit_bytes:u64,
+    pub allow_remote:bool,
+}
+impl Default for Options{fn default()->Self{Self{
+    max_connections:8,max_auth_inflight:2,max_value_bytes:1024*1024,
+    attempts_per_window:5,auth_window:Duration::from_secs(60),io_timeout:Duration::from_secs(5),
+    max_audit_bytes:16*1024*1024,allow_remote:false,
+}}}
+impl Options{
+    fn validate(&self)->Result<()>{
+        if !(1..=32).contains(&self.max_connections)||!(1..=4).contains(&self.max_auth_inflight)||self.max_auth_inflight>self.max_connections||
+            !(1..=MAX_VALUE).contains(&self.max_value_bytes)||self.max_connections.checked_mul(self.max_value_bytes).is_none_or(|n|n>128*1024*1024)||
+            !(1..=1000).contains(&self.attempts_per_window)||self.auth_window<Duration::from_secs(1)||self.auth_window>Duration::from_secs(3600)||
+            self.io_timeout<Duration::from_millis(100)||self.io_timeout>Duration::from_secs(60)||
+            !(1024..=1024*1024*1024).contains(&self.max_audit_bytes){
+            return Err(Error::Invalid("server resource options outside bounds"));
+        }
+        Ok(())
+    }
+}
+struct Audit{file:Mutex<File>,limit:u64}
+impl Audit{
+    fn open(path:&Path,limit:u64)->Result<Self>{
+        // New audit segment only. Never append to an arbitrary existing
+        // file, including the database or a hard-linked alias.
+        let mut options=OpenOptions::new();options.create_new(true).append(true);
+        #[cfg(unix)]{use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+        let f=options.open(path)?;
+        #[cfg(unix)]File::open(crate::backup::parent_of(path))?.sync_all()?;
+        Ok(Self{file:Mutex::new(f),limit})
+    }
+    fn log(&self,peer:IpAddr,user:&str,op:&str,result:&str)->Result<()>{
+        let now=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+        let name=if username(user){user}else{"-"};
+        let line=format!("{now}\t{peer}\t{name}\t{op}\t{result}\n");
+        let mut f=self.file.lock().map_err(|_|Error::Poisoned)?;
+        if f.metadata()?.len().checked_add(line.len()as u64).is_none_or(|n|n>self.limit){return Err(Error::Invalid("audit log full"));}
+        f.write_all(line.as_bytes())?;f.sync_data()?;Ok(())
+    }
+}
+struct Rate{peers:BTreeMap<IpAddr,(Instant,u32)>,window:Duration,limit:u32}
+impl Rate{
+    fn allow(&mut self,peer:IpAddr)->bool{
+        let now=Instant::now();let window=self.window;
+        self.peers.retain(|_,(start,_)|now.duration_since(*start)<window);
+        if !self.peers.contains_key(&peer)&&self.peers.len()>=MAX_PEERS{return false;}
+        let entry=self.peers.entry(peer).or_insert((now,0));
+        if entry.1>=self.limit{return false;}
+        entry.1+=1;true
+    }
+}
+struct Guard{counter:Arc<AtomicUsize>}
+impl Drop for Guard{fn drop(&mut self){self.counter.fetch_sub(1,Ordering::AcqRel);}}
+fn reserve(counter:&Arc<AtomicUsize>,limit:usize)->Option<Guard>{
+    let mut n=counter.load(Ordering::Acquire);
+    loop{
+        if n>=limit{return None;}
+        match counter.compare_exchange_weak(n,n+1,Ordering::AcqRel,Ordering::Acquire){
+            Ok(_)=>return Some(Guard{counter:counter.clone()}),Err(current)=>n=current,
+        }
+    }
+}
+#[derive(Clone)]
+pub struct Monitor{active:Arc<AtomicUsize>,rejected:Arc<AtomicUsize>}
+impl Monitor{
+    pub fn active(&self)->usize{self.active.load(Ordering::Acquire)}
+    pub fn rejected(&self)->usize{self.rejected.load(Ordering::Acquire)}
+}
+struct State{
+    db:SharedDb,users:Users,tls:Arc<TlsConfig>,audit:Audit,
+    rate:Mutex<Rate>,auth_active:Arc<AtomicUsize>,options:Options,
+}
+pub struct Server{listener:TcpListener,state:Arc<State>,monitor:Monitor}
+impl Server{
+    pub fn bind(addr:SocketAddr,db:SharedDb,users:Users,tls:Arc<TlsConfig>,audit_path:impl AsRef<Path>,options:Options)->Result<Self>{
+        options.validate()?;
+        if !addr.ip().is_loopback()&&!options.allow_remote{return Err(Error::Invalid("explicit remote bind opt-in required"));}
+        if !db.stats()?.encrypted{return Err(Error::Invalid("server requires encrypted raw database"));}
+        if users.users.is_empty(){return Err(Error::Invalid("no configured users"));}
+        let listener=TcpListener::bind(addr)?;listener.set_nonblocking(true)?;
+        let audit=Audit::open(audit_path.as_ref(),options.max_audit_bytes)?;
+        let rate=Rate{peers:BTreeMap::new(),window:options.auth_window,limit:options.attempts_per_window};
+        let state=Arc::new(State{db,users,tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options});
+        Ok(Self{listener,state,monitor:Monitor{active:Arc::new(AtomicUsize::new(0)),rejected:Arc::new(AtomicUsize::new(0))}})
+    }
+    pub fn local_addr(&self)->Result<SocketAddr>{Ok(self.listener.local_addr()?)}
+    pub fn monitor(&self)->Monitor{self.monitor.clone()}
+    pub fn serve(self,stop:Arc<AtomicBool>)->Result<()>{
+        let mut threads:Vec<thread::JoinHandle<()>>=Vec::new();
+        let result=loop{
+            let mut i=0;
+            while i<threads.len(){if threads[i].is_finished(){let _=threads.swap_remove(i).join();}else{i+=1;}}
+            if stop.load(Ordering::Acquire){break Ok(());}
+            match self.listener.accept(){
+                Ok((socket,peer))=>{
+                    if let Some(guard)=reserve(&self.monitor.active,self.state.options.max_connections){
+                        let state=self.state.clone();let stop=stop.clone();
+                        match thread::Builder::new().name("atomdb-client".into()).spawn(move||{
+                            let _guard=guard;
+                            let _=state.session(socket,peer.ip(),&stop);
+                        }){
+                            Ok(worker)=>threads.push(worker),
+                            Err(e)=>break Err(Error::Io(e)),
+                        }
+                    }else{self.monitor.rejected.fetch_add(1,Ordering::Relaxed);drop(socket);}
+                }
+                Err(e)if e.kind()==io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(5)),
+                Err(e)=>break Err(e.into()),
+            }
+        };
+        for t in threads{let _=t.join();}
+        result
+    }
+}
+/// Absolute network-phase deadline, not just a per-read idle timer. A
+/// slow client cannot extend one frame indefinitely by sending single bytes.
+struct DeadlineSocket{inner:TcpStream,timeout:Duration,deadline:Instant}
+impl DeadlineSocket{
+    fn new(inner:TcpStream,timeout:Duration)->io::Result<Self>{
+        inner.set_nodelay(true)?;
+        Ok(Self{inner,timeout,deadline:Instant::now()+timeout})
+    }
+    fn reset(&mut self){self.deadline=Instant::now()+self.timeout;}
+    fn remaining(&self)->io::Result<Duration>{
+        self.deadline.checked_duration_since(Instant::now()).filter(|t|!t.is_zero())
+            .ok_or_else(||io::Error::new(io::ErrorKind::TimedOut,"ATOM DB network phase deadline"))
+    }
+}
+impl Read for DeadlineSocket{
+    fn read(&mut self,b:&mut [u8])->io::Result<usize>{self.inner.set_read_timeout(Some(self.remaining()?))?;self.inner.read(b)}
+}
+impl Write for DeadlineSocket{
+    fn write(&mut self,b:&[u8])->io::Result<usize>{self.inner.set_write_timeout(Some(self.remaining()?))?;self.inner.write(b)}
+    fn flush(&mut self)->io::Result<()>{self.inner.set_write_timeout(Some(self.remaining()?))?;self.inner.flush()}
+}
+fn read_frame(r:&mut impl Read,max:usize)->Result<Option<Zeroizing<Vec<u8>>>>{
+    let mut h=[0;4];
+    if r.read(&mut h[..1])?==0{return Ok(None);}
+    r.read_exact(&mut h[1..])?;
+    let n=u32::from_be_bytes(h)as usize;
+    if n==0||n>max{return Err(Error::Invalid("protocol frame length"));}
+    let mut b=Zeroizing::new(vec![0;n]);r.read_exact(&mut b)?;Ok(Some(b))
+}
+fn write_frame(w:&mut impl Write,body:&[u8])->Result<()>{
+    let n=u32::try_from(body.len()).map_err(|_|Error::Invalid("protocol frame length"))?;
+    if n==0{return Err(Error::Invalid("empty protocol frame"));}
+    w.write_all(&n.to_be_bytes())?;w.write_all(body)?;w.flush()?;Ok(())
+}
+fn reply(w:&mut impl Write,status:u8,data:&[u8])->Result<()>{
+    let len=u32::try_from(data.len().checked_add(1).ok_or(Error::Invalid("reply length"))?).map_err(|_|Error::Invalid("reply length"))?;
+    w.write_all(&len.to_be_bytes())?;w.write_all(&[status])?;w.write_all(data)?;w.flush()?;Ok(())
+}
+fn parse_auth(b:&[u8])->Option<(&str,&[u8])>{
+    if b.len()<3||b[0]!=AUTH{return None;}
+    let n=b[1]as usize;
+    if n==0||n>64||b.len()<=2+n{return None;}
+    let name=std::str::from_utf8(&b[2..2+n]).ok()?;
+    let pw=&b[2+n..];if !username(name)||pw.len()>1024{return None;}
+    Some((name,pw))
+}
+fn key(b:&[u8])->u64{u64::from_le_bytes(b[1..9].try_into().unwrap())}
+fn op_name(cmd:u8)->&'static str{match cmd{GET=>"get",PUT=>"put",DELETE=>"delete",CHECK=>"check",QUIT=>"quit",_=>"invalid"}}
+impl State{
+    fn session(&self,socket:TcpStream,peer:IpAddr,stop:&AtomicBool)->Result<()>{
+        let mut socket=DeadlineSocket::new(socket,self.options.io_timeout)?;
+        let mut conn=ServerConnection::new(self.tls.clone()).map_err(io_other)?;
+        conn.set_buffer_limit(Some(64*1024));
+        while conn.is_handshaking(){
+            if let Err(e)=conn.complete_io(&mut socket){let _=self.audit.log(peer,"-","tls","failed");return Err(e.into());}
+        }
+        if conn.alpn_protocol()!=Some(ALPN)||conn.protocol_version()!=Some(rustls::ProtocolVersion::TLSv1_3){self.audit.log(peer,"-","tls","protocol_denied")?;return Err(Error::Invalid("TLS1.3 ALPN required"));}
+        let mut stream=StreamOwned::new(conn,socket);
+        stream.sock.reset();
+        let b=match read_frame(&mut stream,MAX_AUTH_FRAME){
+            Ok(Some(b))=>b,Ok(None)=>return Ok(()),
+            Err(e)=>{self.audit.log(peer,"-","auth","malformed_frame")?;return Err(e);}
+        };
+        let allowed=self.rate.lock().map_err(|_|Error::Poisoned)?.allow(peer);
+        if !allowed{self.audit.log(peer,"-","auth","rate_limited")?;stream.sock.reset();reply(&mut stream,RATE_LIMITED,&[])?;return Ok(());}
+        let Some((name,password))=parse_auth(&b)else{
+            self.audit.log(peer,"-","auth","required")?;stream.sock.reset();reply(&mut stream,AUTH_REQUIRED,&[])?;return Ok(());
+        };
+        let Some(guard)=reserve(&self.auth_active,self.options.max_auth_inflight)else{
+            self.audit.log(peer,name,"auth","busy")?;stream.sock.reset();reply(&mut stream,BUSY,&[])?;return Ok(());
+        };
+        let role=self.users.verify(name,password);
+        drop(guard);
+        let role=match role{
+            Ok(Some(role))=>role,
+            _=>{self.audit.log(peer,name,"auth","denied")?;stream.sock.reset();reply(&mut stream,AUTH_REQUIRED,&[])?;return Ok(());}
+        };
+        let name=name.to_owned();drop(b); // zeroizes auth frame bytes
+        self.audit.log(peer,&name,"auth","ok")?;
+        stream.sock.reset();reply(&mut stream,OK,&[])?;
+        loop{
+            if stop.load(Ordering::Acquire){break;}
+            stream.sock.reset();
+            let b=match read_frame(&mut stream,self.options.max_value_bytes+9){
+                Ok(Some(b))=>b,Ok(None)=>break,
+                Err(e)=>{self.audit.log(peer,&name,"frame","malformed")?;return Err(e);}
+            };
+            let cmd=b[0];
+            let op=op_name(cmd);
+            let shape=match cmd{GET|DELETE=>b.len()==9,PUT=>b.len()>=9&&b.len()-9<=self.options.max_value_bytes,CHECK|QUIT=>b.len()==1,_=>false};
+            if !shape{self.audit.log(peer,&name,op,"invalid")?;stream.sock.reset();reply(&mut stream,INVALID,&[])?;continue;}
+            if !role.permits(cmd){self.audit.log(peer,&name,op,"denied")?;stream.sock.reset();reply(&mut stream,DENIED,&[])?;continue;}
+            if cmd==QUIT{self.audit.log(peer,&name,op,"ok")?;stream.sock.reset();reply(&mut stream,OK,&[])?;break;}
+            if matches!(cmd,PUT|DELETE){self.audit.log(peer,&name,op,"intent")?;}
+            let (status,data)=match cmd{
+                GET=>match self.db.get_bounded(key(&b),self.options.max_value_bytes){
+                    Ok(Some(v))=>(OK,Zeroizing::new(v)),Ok(None)=>(NOT_FOUND,Zeroizing::new(vec![])),Err(Error::Invalid(_))=>(INVALID,Zeroizing::new(vec![])),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))
+                },
+                PUT=>match self.db.put(key(&b),&b[9..]){Ok(())=>(OK,Zeroizing::new(vec![])),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
+                DELETE=>match self.db.delete(key(&b)){Ok(true)=>(OK,Zeroizing::new(vec![])),Ok(false)=>(NOT_FOUND,Zeroizing::new(vec![])),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
+                CHECK=>match self.db.check(){Ok(n)=>(OK,Zeroizing::new(n.to_le_bytes().to_vec())),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
+                _=>unreachable!()
+            };
+            let label=match status{OK=>"ok",NOT_FOUND=>"not_found",INVALID=>"invalid",_=>"error"};
+            // If audit fails after commit, fail closed connection; client
+            // must resolve uncertain outcome rather than blindly retry.
+            self.audit.log(peer,&name,op,label)?;
+            stream.sock.reset();reply(&mut stream,status,&data)?;
+        }
+        stream.conn.send_close_notify();let _=stream.flush();Ok(())
+    }
+}
+
+/// Verified TLS raw client. No certificate or hostname verification bypass.
+pub struct Client{stream:StreamOwned<ClientConnection,DeadlineSocket>}
+pub struct Reply{pub status:u8,pub data:Vec<u8>}
+impl Client{
+    #[allow(deprecated)] // Match classical ring TLS1.3 provider; no PQ claim.
+    pub fn connect(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration)->Result<Self>{
+        let mut roots=RootCertStore::empty();let mut f=bounded_file(ca.as_ref())?;
+        for cert in rustls_pemfile::certs(&mut f){roots.add(cert?).map_err(io_other)?;}
+        if roots.is_empty(){return Err(Error::Invalid("empty TLS trust roots"));}
+        let mut cfg=ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
+            .with_root_certificates(roots).with_no_client_auth();
+        cfg.alpn_protocols=vec![ALPN.to_vec()];
+        let name=ServerName::try_from(hostname.to_owned()).map_err(io_other)?;
+        let mut conn=ClientConnection::new(Arc::new(cfg),name).map_err(io_other)?;
+        conn.set_buffer_limit(Some(64*1024));
+        if timeout<Duration::from_millis(100)||timeout>Duration::from_secs(60){return Err(Error::Invalid("client timeout bounds"));}
+        let mut socket=DeadlineSocket::new(TcpStream::connect_timeout(&addr,timeout)?,timeout)?;
+        while conn.is_handshaking(){conn.complete_io(&mut socket)?;}
+        if conn.alpn_protocol()!=Some(ALPN){return Err(Error::Invalid("TLS ALPN mismatch"));}
+        Ok(Self{stream:StreamOwned::new(conn,socket)})
+    }
+    pub fn request(&mut self,b:&[u8])->Result<Reply>{
+        if b.len()>MAX_VALUE+9{return Err(Error::Invalid("client request length"));}
+        self.stream.sock.reset();write_frame(&mut self.stream,b)?;
+        self.stream.sock.reset();let response=read_frame(&mut self.stream,MAX_VALUE+1)?.ok_or(Error::Invalid("server disconnected before reply"))?;
+        Ok(Reply{status:response[0],data:response[1..].to_vec()})
+    }
+    pub fn authenticate(&mut self,name:&str,password:&[u8])->Result<Reply>{
+        if !username(name)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid auth input"));}
+        let mut b=Zeroizing::new(vec![AUTH,name.len()as u8]);b.extend_from_slice(name.as_bytes());b.extend_from_slice(password);self.request(&b)
+    }
+    pub fn get(&mut self,key:u64)->Result<Reply>{let mut b=vec![GET];b.extend_from_slice(&key.to_le_bytes());self.request(&b)}
+    pub fn put(&mut self,key:u64,value:&[u8])->Result<Reply>{
+        if value.len()>MAX_VALUE{return Err(Error::Invalid("client value bound"));}
+        let mut b=Zeroizing::new(vec![PUT]);b.extend_from_slice(&key.to_le_bytes());b.extend_from_slice(value);self.request(&b)
+    }
+    pub fn delete(&mut self,key:u64)->Result<Reply>{let mut b=vec![DELETE];b.extend_from_slice(&key.to_le_bytes());self.request(&b)}
+    pub fn check(&mut self)->Result<Reply>{self.request(&[CHECK])}
+    pub fn quit(&mut self)->Result<Reply>{self.request(&[QUIT])}
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn rate_map_bounded_expiration_and_resource_policy(){
+        let mut r=Rate{peers:BTreeMap::new(),window:Duration::from_secs(1),limit:2};
+        let ip:std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        assert!(r.allow(ip));assert!(r.allow(ip));assert!(!r.allow(ip));
+        r.peers.get_mut(&ip).unwrap().0=Instant::now()-Duration::from_secs(2);
+        assert!(r.allow(ip));
+        r.peers.clear();
+        for i in 0..MAX_PEERS{r.peers.insert(IpAddr::from((i as u32).to_be_bytes()),(Instant::now(),1));}
+        assert!(!r.allow("8.8.8.8".parse().unwrap()));
+        let mut opt=Options::default();opt.max_connections=32;opt.max_value_bytes=MAX_VALUE;assert!(opt.validate().is_err());
+    }
+    #[test]
+    fn audit_new_file_only_and_bounded_no_payload(){
+        let d=tempfile::tempdir().unwrap();
+        let p=d.path().join("audit");
+        let existing=d.path().join("other");
+        fs::write(&existing,b"untouched").unwrap();
+        assert!(Audit::open(&existing,1024).is_err());
+        assert_eq!(fs::read(&existing).unwrap(),b"untouched");
+        let audit=Audit::open(&p,1024).unwrap();
+        let ip="127.0.0.1".parse().unwrap();
+        let mut writes=0;
+        while audit.log(ip,"reader","get","ok").is_ok(){writes+=1;assert!(writes<100);}
+        assert!(writes>0);assert!(fs::metadata(&p).unwrap().len()<=1024);
+        assert!(Audit::open(&p,1024).is_err());
+    }
+}

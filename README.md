@@ -50,3 +50,5 @@ Shared immutable raw/relational snapshots with serialized writers and bounded st
 Optional raw encrypted commit-intent journal available on Unix with verified explicit NEW-file recovery. See ENCRYPTED_COMMIT_JOURNAL.md and tests. Ordinary COW remains compatible.
 
 Optional ATOMENC2 wrapped-DEK credential rewrap available; existing ATOMENC1 default and compatibility retained. See ROTATABLE_CREDENTIALS.md/test report for distinction from true data-key rotation.
+
+Experimental opt-in raw TLS1.3 server and verified Rust client CLI/API: see SECURE_TLS_RAW_SERVER.md. Default embedded build no network server/TLS dependencies.
