@@ -73,3 +73,8 @@ Paired same-engine 100k, 1M and 10M synthetic Linux records (64-byte values, sor
 Linux 100,000 initial keys, 5 rounds of 1,000-key durable transactions, 50,000 live records, 64-byte values and 4KiB pages: encrypted physical bytes 96,666,552 → 4,533,016 (95.311% reduction), 2.326588s churn, 0.915315s compaction including checks, rekey and byte-for-byte comparison, then independent reopen+full verification 0.232316s. Exact all 50,000 visible records. Reproduce cargo run --release --locked --offline --example encrypted_churn -- 100000. See ENCRYPTED_COMPACTION_TEST_REPORT.md for hardware/settings/limitations.
 
 Windows same workload: churn 4.289242s, compaction 0.417934s, independent reopen+verify 0.112232s, identical physical sizes and 95.311% reduction; exact all 50,000 records verified.
+
+## Numeric UNIQUE B+ secondary index checkpoint
+Linux same 100,000 synthetic relational rows, 64 deterministic equality lookups (forced table scan compared to persistent unique index; every returned value matched), P95 scan 38,085.407us vs index 90.530us, index build 1.751194s, all 100,000 index mappings verified, native bytes 9,588,736→16,044,032. One warm/mixed cache run; no universal performance claim. Reproduce unique_index_bench example, full hardware/settings in UNIQUE_INDEX_TEST_REPORT.md.
+
+Linux 1M exact indexed mappings and 64 comparisons: scan P95 313,873.300us vs index 251.563us, index build 15.662936s. Windows 100k: scan P95 23,656.1us vs index 37.2us, index build 0.741271s. Windows 1M: scan P95 584,607.5us vs index 198.4us, index build 14.331862s. All sample workloads verified; one run each, no production performance guarantee.

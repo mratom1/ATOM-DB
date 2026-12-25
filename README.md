@@ -31,3 +31,5 @@ Opt-in live encrypted databases: see LIVE_ENCRYPTION_FORMAT.md and use the CLI p
 Verified offline encrypted copy-compaction (compact-encrypted / rel-compact-encrypted) rebuilds reachable values and all relational metadata into a new protected database with explicit output credentials; source preserved, no overwrite or plaintext staging. See ENCRYPTED_COMPACTION.md.
 
 Explicit surviving authenticated generation inspection and non-destructive recovery to new encrypted output, no automatic fallback or source writes. See ENCRYPTED_RECOVERY.md.
+
+Persistent numeric UNIQUE secondary indexes, transactional maintenance, CREATE UNIQUE INDEX / DROP INDEX / REINDEX / EXPLAIN and indexed equality/range query selection implemented; see UNIQUE_NUMERIC_INDEX.md. Nonunique/composite/text indexes remain pending.

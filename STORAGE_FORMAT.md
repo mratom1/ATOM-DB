@@ -27,3 +27,6 @@ Android 0.4.0 uses Bionic POSIX `flock` exclusive/nonblocking (`LOCK_EX|LOCK_NB`
 
 ## Opt-in ATOMENC1 encrypted backing
 The unchanged logical v1/v2 format is stored in independently authenticated random-access frames. See LIVE_ENCRYPTION_FORMAT.md for physical offsets, envelope, credentials, nonce/AAD, migration and threat model. Legacy files remain readable and writable without conversion; protected files require explicit credentials and cannot silently downgrade.
+
+## Indexed relational table descriptors (ATCAT003)
+Unindexed ATCAT002 descriptors retain exact previous bytes. Numeric unique indexed tables use an explicitly versioned descriptor with names, column positions, roots and entry counts. Independent persistent index B+ trees are published atomically with data/catalog roots; leaf numeric key encodes signed order or unsigned directly, value exactly 8-byte row ID. See UNIQUE_NUMERIC_INDEX.md for complete layout, compatibility and archive/compaction/recovery semantics.

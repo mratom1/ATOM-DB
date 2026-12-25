@@ -52,3 +52,6 @@ Non-destructive offline authenticated raw and relational copy-compaction, indepe
 
 ## Explicit encrypted recovery checkpoint (unreleased 0.4.0)
 Read-only exclusive source lock, independently authenticated superblock inspection, explicit selected-generation new encrypted recovery with full live record verification, no source writes/in-place repair or automatic fallback. See ENCRYPTED_RECOVERY.md and ENCRYPTED_RECOVERY_TEST_REPORT.md. Anchored adversarial rollback prevention, arbitrary corrupt-page repair and online/WAL recovery remain pending.
+
+## Numeric unique secondary index checkpoint (unreleased 0.4.0)
+Persistent per-column numeric UNIQUE B+ trees, versioned ATCAT003 descriptors, atomic table/index/catalog maintenance, bounded create/rebuild and complete bidirectional integrity check, SQL index DDL and shared EXPLAIN/execution plan, encrypted backup/restore/compaction/recovery preserves indexes. See UNIQUE_NUMERIC_INDEX.md and UNIQUE_INDEX_TEST_REPORT.md. Nonunique posting trees, other index types, full query optimizer still pending.

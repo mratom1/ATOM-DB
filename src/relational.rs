@@ -6,6 +6,8 @@ const MAX_COLUMNS: usize = 256;
 const MAX_NAME: usize = 128;
 const MAX_TABLES: u64 = 65536;
 const CAT_MAGIC: &[u8; 8] = b"ATCAT002";
+const INDEX_CAT_MAGIC: &[u8; 8] = b"ATCAT003";
+const INDEX_BATCH: usize = 1024;
 const ROW_MAGIC: &[u8; 8] = b"ATROW002";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
@@ -59,12 +61,20 @@ pub struct Column {
 pub struct Schema {
     pub columns: Vec<Column>,
 }
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct UniqueIndex {
+    pub name:String,
+    pub column:u16,
+    pub entries:u64,
+    root:u64,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableInfo {
     pub id: u64,
     pub name: String,
     pub schema: Schema,
     pub rows: u64,
+    pub indexes: Vec<UniqueIndex>,
     root: u64,
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -144,7 +154,7 @@ fn get_name(b: &mut &[u8]) -> Result<String> {
 fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
     t.schema.validate()?;
     let mut b = Vec::new();
-    b.extend_from_slice(CAT_MAGIC);
+    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else{INDEX_CAT_MAGIC});
     b.extend_from_slice(&t.root.to_le_bytes());
     b.extend_from_slice(&t.rows.to_le_bytes());
     put_name(&mut b, &t.name)?;
@@ -154,12 +164,22 @@ fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
         b.push(c.data_type.tag());
         b.push(u8::from(c.nullable));
     }
+    if !t.indexes.is_empty(){
+        if t.indexes.len()>MAX_COLUMNS{return Err(Error::Invalid("index count"));}
+        b.extend_from_slice(&(t.indexes.len() as u16).to_le_bytes());
+        for i in &t.indexes {
+            put_name(&mut b,&i.name)?;
+            b.extend_from_slice(&i.column.to_le_bytes());
+            b.extend_from_slice(&i.root.to_le_bytes());
+            b.extend_from_slice(&i.entries.to_le_bytes());
+        }
+    }
     Ok(b)
 }
 fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<TableInfo> {
-    if id == 0 || take(&mut b, 8)? != CAT_MAGIC {
-        return Err(Error::Corrupt("catalog type"));
-    }
+    let magic=take(&mut b,8)?;
+    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
+    let indexed=magic==INDEX_CAT_MAGIC;
     let root = get_u64(&mut b)?;
     let rows = get_u64(&mut b)?;
     if root > pages || root >= catalog_root && root != 0 || root == 0 && rows != 0 {
@@ -185,9 +205,26 @@ fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<Ta
             nullable,
         });
     }
-    if !b.is_empty() {
-        return Err(Error::Corrupt("catalog trailing bytes"));
+    let mut indexes=Vec::new();
+    if indexed{
+        let count=get_u16(&mut b)? as usize;
+        if count==0||count>columns.len(){return Err(Error::Corrupt("index count"));}
+        let mut names=BTreeSet::new();let mut positions=BTreeSet::new();let mut roots=BTreeSet::new();
+        if root!=0{roots.insert(root);}
+        for _ in 0..count{
+            let name=get_name(&mut b)?;
+            let column=get_u16(&mut b)?;
+            let index_root=get_u64(&mut b)?;
+            let entries=get_u64(&mut b)?;
+            if !names.insert(name.clone())||!positions.insert(column)||
+                !columns.get(column as usize).is_some_and(|c|matches!(c.data_type,Type::Integer|Type::Unsigned))||
+                entries>rows||(index_root==0&&entries!=0)||index_root>pages||(index_root!=0&&(index_root>=catalog_root||!roots.insert(index_root))){
+                return Err(Error::Corrupt("invalid unique index descriptor"));
+            }
+            indexes.push(UniqueIndex{name,column,entries,root:index_root});
+        }
     }
+    if !b.is_empty() {return Err(Error::Corrupt("catalog trailing bytes"));}
     let schema = Schema { columns };
     schema
         .validate()
@@ -197,6 +234,7 @@ fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<Ta
         name,
         schema,
         rows,
+        indexes,
         root,
     })
 }
@@ -412,10 +450,11 @@ impl RelDb {
             Ok(())
         })?;
         let mut names = BTreeSet::new();
+        let mut index_names=BTreeSet::new();
         let mut roots = BTreeSet::new();
         let mut total = 0u64;
         for t in tables {
-            if !names.insert(t.name) || t.root != 0 && !roots.insert(t.root) {
+            if !names.insert(t.name.clone()) || t.root != 0 && !roots.insert(t.root) {
                 return Err(Error::Corrupt("duplicate catalog name/root"));
             }
             let rows = if t.root == 0 {
@@ -430,6 +469,12 @@ impl RelDb {
             };
             if rows != t.rows {
                 return Err(Error::Corrupt("table count mismatch"));
+            }
+            for i in &t.indexes{
+                if !index_names.insert(i.name.clone())||(i.root!=0&&!roots.insert(i.root)){
+                    return Err(Error::Corrupt("duplicate index name/root"));
+                }
+                verify_index(&mut self.db,m,&t,i)?;
             }
             total = total
                 .checked_add(rows)
@@ -498,6 +543,7 @@ impl RelTx<'_> {
                 name,
                 schema,
                 rows: 0,
+                indexes: Vec::new(),
                 root: 0,
             };
             self.tx.insert(id, &cat_encode(&t)?)?;
@@ -514,6 +560,7 @@ impl RelTx<'_> {
         self.ensure()?;
         let result = (|| {
             let mut t = self.find(name)?;
+            if !t.indexes.is_empty(){return Err(Error::Invalid("indexed table mutation must maintain unique indexes"));}
             let cat = self.tx.m;
             self.tx.m = table_meta(cat, &t);
             let out = op(&mut self.tx, &t.schema)?;
@@ -528,16 +575,23 @@ impl RelTx<'_> {
         })();
         self.fail(result)
     }
+    fn is_indexed(&mut self,name:&str)->Result<bool>{
+        let result=self.find(name).map(|t|!t.indexes.is_empty());self.fail(result)
+    }
     pub fn insert(&mut self, name: &str, row: Row) -> Result<()> {
-        self.with_table(name, |tx, schema| {
-            tx.insert(row.id, &encode_row(schema, &row.values)?)
-        })
+        if !self.is_indexed(name)?{
+            self.with_table(name, |tx, schema| tx.insert(row.id,&encode_row(schema,&row.values)?))
+        }else{self.indexed_change(name,row.id,Some(row),Change::Insert).map(|_|())}
     }
     pub fn insert_many(
         &mut self,
         name: &str,
         rows: impl IntoIterator<Item = Result<Row>>,
     ) -> Result<u64> {
+        if self.is_indexed(name)?{
+            let result=(||{let mut n=0u64;for row in rows{self.insert(name,row?)?;n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;}Ok(n)})();
+            return self.fail(result);
+        }
         self.with_table(name, |tx, schema| {
             let mut n = 0u64;
             for row in rows {
@@ -553,6 +607,10 @@ impl RelTx<'_> {
         name: &str,
         rows: impl IntoIterator<Item = Result<Row>>,
     ) -> Result<u64> {
+        if self.is_indexed(name)?{
+            self.failed=true;
+            return Err(Error::Invalid("indexed sorted bulk load not implemented; use insert_many"));
+        }
         self.with_table(name, |tx, schema| {
             tx.bulk_load_sorted(rows.into_iter().map(|r| {
                 let r = r?;
@@ -561,12 +619,13 @@ impl RelTx<'_> {
         })
     }
     pub fn update(&mut self, name: &str, row: Row) -> Result<()> {
-        self.with_table(name, |tx, schema| {
-            tx.update(row.id, &encode_row(schema, &row.values)?)
-        })
+        if !self.is_indexed(name)?{
+            self.with_table(name, |tx, schema| tx.update(row.id,&encode_row(schema,&row.values)?))
+        }else{self.indexed_change(name,row.id,Some(row),Change::Update).map(|_|())}
     }
     pub fn delete(&mut self, name: &str, id: u64) -> Result<bool> {
-        self.with_table(name, |tx, _| tx.delete(id))
+        if !self.is_indexed(name)?{self.with_table(name, |tx,_|tx.delete(id))}
+        else{self.indexed_change(name,id,None,Change::Delete)}
     }
     pub fn get(&mut self, name: &str, id: u64) -> Result<Option<Row>> {
         let t = self.find(name)?;
@@ -621,6 +680,7 @@ mod tests {
             name: "t".into(),
             schema: schema.clone(),
             rows: 1,
+            indexes: Vec::new(),
             root: 2,
         };
         let b = cat_encode(&t).unwrap();
@@ -638,6 +698,45 @@ mod tests {
         p.push(0);
         assert!(decode_row(&schema, 9, &p).is_err());
         assert!(encode_row(&schema, &[Value::Null]).is_err());
+    }
+    #[test]
+    fn semantic_unique_index_corruption_detected_even_with_valid_page_checksums(){
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("semantic.atomdb");
+        let mut db=RelDb::create(&path,4096).unwrap();
+        let mut tx=db.transaction().unwrap();
+        tx.create_table("t",Schema{columns:vec![Column{name:"number".into(),data_type:Type::Unsigned,nullable:false}]}).unwrap();
+        tx.insert("t",Row{id:1,values:vec![Value::Unsigned(30)]}).unwrap();
+        tx.create_unique_index("ix","t","number").unwrap();tx.commit().unwrap();
+        let mut table=db.table("t").unwrap();
+        // Test-only deliberate corruption with valid COW page CRC: redirect index
+        // entry to a nonexistent row, then commit a structurally valid catalog.
+        let mut tx=db.db.transaction().unwrap();
+        let cat=tx.m;
+        tx.m=index_meta(cat,&table.indexes[0]);
+        tx.put(30,&99u64.to_le_bytes()).unwrap();tx.flush_staged().unwrap();
+        table.indexes[0].root=tx.m.root;table.indexes[0].entries=tx.m.count;
+        tx.m=Meta{pages:tx.m.pages,..cat};
+        tx.put(table.id,&cat_encode(&table).unwrap()).unwrap();tx.commit().unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+        assert!(matches!(db.lookup_unique("t","number",&Value::Unsigned(30)),Err(Error::Corrupt(_))));
+    }
+    #[test]
+    fn authenticated_secondary_page_corruption_blocks_index_use_and_compaction(){
+        let dir=tempfile::tempdir().unwrap();let p=dir.path().join("encrypted-index.atomdb");let out=dir.path().join("no.atomdb");
+        let mut db=RelDb::create_encrypted(&p,4096,b"fixture",None).unwrap();
+        let mut tx=db.transaction().unwrap();
+        tx.create_table("t",Schema{columns:vec![Column{name:"number".into(),data_type:Type::Unsigned,nullable:false}]}).unwrap();
+        tx.insert("t",Row{id:1,values:vec![Value::Unsigned(30)]}).unwrap();
+        tx.create_unique_index("ix","t","number").unwrap();tx.commit().unwrap();
+        let root=db.table("t").unwrap().indexes[0].root;drop(db);
+        let off=12368+(root as usize-1)*(4096+40)+24+100;
+        let mut bytes=std::fs::read(&p).unwrap();bytes[off]^=1;std::fs::write(&p,&bytes).unwrap();
+        let mut db=RelDb::open_encrypted(&p,b"fixture",None).unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+        assert!(matches!(db.lookup_unique("t","number",&Value::Unsigned(30)),Err(Error::Corrupt(_))));
+        assert!(crate::compact::encrypted_relational(&mut db,&out,b"new",None).is_err());
+        assert!(!out.exists());
     }
 }
 
@@ -662,18 +761,31 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
         let count = tx.bulk_load_sorted(source.db.cursor_at(table_meta(source_meta, &table))?)?;
         if count != table.rows { return Err(Error::Corrupt("relational compaction row count mismatch")); }
         total = total.checked_add(count).ok_or(Error::Corrupt("relational compaction count overflow"))?;
-        roots.push((id, tx.m.root, count));
+        let table_root=tx.m.root;
+        let mut index_roots=Vec::with_capacity(table.indexes.len());
+        for i in &table.indexes {
+            tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
+            let n=tx.bulk_load_sorted(source.db.cursor_at(index_meta(source_meta,i))?)?;
+            if n!=i.entries{return Err(Error::Corrupt("compacted index count mismatch"));}
+            index_roots.push((tx.m.root,n));
+        }
+        roots.push((id,table_root,count,index_roots));
     }
     // Catalog catalog IDs and schemas come from the same source; only physical roots change.
     tx.m = Meta { pages: tx.m.pages, ..catalog };
     let mut mappings = roots.into_iter();
     let rows = source.db.cursor()?.map(|row| {
         let (id, bytes) = row?;
-        let (expected_id, root, count) = mappings.next().ok_or(Error::Corrupt("missing compacted table root"))?;
+        let (expected_id, root, count,index_roots) = mappings.next().ok_or(Error::Corrupt("missing compacted table root"))?;
         if id != expected_id { return Err(Error::Corrupt("compacted catalog order mismatch")); }
         let mut table = cat_decode(id, &bytes, source_meta.root, source_meta.pages)?;
         if table.rows != count { return Err(Error::Corrupt("compacted catalog count mismatch")); }
         table.root = root;
+        if table.indexes.len()!=index_roots.len(){return Err(Error::Corrupt("compacted index descriptor mismatch"));}
+        for (i,(r,n)) in table.indexes.iter_mut().zip(index_roots){
+            if i.entries!=n{return Err(Error::Corrupt("compacted index count mismatch"));}
+            i.root=r;
+        }
         Ok((id, cat_encode(&table)?))
     });
     let tables = tx.bulk_load_sorted(rows)?;
@@ -707,6 +819,219 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
             source.db.cursor_at(table_meta(source_meta, &a))?,
             destination.db.cursor_at(table_meta(dest_meta, &b))?,
         )?;
+        if a.indexes.len()!=b.indexes.len(){return Err(Error::Corrupt("compacted index count mismatch"));}
+        for (x,y) in a.indexes.iter().zip(&b.indexes){
+            if x.name!=y.name||x.column!=y.column||x.entries!=y.entries{return Err(Error::Corrupt("compacted index descriptor mismatch"));}
+            crate::compact::compare_cursors(source.db.cursor_at(index_meta(source_meta,x))?,destination.db.cursor_at(index_meta(dest_meta,y))?)?;
+        }
     }
     Ok(())
+}
+
+fn index_meta(m:Meta,i:&UniqueIndex)->Meta{Meta{root:i.root,count:i.entries,..m}}
+fn numeric_key(value:&Value,ty:Type)->Result<Option<u64>>{
+    match(value,ty){
+        (Value::Null,_)=>Ok(None),
+        (Value::Integer(x),Type::Integer)=>Ok(Some((*x as u64)^(1u64<<63))),
+        (Value::Unsigned(x),Type::Unsigned)=>Ok(Some(*x)),
+        _=>Err(Error::Invalid("unique numeric index value type")),
+    }
+}
+fn row_key(t:&TableInfo,i:&UniqueIndex,row:Option<&Row>)->Result<Option<u64>>{
+    match row{None=>Ok(None),Some(r)=>numeric_key(&r.values[i.column as usize],t.schema.columns[i.column as usize].data_type)}
+}
+fn payload_id(bytes:&[u8])->Result<u64>{
+    Ok(u64::from_le_bytes(bytes.try_into().map_err(|_|Error::Corrupt("unique index payload size"))?))
+}
+/// Bounded batches of numeric keys from an ordered immutable table snapshot.
+fn row_key_batch(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex,start:u64)->Result<(Vec<(u64,u64)>,Option<u64>)>{
+    let mut keys=Vec::with_capacity(INDEX_BATCH);
+    let mut last=None;let mut n=0usize;
+    if t.root!=0{
+        db.walk(t.root,m.pages,0,start,u64::MAX,&mut |id,b|{
+            let r=decode_row(&t.schema,id,b)?;
+            if let Some(k)=row_key(t,i,Some(&r))?{keys.push((k,id));}
+            last=Some(id);n+=1;Ok(n<INDEX_BATCH)
+        })?;
+    }
+    Ok((keys,if n==INDEX_BATCH{last.and_then(|x|x.checked_add(1))}else{None}))
+}
+fn verify_index(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex)->Result<()>{
+    let actual=if i.root==0{0}else{db.verify_tree(i.root,0,None,None,&mut |_,v|{payload_id(v)?;Ok(())})?.0};
+    if actual!=i.entries{return Err(Error::Corrupt("unique index count mismatch"));}
+    let mut count=0u64;let mut lo=Some(0);
+    while let Some(start)=lo{
+        let (keys,next)=row_key_batch(db,m,t,i,start)?;
+        for (k,id) in keys{
+            let found=db.get_at(index_meta(m,i),k)?.ok_or(Error::Corrupt("missing unique index entry"))?;
+            if payload_id(&found)?!=id{return Err(Error::Corrupt("unique index row mismatch"));}
+            count=count.checked_add(1).ok_or(Error::Corrupt("index count overflow"))?;
+        }
+        lo=next;
+    }
+    // Every non-null row points to itself and index cardinality equals that
+    // count: no omitted, duplicate or extraneous entries can survive check.
+    if count!=actual{return Err(Error::Corrupt("unique index extra entries"));}
+    Ok(())
+}
+fn find_index_owner(db:&mut Db,m:Meta,name:&str)->Result<Option<TableInfo>>{
+    let name=ident(name)?;
+    let mut found=None;
+    if m.root!=0{db.walk(m.root,m.pages,0,0,u64::MAX,&mut|id,b|{
+        let t=cat_decode(id,b,m.root,m.pages)?;
+        if t.indexes.iter().any(|i|i.name==name){found=Some(t);Ok(false)}else{Ok(true)}
+    })?;}
+    Ok(found)
+}
+fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value)->Result<Option<Row>>{
+    let col=t.schema.column_index(column)?;
+    let i=t.indexes.iter().find(|i|i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
+    let Some(key)=numeric_key(value,t.schema.columns[col].data_type)? else{return Ok(None);};
+    let Some(bytes)=db.get_at(index_meta(m,i),key)? else{return Ok(None);};
+    let id=payload_id(&bytes)?;
+    let row=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("unique index points to missing row"))?;
+    let row=decode_row(&t.schema,id,&row)?;
+    if row_key(t,i,Some(&row))?!=Some(key){return Err(Error::Corrupt("unique index key mismatch"));}
+    Ok(Some(row))
+}
+fn unique_range(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+    let col=t.schema.column_index(column)?;
+    let i=t.indexes.iter().find(|i|i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
+    let mut next=Some(low);
+    if i.root==0||low>high{return Ok(());}
+    while let Some(start)=next{
+        let mut items=Vec::with_capacity(INDEX_BATCH);
+        db.walk(i.root,m.pages,0,start,high,&mut|key,b|{items.push((key,payload_id(b)?));Ok(items.len()<INDEX_BATCH)})?;
+        next=if items.len()==INDEX_BATCH{items.last().and_then(|(k,_)|k.checked_add(1)).filter(|k|*k<=high)}else{None};
+        for (key,id) in items{
+            let row=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("unique index points to missing row"))?;
+            let row=decode_row(&t.schema,id,&row)?;
+            if row_key(t,i,Some(&row))?!=Some(key){return Err(Error::Corrupt("unique index key mismatch"));}
+            if !visit(row)?{return Ok(());}
+        }
+    }
+    Ok(())
+}
+/// Ordered numeric encoding; signed values use sign-bit flip, unsigned unchanged.
+pub fn encode_index_bound(value:&Value,ty:Type)->Result<u64>{
+    numeric_key(value,ty)?.ok_or(Error::Invalid("NULL index bound"))
+}
+impl RelDb{
+    pub fn lookup_unique(&mut self,table:&str,column:&str,value:&Value)->Result<Option<Row>>{
+        let t=self.table(table)?;let m=self.db.m;unique_lookup(&mut self.db,m,&t,column,value)
+    }
+    /// Inclusive typed numeric range, in indexed-value order (NULL excluded).
+    pub fn scan_unique_range(&mut self,table:&str,column:&str,low:&Value,high:&Value,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.table(table)?;let ty=t.schema.columns[t.schema.column_index(column)?].data_type;
+        let low=encode_index_bound(low,ty)?;let high=encode_index_bound(high,ty)?;
+        let m=self.db.m;unique_range(&mut self.db,m,&t,column,low,high,visit)
+    }
+}
+#[derive(Clone,Copy)]
+enum Change{Insert,Update,Delete}
+impl RelTx<'_>{
+    fn save_table(&mut self,t:&TableInfo)->Result<()>{
+        self.tx.put(t.id,&cat_encode(t)?)?;self.tx.flush_staged()
+    }
+    fn build_unique(&mut self,t:&TableInfo,i:&mut UniqueIndex)->Result<()>{
+        let cat=self.tx.m;
+        i.root=0;i.entries=0;
+        self.tx.m=index_meta(cat,i);
+        let mut next=Some(0);
+        while let Some(start)=next{
+            let (keys,following)=row_key_batch(self.tx.db,cat,t,i,start)?;
+            for (k,id) in keys {self.tx.insert(k,&id.to_le_bytes())?;}
+            next=following;
+        }
+        self.tx.flush_staged()?;
+        i.root=self.tx.m.root;i.entries=self.tx.m.count;
+        self.tx.m=Meta{pages:self.tx.m.pages,..cat};
+        Ok(())
+    }
+    pub fn create_unique_index(&mut self,name:&str,table:&str,column:&str)->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            let name=ident(name)?;
+            let mut t=self.find(table)?;
+            let col=t.schema.column_index(column)?;
+            if !matches!(t.schema.columns[col].data_type,Type::Integer|Type::Unsigned){return Err(Error::Invalid("unique indexes currently require INTEGER/UNSIGNED"));}
+            if t.indexes.iter().any(|i|i.column as usize==col)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
+            let mut i=UniqueIndex{name,column:col as u16,entries:0,root:0};
+            self.build_unique(&t,&mut i)?;
+            t.indexes.push(i);self.save_table(&t)
+        })();
+        self.fail(result)
+    }
+    pub fn drop_index(&mut self,name:&str)->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            self.tx.flush_staged()?;
+            let name=ident(name)?;
+            let mut t=find_index_owner(self.tx.db,self.tx.m,&name)?.ok_or(Error::NotFound)?;
+            t.indexes.retain(|i|i.name!=name);self.save_table(&t)
+        })();
+        self.fail(result)
+    }
+    pub fn rebuild_index(&mut self,name:&str)->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            self.tx.flush_staged()?;
+            let name=ident(name)?;
+            let mut t=find_index_owner(self.tx.db,self.tx.m,&name)?.ok_or(Error::NotFound)?;
+            let pos=t.indexes.iter().position(|i|i.name==name).ok_or(Error::NotFound)?;
+            let mut i=t.indexes[pos].clone();self.build_unique(&t,&mut i)?;t.indexes[pos]=i;self.save_table(&t)
+        })();
+        self.fail(result)
+    }
+    fn indexed_change(&mut self,name:&str,id:u64,row:Option<Row>,change:Change)->Result<bool>{
+        self.ensure()?;
+        let result=(||{
+            let mut t=self.find(name)?;
+            let mut cat=self.tx.m;
+            let old=self.tx.db.get_at(table_meta(cat,&t),id)?.map(|b|decode_row(&t.schema,id,&b)).transpose()?;
+            match change{
+                Change::Insert if old.is_some()=>return Err(Error::Exists),
+                Change::Update if old.is_none()=>return Err(Error::NotFound),
+                Change::Delete if old.is_none()=>return Ok(false),
+                _=>{}
+            }
+            let encoded=row.as_ref().map(|r|encode_row(&t.schema,&r.values)).transpose()?;
+            for idx in 0..t.indexes.len(){
+                let mut i=t.indexes[idx].clone();
+                let a=row_key(&t,&i,old.as_ref())?;
+                let b=row_key(&t,&i,row.as_ref())?;
+                if let Some(k)=a{
+                    let found=self.tx.db.get_at(index_meta(cat,&i),k)?.ok_or(Error::Corrupt("unique index missing old entry"))?;
+                    if payload_id(&found)?!=id{return Err(Error::Corrupt("unique index old entry mismatch"));}
+                }
+                if a!=b{
+                    self.tx.m=index_meta(cat,&i);
+                    if let Some(k)=a{if !self.tx.delete(k)?{return Err(Error::Corrupt("unique index delete missing"));}}
+                    if let Some(k)=b{self.tx.insert(k,&id.to_le_bytes())?;}
+                    self.tx.flush_staged()?;
+                    i.root=self.tx.m.root;i.entries=self.tx.m.count;
+                    cat.pages=self.tx.m.pages;
+                    self.tx.m=cat;
+                    t.indexes[idx]=i;
+                }
+            }
+            self.tx.m=table_meta(cat,&t);
+            match change{
+                Change::Insert=>self.tx.insert(id,encoded.as_deref().unwrap())?,
+                Change::Update=>self.tx.update(id,encoded.as_deref().unwrap())?,
+                Change::Delete=>{if !self.tx.delete(id)?{return Err(Error::Corrupt("table delete missing"));}},
+            }
+            self.tx.flush_staged()?;
+            t.root=self.tx.m.root;t.rows=self.tx.m.count;
+            cat.pages=self.tx.m.pages;self.tx.m=cat;
+            self.save_table(&t)?;Ok(true)
+        })();
+        self.fail(result)
+    }
+    pub fn lookup_unique(&mut self,table:&str,column:&str,value:&Value)->Result<Option<Row>>{
+        let t=self.find(table)?;unique_lookup(self.tx.db,self.tx.m,&t,column,value)
+    }
+    pub(crate) fn scan_unique_encoded(&mut self,table:&str,column:&str,lo:u64,hi:u64,visit:impl FnMut(Row)->Result<bool>)->Result<()>{
+        let t=self.find(table)?;unique_range(self.tx.db,self.tx.m,&t,column,lo,hi,visit)
+    }
 }

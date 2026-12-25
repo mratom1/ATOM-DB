@@ -59,7 +59,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>> {
             Tok::Num(n)
         } else if c == '?' {
             Tok::Param
-        } else if matches!(c, '(' | ')' | ',' | ';' | '=' | '*') {
+        } else if matches!(c, '(' | ')' | ',' | ';' | '=' | '*' | '<' | '>') {
             Tok::Sym(c)
         } else {
             return Err(Error::Invalid("unsupported SQL token"));
@@ -129,15 +129,22 @@ impl Literal {
 #[derive(Clone, Debug)]
 enum Filter {
     Eq(String, Literal),
+    Range(String,Literal,Comparison),
     Prefix(String, String),
     IsNull(String),
 }
+#[derive(Clone,Copy,Debug)]
+enum Comparison{Lt,Le,Gt,Ge}
 #[derive(Debug)]
 enum Stmt {
     Begin,
     Commit,
     Rollback,
     Create(String, Schema),
+    CreateUnique(String,String,String),
+    DropIndex(String),
+    RebuildIndex(String),
+    Explain(Box<Stmt>),
     Insert(String, Vec<Vec<Literal>>),
     Select {
         table: String,
@@ -145,6 +152,7 @@ enum Stmt {
         count: bool,
         filter: Option<Filter>,
         limit: Option<u64>,
+        order_by_id:bool,
     },
     Update(String, Vec<(String, Literal)>, u64),
     Delete(String, u64),
@@ -233,6 +241,12 @@ impl Parser {
         let col = self.ident()?;
         if self.sym('=') {
             Ok(Filter::Eq(col, self.literal()?))
+        } else if self.sym('<'){
+            let op=if self.sym('='){Comparison::Le}else{Comparison::Lt};
+            Ok(Filter::Range(col,self.literal()?,op))
+        } else if self.sym('>'){
+            let op=if self.sym('='){Comparison::Ge}else{Comparison::Gt};
+            Ok(Filter::Range(col,self.literal()?,op))
         } else if self.kw("like") {
             let s = match self.literal()? {
                 Literal::Text(s) | Literal::Bound(Value::Text(s)) => s,
@@ -270,7 +284,20 @@ impl Parser {
         if self.kw("rollback") {
             return Ok(Stmt::Rollback);
         }
+        if self.kw("explain"){
+            if !matches!(self.peek(),Some(Tok::Word(w)) if w=="select"){return Err(Error::Invalid("EXPLAIN requires SELECT"));}
+            return Ok(Stmt::Explain(Box::new(self.statement()?)));
+        }
+        if self.kw("drop"){self.need("index")?;return Ok(Stmt::DropIndex(self.ident()?));}
+        if self.kw("reindex"){return Ok(Stmt::RebuildIndex(self.ident()?));}
         if self.kw("create") {
+            if self.kw("unique"){
+                self.need("index")?;
+                let name=self.ident()?;self.need("on")?;let table=self.ident()?;
+                self.expect('(')?;let col=self.ident()?;self.expect(')')?;
+                return Ok(Stmt::CreateUnique(name,table,col));
+            }
+            if self.kw("index"){return Err(Error::Invalid("nonunique indexes not implemented; use CREATE UNIQUE INDEX"));}
             self.need("table")?;
             let name = self.ident()?;
             self.expect('(')?;
@@ -361,7 +388,8 @@ impl Parser {
             } else {
                 None
             };
-            if self.kw("order") {
+            let order_by_id=self.kw("order");
+            if order_by_id {
                 self.need("by")?;
                 self.need("id")?;
                 self.kw("asc");
@@ -377,6 +405,7 @@ impl Parser {
                 count,
                 filter,
                 limit,
+                order_by_id,
             });
         }
         if self.kw("update") {
@@ -421,6 +450,15 @@ fn predicate(schema: &Schema, row: &Row, filter: &Option<Filter>) -> Result<bool
                 && !matches!(row.values[i], Value::Null)
                 && row.values[i] == v)
         }
+        Some(Filter::Range(c,l,op))=>{
+            let (a,b)=if c=="id"{(row.id,l.id()?)}else{
+                let i=schema.column_index(c)?;let ty=schema.columns[i].data_type;
+                let v=l.typed(ty)?;
+                if matches!(row.values[i],Value::Null)||matches!(v,Value::Null){return Ok(false);}
+                (crate::relational::encode_index_bound(&row.values[i],ty)?,crate::relational::encode_index_bound(&v,ty)?)
+            };
+            Ok(match op{Comparison::Lt=>a<b,Comparison::Le=>a<=b,Comparison::Gt=>a>b,Comparison::Ge=>a>=b})
+        }
         Some(Filter::Prefix(c, p)) => {
             let i = schema.column_index(c)?;
             if schema.columns[i].data_type != Type::Text {
@@ -447,6 +485,14 @@ fn validate_filter(schema: &Schema, f: &Option<Filter>) -> Result<()> {
             l.typed(schema.columns[i].data_type)?;
             Ok(())
         }
+        Some(Filter::Range(c,l,_))=>{
+            if c=="id"{l.id()?;}else{
+                let i=schema.column_index(c)?;let ty=schema.columns[i].data_type;
+                if !matches!(ty,Type::Integer|Type::Unsigned){return Err(Error::Invalid("range requires numeric INTEGER/UNSIGNED"));}
+                l.typed(ty)?;
+            }
+            Ok(())
+        }
         Some(Filter::Prefix(c, _)) => {
             let i = schema.column_index(c)?;
             if schema.columns[i].data_type != Type::Text {
@@ -461,12 +507,51 @@ fn validate_filter(schema: &Schema, f: &Option<Filter>) -> Result<()> {
         }
     }
 }
+#[derive(Debug)]
+enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>)}
+fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool,order_by_id:bool)->Result<Plan>{
+    if count&&filter.is_none(){return Ok(Plan::MetadataCount);}
+    match filter{
+        Some(Filter::Eq(c,l)) if c=="id"=>Ok(Plan::Primary(l.id()?)),
+        Some(Filter::Eq(c,l))=>{
+            let idx=t.schema.column_index(c)?;
+            if let Some(i)=t.indexes.iter().find(|i|i.column as usize==idx){
+                Ok(Plan::UniqueEq(i.name.clone(),c.clone(),l.typed(t.schema.columns[idx].data_type)?))
+            }else{Ok(Plan::Scan)}
+        }
+        Some(Filter::Range(c,l,op)) if c!="id"&&(!order_by_id||count)=>{
+            let idx=t.schema.column_index(c)?;
+            if let Some(i)=t.indexes.iter().find(|i|i.column as usize==idx){
+                let v=l.typed(t.schema.columns[idx].data_type)?;
+                let range=if matches!(v,Value::Null){None}else{
+                    let k=crate::relational::encode_index_bound(&v,t.schema.columns[idx].data_type)?;
+                    match op{Comparison::Lt=>k.checked_sub(1).map(|upper|(0,upper)),Comparison::Le=>Some((0,k)),Comparison::Gt=>k.checked_add(1).map(|lower|(lower,u64::MAX)),Comparison::Ge=>Some((k,u64::MAX))}
+                };
+                Ok(Plan::UniqueRange(i.name.clone(),c.clone(),range))
+            }else{Ok(Plan::Scan)}
+        }
+        _=>Ok(Plan::Scan),
+    }
+}
+fn plan_label(p:&Plan)->String{
+    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}")}
+}
 fn execute(
     tx: &mut RelTx<'_>,
     stmt: Stmt,
     out: &mut impl FnMut(Event) -> Result<()>,
 ) -> Result<()> {
     match stmt {
+        Stmt::CreateUnique(name,table,col)=>{tx.create_unique_index(&name,&table,&col)?;out(Event::Affected(0))}
+        Stmt::DropIndex(name)=>{tx.drop_index(&name)?;out(Event::Affected(0))}
+        Stmt::RebuildIndex(name)=>{tx.rebuild_index(&name)?;out(Event::Affected(0))}
+        Stmt::Explain(stmt)=>{
+            let Stmt::Select{table,projection,filter,count,order_by_id,..}=*stmt else{return Err(Error::Invalid("EXPLAIN requires SELECT"));};
+            let t=tx.table(&table)?;validate_filter(&t.schema,&filter)?;
+            if !count&&projection!=vec!["*"]{for col in projection{if col!="id"{t.schema.column_index(&col)?;}}}
+            let plan=choose_plan(&t,&filter,count,order_by_id)?;
+            out(Event::Columns(vec!["plan".into()]))?;out(Event::Row(vec![Value::Text(plan_label(&plan))]))
+        }
         Stmt::Create(n, s) => {
             tx.create_table(&n, s)?;
             out(Event::Affected(0))
@@ -509,9 +594,11 @@ fn execute(
             count,
             filter,
             limit,
+            order_by_id,
         } => {
             let t = tx.table(&table)?;
-            let schema = t.schema;
+            let plan=choose_plan(&t,&filter,count,order_by_id)?;
+            let schema = t.schema.clone();
             validate_filter(&schema, &filter)?;
             let names = if count {
                 vec!["count".into()]
@@ -557,18 +644,12 @@ fn execute(
                 }
                 Ok(count || limit.is_none_or(|l| n < l))
             };
-            if count && filter.is_none() {
-                n = t.rows
-            } else if let Some(Filter::Eq(c, l)) = &filter {
-                if c == "id" {
-                    if let Some(r) = tx.get(&table, l.id()?)? {
-                        visit(r)?;
-                    }
-                } else {
-                    tx.scan(&table, 0, u64::MAX, &mut visit)?;
-                }
-            } else {
-                tx.scan(&table, 0, u64::MAX, &mut visit)?;
+            match plan{
+                Plan::MetadataCount=>n=t.rows,
+                Plan::Primary(id)=>{if let Some(r)=tx.get(&table,id)?{visit(r)?;}},
+                Plan::UniqueEq(_,column,value)=>{if let Some(r)=tx.lookup_unique(&table,&column,&value)?{visit(r)?;}},
+                Plan::UniqueRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_unique_encoded(&table,&column,lo,hi,&mut visit)?;}},
+                Plan::Scan=>tx.scan(&table,0,u64::MAX,&mut visit)?,
             }
             if count {
                 out(Event::Row(vec![Value::Unsigned(n)]))?;
