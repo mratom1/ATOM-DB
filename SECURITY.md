@@ -32,3 +32,7 @@ Seeded mutation fuzz and generated model-property regression now implemented and
 Optional ATOMENC2 online credential/KEK rewrap with independent random DEK, two authenticated generation-bound slots and strict latest credential policy. Existing encrypted pages/identity/data key unchanged; previously copied wrapper can expose unchanged DEK, so historical revocation requires actual data-key copy/re-encryption and external trusted anchor. Explicit non-destructive credential-slot salvage. See ROTATABLE_CREDENTIALS.md.
 
 Optional raw TLS1.3 server and verified CA/hostname Rust client implemented. Argon2id strict parameter verifier file, read-only/writer/admin raw roles, bounded concurrent auth/connection resources, audit metadata no credentials/payload. Classical ring provider, no PQ claim. See SECURE_TLS_RAW_SERVER.md.
+
+### Relational TLS checkpoint
+
+Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURE_RELATIONAL_TLS_SERVER.md). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.

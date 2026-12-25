@@ -760,16 +760,7 @@ impl PreparedStatement {
         self.parameter_count
     }
 
-    /// Value binding is typed at the tokenizer boundary: a supplied TEXT or BLOB
-    /// is never interpreted as SQL source. Total bound data is limited to the
-    /// engine's maximum single-value budget; oversized parameters are rejected
-    /// before cloning or transaction creation.
-    pub fn execute(
-        &self,
-        db: &mut RelDb,
-        parameters: &[Value],
-        mut out: impl FnMut(Event) -> Result<()>,
-    ) -> Result<()> {
+    fn bound_statement(&self,parameters:&[Value])->Result<Stmt>{
         if parameters.len() != self.parameter_count {
             return Err(Error::Invalid("SQL parameter count mismatch"));
         }
@@ -801,11 +792,45 @@ impl PreparedStatement {
         if p.peek().is_some() || matches!(stmt, Stmt::Begin | Stmt::Commit | Stmt::Rollback) {
             return Err(Error::Invalid("prepare requires one non-transaction statement"));
         }
-        let mut tx = db.transaction()?;
-        execute(&mut tx, stmt, &mut out)?;
+        Ok(stmt)
+    }
+
+    /// Value binding is typed at tokenizer boundary and bounded by native
+    /// value budget. Data is never interpreted as SQL source.
+    pub fn execute(&self,db:&mut RelDb,parameters:&[Value],mut out:impl FnMut(Event)->Result<()>)->Result<()>{
+        let stmt=self.bound_statement(parameters)?;
+        let mut tx=db.transaction()?;
+        execute(&mut tx,stmt,&mut out)?;
         tx.commit()?;
         out(Event::Transaction("commit"))
     }
+
+    /// Remote surface deliberately permits only one read or DML statement.
+    /// Resolve the actual parsed table inside the same transaction, and
+    /// authorize its persistent ID before accessing any row or index.
+    #[cfg(feature="server")]
+    pub(crate) fn execute_authorized(
+        &self,db:&mut RelDb,parameters:&[Value],
+        authorize:impl FnOnce(&str,u64,bool)->Result<()>,
+        mut out:impl FnMut(Event)->Result<()>
+    )->Result<()>{
+        let stmt=self.bound_statement(parameters)?;
+        let (table,write)=match &stmt{
+            Stmt::Select{table,..}=>(table.as_str(),false),
+            Stmt::Explain(inner)=>match inner.as_ref(){Stmt::Select{table,..}=>(table.as_str(),false),_=>return Err(Error::Invalid("remote SQL statement denied"))},
+            Stmt::Insert(table,_)|Stmt::Update(table,_,_)|Stmt::Delete(table,_)=>(table.as_str(),true),
+            _=>return Err(Error::Invalid("remote SQL statement denied")),
+        };
+        let mut tx=db.transaction()?;
+        let t=tx.find(table).map_err(|e|match e{Error::NotFound=>Error::Invalid("remote table access denied"),other=>other})?;
+        authorize(&t.name,t.id,write)?;
+        execute(&mut tx,stmt,&mut out)?;
+        tx.commit()?;
+        // Final outcome cannot retroactively cancel committed mutation.
+        let _=out(Event::Transaction("commit"));
+        Ok(())
+    }
+
 }
 
 /// Convenience wrapper for one-off typed parameter binding.

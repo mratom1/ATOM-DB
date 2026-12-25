@@ -546,7 +546,7 @@ impl RelTx<'_> {
         }
         r
     }
-    fn find(&mut self, name: &str) -> Result<TableInfo> {
+    pub(crate) fn find(&mut self, name: &str) -> Result<TableInfo> {
         self.ensure()?;
         self.tx.flush_staged()?;
         let m = self.tx.m;

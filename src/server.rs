@@ -1,9 +1,9 @@
 //! Opt-in TLS 1.3 raw server. No network listener in default embedded build.
-use crate::{Error,Result,snapshot::SharedDb};
+use crate::{Error,Result,snapshot::{SharedDb,SharedRelDb},remote_sql,relational::Value};
 use argon2::{Argon2,Algorithm,Version,Params,PasswordHasher,PasswordVerifier,password_hash::{PasswordHash,SaltString}};
 use rustls::{ClientConfig,ClientConnection,RootCertStore,ServerConfig as TlsConfig,ServerConnection,StreamOwned,pki_types::ServerName};
 use std::{
-    collections::BTreeMap,fs::{self,File,OpenOptions},io::{self,Read,Write,BufReader},
+    collections::{BTreeMap,BTreeSet},fs::{self,File,OpenOptions},io::{self,Read,Write,BufReader},
     net::{IpAddr,SocketAddr,TcpListener,TcpStream},path::Path,
     sync::{Arc,Mutex,atomic::{AtomicBool,AtomicUsize,Ordering}},
     thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH},
@@ -11,7 +11,9 @@ use std::{
 use zeroize::Zeroizing;
 
 const FORMAT:&str="ATOMDB-AUTH1";
+const FORMAT2:&str="ATOMDB-AUTH2";
 const ALPN:&[u8]=b"atomdb-raw-v1";
+const REL_ALPN:&[u8]=b"atomdb-rel-v1";
 const MAX_USERS:usize=1024;
 const MAX_AUTH_FILE:usize=1024*1024;
 const MAX_AUTH_FRAME:usize=1+1+64+1024;
@@ -71,7 +73,16 @@ impl Role{
         match command{GET|QUIT=>true,PUT|DELETE=>matches!(self,Self::Writer|Self::Admin),CHECK=>self==Self::Admin,_=>false}
     }
 }
-struct User{role:Role,phc:String}
+struct User{role:Role,phc:String,tables:BTreeSet<String>,ids:BTreeSet<u64>}
+struct Principal{role:Role,ids:BTreeSet<u64>}
+fn table_name(name:&str)->Result<String>{
+    if name.is_empty()||name.len()>128||
+        !name.as_bytes().first().is_some_and(|c|c.is_ascii_alphabetic()||*c==b'_')||
+        !name.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'){
+        return Err(Error::Invalid("invalid ACL table name"));
+    }
+    Ok(name.to_ascii_lowercase())
+}
 /// Offline provisioning only. PHC verifier strings, not plaintext passwords.
 pub struct Users{users:BTreeMap<String,User>,dummy:String}
 impl Users{
@@ -84,14 +95,45 @@ impl Users{
         if !username(name)||self.users.len()>=MAX_USERS{return Err(Error::Invalid("invalid username/user count"));}
         if self.users.contains_key(name){return Err(Error::Exists);}
         let phc=hash_password(password)?;
-        self.users.insert(name.into(),User{role,phc});Ok(())
+        self.users.insert(name.into(),User{role,phc,tables:BTreeSet::new(),ids:BTreeSet::new()});Ok(())
+    }
+    pub fn add_relational(&mut self,name:&str,role:Role,password:&[u8],tables:&[String])->Result<()>{
+        if tables.len()>256||role==Role::Admin&&!tables.is_empty()||role!=Role::Admin&&tables.is_empty(){
+            return Err(Error::Invalid("non-admin table ACL required; admin accesses all tables"));
+        }
+        let mut acl=BTreeSet::new();
+        for t in tables{if !acl.insert(table_name(t)?){return Err(Error::Invalid("duplicate ACL table"));}}
+        self.add(name,role,password)?;
+        self.users.get_mut(name).unwrap().tables=acl;
+        Ok(())
+    }
+    fn resolve_tables(&mut self,db:&SharedRelDb)->Result<()>{
+        let snapshot=db.snapshot()?;
+        for u in self.users.values_mut(){
+            u.ids.clear();
+            for name in &u.tables{
+                let t=snapshot.table(name).map_err(|_|Error::Invalid("ACL table not present in database"))?;
+                u.ids.insert(t.id);
+            }
+        }
+        Ok(())
     }
     pub fn save_new(&self,path:impl AsRef<Path>)->Result<()>{
         let p=path.as_ref();crate::backup::require_new(p)?;
         if self.users.is_empty(){return Err(Error::Invalid("no users configured"));}
         let mut f=tempfile::NamedTempFile::new_in(crate::backup::parent_of(p))?;
-        writeln!(f,"{FORMAT}")?;
-        for (name,u) in &self.users{writeln!(f,"{}\t{}\t{}",name,u.role.name(),u.phc)?;}
+        let relational=self.users.values().any(|u|!u.tables.is_empty());
+        let header=if relational{FORMAT2}else{FORMAT};writeln!(f,"{header}")?;
+        let mut written=header.len()+1;
+        for (name,u) in &self.users{
+            let line=if relational{
+                let acl=u.tables.iter().map(String::as_str).collect::<Vec<_>>().join(",");
+                format!("{}\t{}\t{}\t{}\n",name,u.role.name(),u.phc,acl)
+            }else{format!("{}\t{}\t{}\n",name,u.role.name(),u.phc)};
+            written=written.checked_add(line.len()).ok_or(Error::Invalid("auth file size overflow"))?;
+            if written>MAX_AUTH_FILE{return Err(Error::Invalid("auth file exceeds limit"));}
+            f.write_all(line.as_bytes())?;
+        }
         f.as_file().sync_all()?;
         f.persist_noclobber(p).map_err(|e|Error::Io(e.error))?;
         #[cfg(unix)] File::open(crate::backup::parent_of(p))?.sync_all()?;
@@ -103,27 +145,40 @@ impl Users{
         private_permissions(&m)?;
         let mut text=String::new();File::open(p)?.take(MAX_AUTH_FILE as u64+1).read_to_string(&mut text)?;
         if text.len()>MAX_AUTH_FILE{return Err(Error::Invalid("auth file too large"));}
-        let mut lines=text.lines();if lines.next()!=Some(FORMAT){return Err(Error::Invalid("auth file format"));}
+        let mut lines=text.lines();
+        let relational=match lines.next(){Some(FORMAT)=>false,Some(FORMAT2)=>true,_=>return Err(Error::Invalid("auth file format"))};
         let mut result=Self::new()?;
         for line in lines{
             let mut fields=line.split('\t');let name=fields.next().unwrap_or("");
             let role=Role::parse(fields.next().ok_or(Error::Invalid("missing auth role"))?)?;
             let phc=fields.next().ok_or(Error::Invalid("missing auth verifier"))?;
+            let mut tables=BTreeSet::new();
+            if relational{
+                let acl=fields.next().ok_or(Error::Invalid("missing table ACL field"))?;
+                if !acl.is_empty(){
+                    for t in acl.split(','){
+                        if tables.len()>=256||table_name(t)?!=t||!tables.insert(t.into()){
+                            return Err(Error::Invalid("invalid/duplicate ACL table"));
+                        }
+                    }
+                }
+                if role==Role::Admin&&!tables.is_empty(){return Err(Error::Invalid("admin ACL must be empty"));}
+            }
             if fields.next().is_some()||!username(name)||result.users.len()>=MAX_USERS||result.users.contains_key(name){return Err(Error::Invalid("auth file record"));}
             parse_hash(phc)?;
-            result.users.insert(name.into(),User{role,phc:phc.into()});
+            result.users.insert(name.into(),User{role,phc:phc.into(),tables,ids:BTreeSet::new()});
         }
         if result.users.is_empty(){return Err(Error::Invalid("no configured users"));}
         Ok(result)
     }
-    fn verify(&self,name:&str,password:&[u8])->Result<Option<Role>>{
+    fn verify(&self,name:&str,password:&[u8])->Result<Option<Principal>>{
         if password.is_empty()||password.len()>1024{return Ok(None);}
         // Unknown usernames still run the same bounded KDF on a dummy verifier.
         let user=self.users.get(name);
         let phc=user.map(|u|u.phc.as_str()).unwrap_or(&self.dummy);
         let h=parse_hash(phc)?;
         let valid=kdf()?.verify_password(password,&h).is_ok();
-        Ok(if valid{user.map(|u|u.role)}else{None})
+        Ok(if valid{user.map(|u|Principal{role:u.role,ids:u.ids.clone()})}else{None})
     }
 }
 fn private_permissions(m:&fs::Metadata)->Result<()>{
@@ -141,15 +196,22 @@ fn bounded_file(path:&Path)->Result<BufReader<io::Take<File>>>{
 }
 #[allow(deprecated)] // Explicit classical ring TLS1.3 provider; no PQ claim.
 pub fn tls_config(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
-    let mut cert_file=bounded_file(cert.as_ref())?;
+    tls_config_for(cert.as_ref(),key.as_ref(),ALPN)
+}
+pub fn tls_config_relational(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
+    tls_config_for(cert.as_ref(),key.as_ref(),REL_ALPN)
+}
+#[allow(deprecated)]
+fn tls_config_for(cert:&Path,key:&Path,protocol:&[u8])->Result<Arc<TlsConfig>>{
+    let mut cert_file=bounded_file(cert)?;
     let certs=rustls_pemfile::certs(&mut cert_file).collect::<std::result::Result<Vec<_>,_>>()?;
-    private_permissions(&fs::metadata(key.as_ref())?)?;
-    let mut key_file=bounded_file(key.as_ref())?;
+    private_permissions(&fs::metadata(key)?)?;
+    let mut key_file=bounded_file(key)?;
     let key=rustls_pemfile::private_key(&mut key_file)?.ok_or(Error::Invalid("missing TLS private key"))?;
     let mut config=TlsConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
         .with_no_client_auth().with_single_cert(certs,key).map_err(io_other)?;
-    config.alpn_protocols=vec![ALPN.to_vec()];Ok(Arc::new(config))
+    config.alpn_protocols=vec![protocol.to_vec()];Ok(Arc::new(config))
 }
 
 #[derive(Clone,Debug)]
@@ -161,12 +223,14 @@ pub struct Options{
     pub auth_window:Duration,
     pub io_timeout:Duration,
     pub max_audit_bytes:u64,
+    pub max_query_rows:u32,
+    pub max_query_bytes:u32,
     pub allow_remote:bool,
 }
 impl Default for Options{fn default()->Self{Self{
     max_connections:8,max_auth_inflight:2,max_value_bytes:1024*1024,
     attempts_per_window:5,auth_window:Duration::from_secs(60),io_timeout:Duration::from_secs(5),
-    max_audit_bytes:16*1024*1024,allow_remote:false,
+    max_audit_bytes:16*1024*1024,max_query_rows:1000,max_query_bytes:4*1024*1024,allow_remote:false,
 }}}
 impl Options{
     fn validate(&self)->Result<()>{
@@ -174,7 +238,8 @@ impl Options{
             !(1..=MAX_VALUE).contains(&self.max_value_bytes)||self.max_connections.checked_mul(self.max_value_bytes).is_none_or(|n|n>128*1024*1024)||
             !(1..=1000).contains(&self.attempts_per_window)||self.auth_window<Duration::from_secs(1)||self.auth_window>Duration::from_secs(3600)||
             self.io_timeout<Duration::from_millis(100)||self.io_timeout>Duration::from_secs(60)||
-            !(1024..=1024*1024*1024).contains(&self.max_audit_bytes){
+            !(1024..=1024*1024*1024).contains(&self.max_audit_bytes)||
+            !(1..=10000).contains(&self.max_query_rows)||!(128..=16*1024*1024).contains(&self.max_query_bytes){
             return Err(Error::Invalid("server resource options outside bounds"));
         }
         Ok(())
@@ -228,21 +293,31 @@ impl Monitor{
     pub fn active(&self)->usize{self.active.load(Ordering::Acquire)}
     pub fn rejected(&self)->usize{self.rejected.load(Ordering::Acquire)}
 }
+enum Backend{Raw(SharedDb),Relational(SharedRelDb)}
 struct State{
-    db:SharedDb,users:Users,tls:Arc<TlsConfig>,audit:Audit,
+    db:Backend,protocol:&'static [u8],users:Users,tls:Arc<TlsConfig>,audit:Audit,
     rate:Mutex<Rate>,auth_active:Arc<AtomicUsize>,options:Options,
 }
 pub struct Server{listener:TcpListener,state:Arc<State>,monitor:Monitor}
 impl Server{
     pub fn bind(addr:SocketAddr,db:SharedDb,users:Users,tls:Arc<TlsConfig>,audit_path:impl AsRef<Path>,options:Options)->Result<Self>{
+        if !db.stats()?.encrypted{return Err(Error::Invalid("server requires encrypted raw database"));}
+        if users.users.values().any(|u|!u.tables.is_empty()){return Err(Error::Invalid("relational ACL store not valid for raw server"));}
+        Self::bind_backend(addr,Backend::Raw(db),ALPN,users,tls,audit_path.as_ref(),options)
+    }
+    pub fn bind_relational(addr:SocketAddr,db:SharedRelDb,mut users:Users,tls:Arc<TlsConfig>,audit_path:impl AsRef<Path>,options:Options)->Result<Self>{
+        if !db.stats()?.encrypted{return Err(Error::Invalid("server requires encrypted relational database"));}
+        users.resolve_tables(&db)?;
+        Self::bind_backend(addr,Backend::Relational(db),REL_ALPN,users,tls,audit_path.as_ref(),options)
+    }
+    fn bind_backend(addr:SocketAddr,db:Backend,protocol:&'static [u8],users:Users,tls:Arc<TlsConfig>,audit_path:&Path,options:Options)->Result<Self>{
         options.validate()?;
         if !addr.ip().is_loopback()&&!options.allow_remote{return Err(Error::Invalid("explicit remote bind opt-in required"));}
-        if !db.stats()?.encrypted{return Err(Error::Invalid("server requires encrypted raw database"));}
         if users.users.is_empty(){return Err(Error::Invalid("no configured users"));}
         let listener=TcpListener::bind(addr)?;listener.set_nonblocking(true)?;
-        let audit=Audit::open(audit_path.as_ref(),options.max_audit_bytes)?;
+        let audit=Audit::open(audit_path,options.max_audit_bytes)?;
         let rate=Rate{peers:BTreeMap::new(),window:options.auth_window,limit:options.attempts_per_window};
-        let state=Arc::new(State{db,users,tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options});
+        let state=Arc::new(State{db,protocol,users,tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options});
         Ok(Self{listener,state,monitor:Monitor{active:Arc::new(AtomicUsize::new(0)),rejected:Arc::new(AtomicUsize::new(0))}})
     }
     pub fn local_addr(&self)->Result<SocketAddr>{Ok(self.listener.local_addr()?)}
@@ -330,7 +405,7 @@ impl State{
         while conn.is_handshaking(){
             if let Err(e)=conn.complete_io(&mut socket){let _=self.audit.log(peer,"-","tls","failed");return Err(e.into());}
         }
-        if conn.alpn_protocol()!=Some(ALPN)||conn.protocol_version()!=Some(rustls::ProtocolVersion::TLSv1_3){self.audit.log(peer,"-","tls","protocol_denied")?;return Err(Error::Invalid("TLS1.3 ALPN required"));}
+        if conn.alpn_protocol()!=Some(self.protocol)||conn.protocol_version()!=Some(rustls::ProtocolVersion::TLSv1_3){self.audit.log(peer,"-","tls","protocol_denied")?;return Err(Error::Invalid("TLS1.3 ALPN required"));}
         let mut stream=StreamOwned::new(conn,socket);
         stream.sock.reset();
         let b=match read_frame(&mut stream,MAX_AUTH_FRAME){
@@ -362,19 +437,30 @@ impl State{
                 Err(e)=>{self.audit.log(peer,&name,"frame","malformed")?;return Err(e);}
             };
             let cmd=b[0];
+            if let Backend::Relational(db)=&self.db{
+                if cmd==QUIT&&b.len()==1{
+                    self.audit.log(peer,&name,"quit","ok")?;stream.sock.reset();reply(&mut stream,OK,&[])?;break;
+                }
+                if cmd!=remote_sql::SQL_COMMAND{
+                    self.audit.log(peer,&name,"sql","invalid_command")?;stream.sock.reset();reply(&mut stream,INVALID,&[])?;continue;
+                }
+                self.relational_query(db,&role,peer,&name,&b,&mut stream)?;
+                continue;
+            }
+            let Backend::Raw(db)=&self.db else{unreachable!()};
             let op=op_name(cmd);
             let shape=match cmd{GET|DELETE=>b.len()==9,PUT=>b.len()>=9&&b.len()-9<=self.options.max_value_bytes,CHECK|QUIT=>b.len()==1,_=>false};
             if !shape{self.audit.log(peer,&name,op,"invalid")?;stream.sock.reset();reply(&mut stream,INVALID,&[])?;continue;}
-            if !role.permits(cmd){self.audit.log(peer,&name,op,"denied")?;stream.sock.reset();reply(&mut stream,DENIED,&[])?;continue;}
+            if !role.role.permits(cmd){self.audit.log(peer,&name,op,"denied")?;stream.sock.reset();reply(&mut stream,DENIED,&[])?;continue;}
             if cmd==QUIT{self.audit.log(peer,&name,op,"ok")?;stream.sock.reset();reply(&mut stream,OK,&[])?;break;}
             if matches!(cmd,PUT|DELETE){self.audit.log(peer,&name,op,"intent")?;}
             let (status,data)=match cmd{
-                GET=>match self.db.get_bounded(key(&b),self.options.max_value_bytes){
+                GET=>match db.get_bounded(key(&b),self.options.max_value_bytes){
                     Ok(Some(v))=>(OK,Zeroizing::new(v)),Ok(None)=>(NOT_FOUND,Zeroizing::new(vec![])),Err(Error::Invalid(_))=>(INVALID,Zeroizing::new(vec![])),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))
                 },
-                PUT=>match self.db.put(key(&b),&b[9..]){Ok(())=>(OK,Zeroizing::new(vec![])),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
-                DELETE=>match self.db.delete(key(&b)){Ok(true)=>(OK,Zeroizing::new(vec![])),Ok(false)=>(NOT_FOUND,Zeroizing::new(vec![])),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
-                CHECK=>match self.db.check(){Ok(n)=>(OK,Zeroizing::new(n.to_le_bytes().to_vec())),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
+                PUT=>match db.put(key(&b),&b[9..]){Ok(())=>(OK,Zeroizing::new(vec![])),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
+                DELETE=>match db.delete(key(&b)){Ok(true)=>(OK,Zeroizing::new(vec![])),Ok(false)=>(NOT_FOUND,Zeroizing::new(vec![])),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
+                CHECK=>match db.check(){Ok(n)=>(OK,Zeroizing::new(n.to_le_bytes().to_vec())),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
                 _=>unreachable!()
             };
             let label=match status{OK=>"ok",NOT_FOUND=>"not_found",INVALID=>"invalid",_=>"error"};
@@ -385,6 +471,48 @@ impl State{
         }
         stream.conn.send_close_notify();let _=stream.flush();Ok(())
     }
+    fn relational_query(&self,db:&SharedRelDb,principal:&Principal,peer:IpAddr,name:&str,frame:&[u8],stream:&mut StreamOwned<ServerConnection,DeadlineSocket>)->Result<()>{
+        let query=match remote_sql::decode_query(frame,self.options.max_value_bytes+9){
+            Ok(q) if q.rows<=self.options.max_query_rows&&q.bytes<=self.options.max_query_bytes=>q,
+            _=>{self.audit.log(peer,name,"sql","invalid")?;stream.sock.reset();reply(stream,INVALID,&[])?;return Ok(());}
+        };
+        let deadline=Instant::now()+self.options.io_timeout;
+        let mut rows=0u32;let mut total=0u32;
+        let result=db.prepared_authorized(&query.sql,&query.params,|_,id,write|{
+            if principal.role!=Role::Admin&&(!principal.ids.contains(&id)||write&&principal.role!=Role::Writer){
+                return Err(Error::Invalid("remote table access denied"));
+            }
+            if write{self.audit.log(peer,name,"sql_write","intent")?;}
+            Ok(())
+        },|event|{
+            if matches!(event,crate::sql::Event::Transaction(_)){return Ok(());}
+            if Instant::now()>deadline{return Err(Error::Invalid("remote result budget exceeded"));}
+            if matches!(event,crate::sql::Event::Row(_)){
+                rows=rows.checked_add(1).ok_or(Error::Invalid("remote result budget exceeded"))?;
+                if rows>query.rows{return Err(Error::Invalid("remote result budget exceeded"));}
+            }
+            let body=remote_sql::encode_event(&event,self.options.max_value_bytes)
+                .map_err(|_|Error::Invalid("remote result budget exceeded"))?.ok_or(Error::Invalid("remote event missing"))?;
+            let n=u32::try_from(body.len()+5).map_err(|_|Error::Invalid("remote result budget exceeded"))?;
+            total=total.checked_add(n).ok_or(Error::Invalid("remote result budget exceeded"))?;
+            if total>query.bytes{return Err(Error::Invalid("remote result budget exceeded"));}
+            stream.sock.reset();reply(stream,remote_sql::EVENT_REPLY,&body)?;
+            Ok(())
+        });
+        let status=match result{
+            Ok(())=>OK,
+            Err(Error::Invalid("remote table access denied"|"remote SQL statement denied"))=>DENIED,
+            Err(Error::Invalid("remote result budget exceeded"))=>remote_sql::LIMIT_REPLY,
+            Err(Error::Invalid(_))=>INVALID,
+            Err(Error::Io(e))=>{let _=self.audit.log(peer,name,"sql","connection_or_io_error");return Err(e.into());},
+            Err(_)=>SERVER_ERROR,
+        };
+        let label=match status{OK=>"ok",DENIED=>"denied",INVALID=>"invalid",remote_sql::LIMIT_REPLY=>"result_limit",_=>"error"};
+        self.audit.log(peer,name,"sql",label)?;
+        stream.sock.reset();reply(stream,status,&[])?;
+        Ok(())
+    }
+
 }
 
 /// Verified TLS raw client. No certificate or hostname verification bypass.
@@ -393,20 +521,24 @@ pub struct Reply{pub status:u8,pub data:Vec<u8>}
 impl Client{
     #[allow(deprecated)] // Match classical ring TLS1.3 provider; no PQ claim.
     pub fn connect(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration)->Result<Self>{
-        let mut roots=RootCertStore::empty();let mut f=bounded_file(ca.as_ref())?;
+        Self::connect_for(addr,hostname,ca.as_ref(),timeout,ALPN)
+    }
+    #[allow(deprecated)]
+    fn connect_for(addr:SocketAddr,hostname:&str,ca:&Path,timeout:Duration,protocol:&[u8])->Result<Self>{
+        let mut roots=RootCertStore::empty();let mut f=bounded_file(ca)?;
         for cert in rustls_pemfile::certs(&mut f){roots.add(cert?).map_err(io_other)?;}
         if roots.is_empty(){return Err(Error::Invalid("empty TLS trust roots"));}
         let mut cfg=ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
             .with_root_certificates(roots).with_no_client_auth();
-        cfg.alpn_protocols=vec![ALPN.to_vec()];
+        cfg.alpn_protocols=vec![protocol.to_vec()];
         let name=ServerName::try_from(hostname.to_owned()).map_err(io_other)?;
         let mut conn=ClientConnection::new(Arc::new(cfg),name).map_err(io_other)?;
         conn.set_buffer_limit(Some(64*1024));
         if timeout<Duration::from_millis(100)||timeout>Duration::from_secs(60){return Err(Error::Invalid("client timeout bounds"));}
         let mut socket=DeadlineSocket::new(TcpStream::connect_timeout(&addr,timeout)?,timeout)?;
         while conn.is_handshaking(){conn.complete_io(&mut socket)?;}
-        if conn.alpn_protocol()!=Some(ALPN){return Err(Error::Invalid("TLS ALPN mismatch"));}
+        if conn.alpn_protocol()!=Some(protocol){return Err(Error::Invalid("TLS ALPN mismatch"));}
         Ok(Self{stream:StreamOwned::new(conn,socket)})
     }
     pub fn request(&mut self,b:&[u8])->Result<Reply>{
@@ -427,6 +559,58 @@ impl Client{
     pub fn delete(&mut self,key:u64)->Result<Reply>{let mut b=vec![DELETE];b.extend_from_slice(&key.to_le_bytes());self.request(&b)}
     pub fn check(&mut self)->Result<Reply>{self.request(&[CHECK])}
     pub fn quit(&mut self)->Result<Reply>{self.request(&[QUIT])}
+}
+
+/// Verified TLS relational client for bounded typed single-statement SQL.
+/// Prior emitted events provisional until final OK.
+pub struct RelClient{client:Client,closed:bool}
+impl RelClient{
+    pub fn connect(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration)->Result<Self>{
+        Ok(Self{client:Client::connect_for(addr,hostname,ca.as_ref(),timeout,REL_ALPN)?,closed:false})
+    }
+    pub fn authenticate(&mut self,name:&str,password:&[u8])->Result<Reply>{
+        if self.closed{return Err(Error::Invalid("relational client closed"));}
+        self.client.authenticate(name,password)
+    }
+    /// Returning false closes transport, returns CLIENT_CANCELLED.
+    /// For mutation transport cancellation cannot guarantee rollback if
+    /// commit already happened; never blindly retry uncertain operations.
+    pub fn execute(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,mut visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
+        if self.closed{return Err(Error::Invalid("relational client closed"));}
+        let request=Zeroizing::new(remote_sql::encode_query(sql,params,rows,bytes)?);
+        let result=(||{
+            self.client.stream.sock.reset();write_frame(&mut self.client.stream,&request)?;
+            let mut received_rows=0u32;let mut received_bytes=0u32;
+            let deadline=Instant::now()+self.client.stream.sock.timeout;
+            loop{
+                if Instant::now()>deadline{return Err(Error::Invalid("remote client query deadline"));}
+                self.client.stream.sock.reset();
+                let response=read_frame(&mut self.client.stream,MAX_VALUE+1)?.ok_or(Error::Invalid("server disconnected before SQL resolution"))?;
+                if response[0]!=remote_sql::EVENT_REPLY{
+                    if response.len()!=1||!matches!(response[0],OK|NOT_FOUND|INVALID|AUTH_REQUIRED|DENIED|RATE_LIMITED|BUSY|SERVER_ERROR|remote_sql::LIMIT_REPLY){return Err(Error::Invalid("remote SQL status payload"));}
+                    return Ok(response[0]);
+                }
+                let n=u32::try_from(response.len()+4).map_err(|_|Error::Invalid("remote client result budget"))?;
+                received_bytes=received_bytes.checked_add(n).ok_or(Error::Invalid("remote client result budget"))?;
+                if received_bytes>bytes{return Err(Error::Invalid("remote client result budget"));}
+                let event=remote_sql::decode_event(&response[1..])?;
+                if event.kind==remote_sql::ROW{
+                    received_rows=received_rows.checked_add(1).ok_or(Error::Invalid("remote client row budget"))?;
+                    if received_rows>rows{return Err(Error::Invalid("remote client row budget"));}
+                }
+                if !visit(event)?{return Ok(remote_sql::CLIENT_CANCELLED);}
+            }
+        })();
+        if result.is_err()||matches!(result,Ok(remote_sql::CLIENT_CANCELLED)){self.close_transport();}
+        result
+    }
+    fn close_transport(&mut self){
+        let _=self.client.stream.sock.inner.shutdown(std::net::Shutdown::Both);self.closed=true;
+    }
+    pub fn quit(&mut self)->Result<Reply>{
+        if self.closed{return Err(Error::Invalid("relational client closed"));}
+        let r=self.client.quit()?;self.closed=true;Ok(r)
+    }
 }
 
 #[cfg(test)]

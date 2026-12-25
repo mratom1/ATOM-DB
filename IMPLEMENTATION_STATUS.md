@@ -80,3 +80,7 @@ Security QA checkpoint: deterministic mutation fuzz 822k inputs, actual SQL roll
 Optional rotatable encrypted ATOMENC2 envelope and actual live credential rewrap implemented for raw/relational, legacy v1 remains default/readable. Explicit torn-slot NEW-file recovery and non-destructive migration. No claim of true online data key replacement.
 
 Opt-in actual TLS1.3 raw server (Rustls/ring classical), strict Argon2id users, database-level roles, bounded network frames/absolute deadlines/connections/auth-rate state, audit new private segments and verified client. Default embedded feature excludes TLS. See SECURE_TLS_RAW_SERVER.md. No relational/table ACL/remote SQL or public deployment yet.
+
+### Relational TLS checkpoint
+
+Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURE_RELATIONAL_TLS_SERVER.md). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.

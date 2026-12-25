@@ -30,3 +30,7 @@ Seeded mutation/model QA executed; not coverage-guided or exhaustive fuzz campai
 Optional ATOMENC2 credential rewrap does not rotate data-encryption key or invalidate stolen/copied historical wrappers. Full DEK change uses new encrypted copy today; true online DEK migration pending. Strict torn-slot recovery to NEW file only.
 
 Optional raw server feature available, real verified TLS1.3, authentication, coarse database roles and bounded client resources. No remote relational SQL/table RBAC, connection pool, public deployment, live account management or distributed mode.
+
+### Relational TLS checkpoint
+
+Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURE_RELATIONAL_TLS_SERVER.md). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.

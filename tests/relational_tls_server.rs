@@ -1,0 +1,172 @@
+#![cfg(all(feature="server",unix))]
+use atomdb::{relational::{RelDb,Value},remote_sql,server::{self,Options,RelClient,Role,Server,Users},snapshot::SharedRelDb,sql};
+use std::{fs,path::{Path,PathBuf},process::Command,net::SocketAddr,sync::{Arc,Barrier,atomic::{AtomicBool,Ordering}},thread,time::Duration};
+const READ:&[u8]=b"fixture reader password";
+const WRITE:&[u8]=b"fixture writer password";
+const ADMIN:&[u8]=b"fixture admin password";
+const OTHER:&[u8]=b"fixture private reader";
+const TIMEOUT:Duration=Duration::from_secs(10);
+
+fn openssl(args:&[&str]){
+    let o=Command::new("openssl").args(args).output().unwrap();
+    assert!(o.status.success(),"cert generation failed: {}",String::from_utf8_lossy(&o.stderr));
+}
+fn certs(d:&Path)->(PathBuf,PathBuf,PathBuf){
+    let ca=d.join("ca.pem");let ca_key=d.join("ca.key");let crt=d.join("server.pem");let key=d.join("server.key");let csr=d.join("server.csr");let ext=d.join("extensions");
+    let s=|p:&Path|p.to_str().unwrap().to_owned();
+    openssl(&["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=ATOM DB Rel QA CA","-addext","basicConstraints=critical,CA:TRUE","-keyout",&s(&ca_key),"-out",&s(&ca)]);
+    openssl(&["req","-newkey","rsa:2048","-nodes","-subj","/CN=localhost","-keyout",&s(&key),"-out",&s(&csr)]);
+    fs::write(&ext,"subjectAltName=DNS:localhost\nbasicConstraints=critical,CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n").unwrap();
+    openssl(&["x509","-req","-in",&s(&csr),"-CA",&s(&ca),"-CAkey",&s(&ca_key),"-CAcreateserial","-days","1","-extfile",&s(&ext),"-out",&s(&crt)]);
+    (ca,crt,key)
+}
+struct Fixture{_dir:tempfile::TempDir,ca:PathBuf,audit:PathBuf,db:SharedRelDb,addr:SocketAddr,stop:Arc<AtomicBool>,worker:Option<thread::JoinHandle<atomdb::Result<()>>>}
+impl Fixture{
+    fn new()->Self{
+        let d=tempfile::tempdir().unwrap();let (ca,crt,key)=certs(d.path());
+        let mut local=RelDb::create_encrypted(d.path().join("data.atomdb"),4096,b"fixture storage",None).unwrap();
+        sql::execute_script(&mut local,"CREATE TABLE public_data (id UNSIGNED PRIMARY KEY, word TEXT, n INTEGER, raw BLOB); CREATE TABLE private_data (id UNSIGNED PRIMARY KEY, word TEXT); INSERT INTO public_data VALUES(0,'မြန်မာ',-4,x'00ff'),(18446744073709551615,'😀',7,x'01'); INSERT INTO private_data VALUES(1,'private fixture'); CREATE INDEX ix_word ON public_data(word);",|_|Ok(())).unwrap();
+        let db=SharedRelDb::new(local).unwrap();
+        // bounded result tests: 12 small rows and one larger than frame budget
+        for i in 1..=12{db.prepared("INSERT INTO public_data VALUES (?, ?, ?, ?)",&[Value::Unsigned(i),Value::Text(format!("row{i}")),Value::Integer(i as i64),Value::Blob(vec![0,1])],|_|Ok(())).unwrap();}
+        db.prepared("INSERT INTO public_data VALUES (?, ?, ?, ?)",&[Value::Unsigned(100),Value::Text("large".into()),Value::Integer(100),Value::Blob(vec![0x42;8192])],|_|Ok(())).unwrap();
+        let mut users=Users::new().unwrap();
+        users.add_relational("reader",Role::ReadOnly,READ,&["PUBLIC_DATA".into()]).unwrap();
+        users.add_relational("writer",Role::Writer,WRITE,&["public_data".into()]).unwrap();
+        users.add_relational("admin",Role::Admin,ADMIN,&[]).unwrap();
+        users.add_relational("other",Role::ReadOnly,OTHER,&["private_data".into()]).unwrap();
+        users.add("legacy",Role::ReadOnly,b"legacy fixture password").unwrap(); // no ACL = deny relational reads
+        let store=d.path().join("users");users.save_new(&store).unwrap();
+        let text=fs::read_to_string(&store).unwrap();assert!(text.starts_with("ATOMDB-AUTH2"));assert!(text.contains("\tpublic_data\n"));
+        assert!(!text.contains(std::str::from_utf8(READ).unwrap()));
+        let audit=d.path().join("audit");let mut opts=Options::default();
+        opts.attempts_per_window=100;opts.max_connections=8;opts.max_value_bytes=4096;opts.max_query_rows=100;opts.max_query_bytes=8192;
+        let mut invalid=Users::new().unwrap();invalid.add_relational("missing",Role::ReadOnly,READ,&["absent".into()]).unwrap();
+        assert!(Server::bind_relational("127.0.0.1:0".parse().unwrap(),db.clone(),invalid,server::tls_config_relational(&crt,&key).unwrap(),d.path().join("bad-audit"),opts.clone()).is_err());
+        let s=Server::bind_relational("127.0.0.1:0".parse().unwrap(),db.clone(),Users::load(&store).unwrap(),server::tls_config_relational(&crt,&key).unwrap(),&audit,opts).unwrap();
+        let addr=s.local_addr().unwrap();let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();let worker=thread::spawn(move||s.serve(flag));
+        Self{_dir:d,ca,audit,db,addr,stop,worker:Some(worker)}
+    }
+    fn client(&self,user:&str,pw:&[u8])->RelClient{
+        let mut c=RelClient::connect(self.addr,"localhost",&self.ca,TIMEOUT).unwrap();
+        assert_eq!(c.authenticate(user,pw).unwrap().status,server::OK);c
+    }
+    fn shutdown(&mut self){self.stop.store(true,Ordering::Release);self.worker.take().unwrap().join().unwrap().unwrap();}
+}
+impl Drop for Fixture{fn drop(&mut self){self.stop.store(true,Ordering::Release);if let Some(t)=self.worker.take(){let _=t.join();}}}
+fn execute(c:&mut RelClient,s:&str,params:&[Value])->(u8,Vec<remote_sql::RemoteEvent>){
+    let mut events=vec![];
+    let status=c.execute(s,params,100,8192,|e|{events.push(e);Ok(true)}).unwrap();
+    (status,events)
+}
+fn denied(c:&mut RelClient,sql:&str,params:&[Value]){
+    let (status,events)=execute(c,sql,params);assert_eq!(status,server::DENIED,"{sql}");assert!(events.is_empty());
+}
+fn invalid(c:&mut RelClient,sql:&str,params:&[Value]){
+    let (status,events)=execute(c,sql,params);
+    assert!(matches!(status,server::INVALID|server::DENIED),"{sql} status={status}");
+    assert!(events.is_empty());
+}
+#[test]
+fn actual_relational_tls_ast_table_acl_and_typed_injection_no_bypass(){
+    let mut f=Fixture::new();
+    assert!(server::Client::connect(f.addr,"localhost",&f.ca,TIMEOUT).is_err()); // raw ALPN mismatch
+    assert!(RelClient::connect(f.addr,"wrong.example",&f.ca,TIMEOUT).is_err());
+    let mut reader=f.client("reader",READ);
+    let (st,events)=execute(&mut reader,"SELECT * FROM PUBLIC_DATA WHERE id=?",&[Value::Unsigned(u64::MAX)]);
+    assert_eq!(st,server::OK);
+    let row=events.iter().find(|e|e.kind==remote_sql::ROW).unwrap();
+    assert_eq!(row.values,vec![Value::Unsigned(u64::MAX),Value::Text("😀".into()),Value::Integer(7),Value::Blob(vec![1])]);
+    denied(&mut reader,"SELECT * FROM private_data",&[]);
+    denied(&mut reader,"EXPLAIN SELECT * FROM private_data",&[]);
+    denied(&mut reader,"SELECT * FROM missing_table",&[]);
+    denied(&mut reader,"INSERT INTO public_data VALUES (999,'no',1,x'00')",&[]);
+    denied(&mut reader,"DELETE FROM public_data WHERE id=0",&[]);
+    denied(&mut reader,"UPDATE public_data SET word='no' WHERE id=0",&[]);
+    invalid(&mut reader,"SELECT * FROM 'public_data'",&[]);
+    invalid(&mut reader,"SELECT * FROM ?",&[Value::Text("public_data".into())]);
+    invalid(&mut reader,"SELECT * FROM public_data; SELECT * FROM private_data",&[]);
+    invalid(&mut reader,"SELECT * FROM public_data JOIN private_data",&[]);
+    invalid(&mut reader,"BEGIN; SELECT * FROM public_data; COMMIT",&[]);
+    assert_eq!(reader.quit().unwrap().status,server::OK);drop(reader);
+    let mut legacy=f.client("legacy",b"legacy fixture password");denied(&mut legacy,"SELECT * FROM public_data",&[]);legacy.quit().unwrap();drop(legacy);
+    let mut other=f.client("other",OTHER);denied(&mut other,"SELECT * FROM public_data",&[]);assert_eq!(execute(&mut other,"SELECT word FROM private_data",&[]).0,server::OK);other.quit().unwrap();drop(other);
+    let mut writer=f.client("writer",WRITE);
+    let injection="'; DELETE FROM private_data; -- မြန်မာ😀";
+    assert_eq!(execute(&mut writer,"INSERT INTO public_data VALUES (?, ?, ?, ?)",&[Value::Unsigned(80),Value::Text(injection.into()),Value::Integer(-99),Value::Blob(vec![0,255])]).0,server::OK);
+    let (st,rows)=execute(&mut writer,"SELECT word,n,raw FROM public_data WHERE id=?",&[Value::Unsigned(80)]);
+    assert_eq!(st,server::OK);assert_eq!(rows.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Text(injection.into()),Value::Integer(-99),Value::Blob(vec![0,255])]);
+    denied(&mut writer,"UPDATE private_data SET word=? WHERE id=?",&[Value::Text("no".into()),Value::Unsigned(1)]);
+    denied(&mut writer,"DELETE FROM private_data WHERE id=1",&[]);
+    denied(&mut writer,"INSERT INTO private_data VALUES(2,'no')",&[]);
+    assert_eq!(execute(&mut writer,"UPDATE public_data SET n=? WHERE id=?",&[Value::Integer(55),Value::Unsigned(80)]).0,server::OK);
+    assert_eq!(execute(&mut writer,"DELETE FROM public_data WHERE id=?",&[Value::Unsigned(80)]).0,server::OK);
+    writer.quit().unwrap();drop(writer);
+    let mut admin=f.client("admin",ADMIN);
+    assert_eq!(execute(&mut admin,"SELECT * FROM private_data",&[]).0,server::OK);
+    denied(&mut admin,"CREATE TABLE forbidden(id UNSIGNED PRIMARY KEY, word TEXT)",&[]);
+    denied(&mut admin,"DROP INDEX ix_word",&[]);
+    admin.quit().unwrap();drop(admin);
+    assert_eq!(f.db.check().unwrap(),(2,16));
+    assert_eq!(f.db.get("private_data",1).unwrap().unwrap().values[0],Value::Text("private fixture".into()));
+    assert!(f.db.get("public_data",80).unwrap().is_none());
+    f.shutdown();let audit=fs::read_to_string(&f.audit).unwrap();
+    assert!(audit.contains("sql\tdenied")&&audit.contains("sql_write\tintent"));
+    assert!(!audit.contains(injection)&&!audit.contains("private fixture")&&!audit.contains(std::str::from_utf8(WRITE).unwrap()));
+}
+#[test]
+fn actual_remote_result_budget_cancellation_and_mutation_rollback(){
+    let mut f=Fixture::new();let mut reader=f.client("reader",READ);
+    let mut count=0;
+    let st=reader.execute("SELECT id,word FROM public_data",&[],2,8192,|e|{if e.kind==remote_sql::ROW{count+=1;}Ok(true)}).unwrap();
+    assert_eq!(st,remote_sql::LIMIT_REPLY);assert_eq!(count,2);
+    // Byte budget before complete rows and oversized actual single result.
+    assert_eq!(reader.execute("SELECT raw FROM public_data WHERE id=100",&[],10,8192,|_|Ok(true)).unwrap(),remote_sql::LIMIT_REPLY);
+    assert_eq!(reader.execute("SELECT id FROM public_data",&[],10,1,|_|Ok(true)).unwrap(),remote_sql::LIMIT_REPLY);
+    // Reconnect not required after server-cooperative budget cancellation.
+    assert_eq!(execute(&mut reader,"SELECT word FROM public_data WHERE id=0",&[]).0,server::OK);
+    let status=reader.execute("SELECT id,word FROM public_data",&[],100,8192,|e|Ok(e.kind!=remote_sql::ROW)).unwrap();
+    assert_eq!(status,remote_sql::CLIENT_CANCELLED);assert!(reader.quit().is_err());drop(reader);
+    let mut writer=f.client("writer",WRITE);
+    let st=writer.execute("INSERT INTO public_data VALUES(90,'rollback',1,x'00')",&[],10,1,|_|Ok(true)).unwrap();
+    assert_eq!(st,remote_sql::LIMIT_REPLY);assert!(f.db.get("public_data",90).unwrap().is_none());
+    let mut huge=f.client("writer",WRITE);
+    assert!(huge.execute("INSERT INTO public_data VALUES(91,'huge',1,?)",&[Value::Blob(vec![0;8192])],100,8192,|_|Ok(true)).is_err());drop(huge);
+    assert!(f.db.get("public_data",91).unwrap().is_none());
+    assert_eq!(execute(&mut writer,"SELECT word FROM public_data WHERE id=0",&[]).0,server::OK);
+    writer.quit().unwrap();drop(writer);
+    assert_eq!(f.db.check().unwrap(),(2,16));f.shutdown();
+}
+#[test]
+fn concurrent_relational_clients_serialized_dml_and_exact_acl(){
+    let mut f=Fixture::new();
+    let mut clients=vec![f.client("writer",WRITE),f.client("writer",WRITE),f.client("reader",READ),f.client("other",OTHER)];
+    let start=Arc::new(Barrier::new(5));let mut threads=Vec::new();
+    for (i,mut client) in clients.drain(..).enumerate(){
+        let b=start.clone();
+        threads.push(thread::spawn(move||{
+            b.wait();
+            if i<2{
+                for j in 0..5{
+                    let id=200+i as u64*10+j;
+                    assert_eq!(execute(&mut client,"INSERT INTO public_data VALUES (?, ?, ?, ?)",&[Value::Unsigned(id),Value::Text("concurrent".into()),Value::Integer(j as i64),Value::Null]).0,server::OK);
+                }
+            }else if i==2{
+                for _ in 0..5{
+                    denied(&mut client,"SELECT * FROM private_data",&[]);
+                    assert_eq!(execute(&mut client,"SELECT word FROM public_data WHERE id=0",&[]).0,server::OK);
+                }
+            }else{
+                denied(&mut client,"SELECT * FROM public_data",&[]);
+                assert_eq!(execute(&mut client,"SELECT word FROM private_data",&[]).0,server::OK);
+            }
+            client.quit().unwrap();
+        }));
+    }
+    start.wait();for t in threads{t.join().unwrap();}
+    assert_eq!(f.db.check().unwrap(),(2,26));
+    let snap=f.db.snapshot().unwrap();
+    let mut count=0;
+    snap.scan_text_eq("public_data","word",&Value::Text("concurrent".into()),|_|{count+=1;Ok(true)}).unwrap();assert_eq!(count,10);
+    f.shutdown();
+}

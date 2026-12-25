@@ -1564,5 +1564,7 @@ mod rotatable_envelope;
 pub mod rotation;
 #[cfg(feature="server")]
 pub mod server;
+#[cfg(feature="server")]
+pub mod remote_sql;
 #[cfg(test)]
 mod fuzz_regression;

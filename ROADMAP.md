@@ -39,3 +39,7 @@ Actual seeded mutation fuzz and model property tests documented in FUZZ_PROPERTY
 Online credential/KEK rewrap checkpoint (ATOMENC2 dual authenticated slots), not true online DEK re-encryption. Future: versioned data keys/page migration with safe key retirement, security server TLS/auth/RBAC.
 
 Raw TLS server security vertical actual tested. Next relational table ACL and bounded prepared remote SQL, connection pool, user/admin lifecycle and server operational hardening. No production deployment claim.
+
+### Relational TLS checkpoint
+
+Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURE_RELATIONAL_TLS_SERVER.md). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.

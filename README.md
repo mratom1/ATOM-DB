@@ -52,3 +52,7 @@ Optional raw encrypted commit-intent journal available on Unix with verified exp
 Optional ATOMENC2 wrapped-DEK credential rewrap available; existing ATOMENC1 default and compatibility retained. See ROTATABLE_CREDENTIALS.md/test report for distinction from true data-key rotation.
 
 Experimental opt-in raw TLS1.3 server and verified Rust client CLI/API: see SECURE_TLS_RAW_SERVER.md. Default embedded build no network server/TLS dependencies.
+
+### Relational TLS checkpoint
+
+Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURE_RELATIONAL_TLS_SERVER.md). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.

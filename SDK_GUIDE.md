@@ -32,3 +32,7 @@ Java/Kotlin-callable standard JNI source SDK implemented at sdk/android; actual 
 Shared snapshot isolation implemented for Rust raw/relational API; C/Dart/JNI bindings, network transactions, parallel I/O, reclamation and WAL remain separate milestones.
 
 Remote raw Rust client and CLI via optional server feature now implemented; no relational remote query, language-specific remote SDK or connection pool. See SECURE_TLS_RAW_SERVER.md/test report.
+
+### Relational TLS checkpoint
+
+Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURE_RELATIONAL_TLS_SERVER.md). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.

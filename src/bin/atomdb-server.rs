@@ -1,4 +1,4 @@
-use atomdb::{Db,Error,Result,server::{self,Options,Role,Server,Users},snapshot::SharedDb};
+use atomdb::{Db,Error,Result,server::{self,Options,Role,Server,Users},snapshot::{SharedDb,SharedRelDb},relational::{RelDb,Value}};
 use std::{fs::File,io::{Read,Write},net::SocketAddr,sync::{Arc,atomic::AtomicBool},path::Path,time::Duration};
 use zeroize::Zeroizing;
 fn arg(a:&[String],i:usize)->Result<&str>{a.get(i).map(String::as_str).ok_or(Error::Invalid("missing argument"))}
@@ -17,6 +17,11 @@ fn require_reply(r:server::Reply)->Result<Vec<u8>>{
         Err(Error::Io(std::io::Error::other(format!("server status {}",r.status))))
     }
 }
+fn read_bounded(path:&str,max:usize)->Result<Vec<u8>>{
+    let mut b=Vec::new();File::open(path)?.take(max as u64+1).read_to_end(&mut b)?;
+    if b.len()>max{return Err(Error::Invalid("parameter file too large"));}
+    Ok(b)
+}
 fn main_run(a:&[String])->Result<()>{
     match arg(a,1)?{
         "users-create"=>{
@@ -26,9 +31,19 @@ fn main_run(a:&[String])->Result<()>{
             for chunk in a[3..].chunks_exact(3){users.add(&chunk[0],Role::parse(&chunk[1])?,&password(&chunk[2])?)?;}
             users.save_new(out)?;println!("new private verifier store created");
         }
-        "serve"=>{
+        "users-create-rel"=>{
+            let out=arg(a,2)?;
+            if a.len()<7||(a.len()-3)%4!=0{return Err(Error::Invalid("provide username role tables-csv password-file groups"));}
+            let mut users=Users::new()?;
+            for c in a[3..].chunks_exact(4){
+                let tables:Vec<String>=if c[2]=="-"{vec![]}else{c[2].split(',').map(str::to_owned).collect()};
+                users.add_relational(&c[0],Role::parse(&c[1])?,&password(&c[3])?,&tables)?;
+            }
+            users.save_new(out)?;println!("new private relational verifier store created");
+        }
+        "serve"|"serve-rel"=>{
             let dbfile=arg(a,2)?;let pw=password(arg(a,3)?)?;
-            let users=Users::load(arg(a,4)?)?;let tls=server::tls_config(arg(a,5)?,arg(a,6)?)?;
+            let users=Users::load(arg(a,4)?)?;let relational=arg(a,1)?=="serve-rel";let tls=if relational{server::tls_config_relational(arg(a,5)?,arg(a,6)?)?}else{server::tls_config(arg(a,5)?,arg(a,6)?)?};
             let audit=arg(a,7)?;
             // Local-only default. Explicit non-loopback opt-in requires
             // final --allow-remote argument; no implicit public binding.
@@ -39,10 +54,44 @@ fn main_run(a:&[String])->Result<()>{
                 "--db-key-file"=>db_key=Some(key_file(flags.next().ok_or(Error::Invalid("missing database key file"))?)?),
                 _=>return Err(Error::Invalid("unknown server option")),
             }}
-            let db=SharedDb::new(Db::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;drop(pw);drop(db_key);
-            let server=Server::bind(addr,db,users,tls,audit,options)?;
-            println!("ATOM DB raw TLS server listening at {} (TLS 1.3, authentication required)",server.local_addr()?);
+            let server=if relational{
+                let db=SharedRelDb::new(RelDb::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;
+                Server::bind_relational(addr,db,users,tls,audit,options)?
+            }else{
+                let db=SharedDb::new(Db::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;
+                Server::bind(addr,db,users,tls,audit,options)?
+            };drop(pw);drop(db_key);
+            println!("ATOM DB TLS server listening at {} (TLS 1.3, authentication required)",server.local_addr()?);
             server.serve(Arc::new(AtomicBool::new(false)))?;
+        }
+        "client-sql"=>{
+            let addr=arg(a,2)?.parse::<SocketAddr>().map_err(|_|Error::Invalid("invalid server address"))?;
+            let secret=password(arg(a,6)?)?;
+            let sql=String::from_utf8(read_bounded(arg(a,7)?,1024*1024)?).map_err(|_|Error::Invalid("SQL must be UTF-8"))?;
+            if a.len()>1032{return Err(Error::Invalid("too many parameters"));}
+            let mut params=Vec::new();let mut budget=sql.len();
+            for p in &a[8..]{
+                let v=if p=="null"{Value::Null}else{
+                    let (ty,x)=p.split_once(':').ok_or(Error::Invalid("typed parameter expected"))?;
+                    match ty{
+                        "i64"=>Value::Integer(x.parse().map_err(|_|Error::Invalid("invalid i64"))?),
+                        "u64"=>Value::Unsigned(x.parse().map_err(|_|Error::Invalid("invalid u64"))?),
+                        "real"=>Value::Real(x.parse().map_err(|_|Error::Invalid("invalid real"))?),
+                        "bool"=>Value::Boolean(x.parse().map_err(|_|Error::Invalid("invalid bool"))?),
+                        "text-file"|"blob-file"=>{
+                            let b=read_bounded(x,(16*1024*1024usize).saturating_sub(budget))?;
+                            budget+=b.len();
+                            if ty=="text-file"{Value::Text(String::from_utf8(b).map_err(|_|Error::Invalid("text must be UTF-8"))?)}else{Value::Blob(b)}
+                        }
+                        _=>return Err(Error::Invalid("unknown parameter type")),
+                    }
+                };params.push(v);
+            }
+            let mut client=server::RelClient::connect(addr,arg(a,3)?,arg(a,4)?,Duration::from_secs(10))?;
+            require_reply(client.authenticate(arg(a,5)?,&secret)?)?;drop(secret);
+            let status=client.execute(&sql,&params,1000,4*1024*1024,|event|{println!("{event:?}");Ok(true)})?;
+            require_reply(server::Reply{status,data:vec![]})?;println!("statement completed");
+            require_reply(client.quit()?)?;
         }
         "client-get"|"client-put"|"client-delete"|"client-check"=>{
             let cmd=arg(a,1)?;let addr=arg(a,2)?.parse::<SocketAddr>().map_err(|_|Error::Invalid("invalid server address"))?;
@@ -69,7 +118,7 @@ fn main_run(a:&[String])->Result<()>{
             }
             require_reply(client.quit()?)?;
         }
-        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access."),
+        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access."),
         _=>return Err(Error::Invalid("unknown server command")),
     }
     Ok(())

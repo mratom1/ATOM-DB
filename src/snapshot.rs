@@ -153,6 +153,14 @@ impl SharedRelDb{
             if final_event{Ok(())}else{result}
         }))
     }
+    #[cfg(feature="server")]
+    pub(crate) fn prepared_authorized(&self,text:&str,params:&[Value],
+        authorize:impl FnOnce(&str,u64,bool)->Result<()>,
+        visit:impl FnMut(crate::sql::Event)->Result<()>,
+    )->Result<()>{
+        let statement=crate::sql::PreparedStatement::prepare(text)?;
+        locked(&self.owner,|db|statement.execute_authorized(db,params,authorize,visit))
+    }
     pub fn get(&self,table:&str,key:u64)->Result<Option<Row>>{self.snapshot()?.get(table,key)}
     pub fn stats(&self)->Result<Stats>{locked(&self.owner,|db|db.stats())}
     pub fn check(&self)->Result<(u64,u64)>{locked(&self.owner,|db|db.check())}

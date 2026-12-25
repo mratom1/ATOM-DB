@@ -44,3 +44,7 @@ Seeded mutation/model property security regression added: 822k malformed/structu
 Credential/KEK live rewrap implemented for opt-in ATOMENC2; actual online data key replacement, historical wrapper revocation, secure storage erasure and combined external-anchor atomic advancement remain incomplete.
 
 Server security vertical: real TLS1.3 raw network operations, verified client cert/hostname, salted Argon2id credential verification, database-level read-only/writer/admin, rate limiting, audit metadata, bounded resource/deadline behavior. Relational/table-level ACL, server SQL, live account CRUD and production deployment pending.
+
+### Relational TLS checkpoint
+
+Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURE_RELATIONAL_TLS_SERVER.md). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.
