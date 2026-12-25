@@ -1,0 +1,1 @@
+{"tables":2,"rows":20000000,"atomic_load_seconds":10.829058,"full_exact_verify_seconds":25.232361,"lookup_p95_us":54.272,"file_bytes":1305485312,"verified_values":20000000}

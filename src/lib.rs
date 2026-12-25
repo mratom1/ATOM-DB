@@ -1,0 +1,1411 @@
+//! Independent, copy-on-write, page-based embedded record store.
+//! Experimental format v1; see STORAGE_FORMAT.md and KNOWN_LIMITATIONS.md.
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::Arc;
+pub mod compact;
+pub mod record_stream;
+pub mod relational;
+pub mod sql;
+
+const HEADER_SLOT: u64 = 4096;
+const DATA_BASE: u64 = HEADER_SLOT * 2;
+const MAGIC: &[u8; 8] = b"ATOMDB01";
+const VERSION: u32 = 1;
+const REL_VERSION: u32 = 2;
+const PAGE_HEADER: usize = 24;
+const LEAF_SLOT: usize = 24;
+const INNER_SLOT: usize = 16;
+const MAX_VALUE: usize = 16 * 1024 * 1024;
+const MAX_DEPTH: usize = 64;
+const VIRTUAL_ID: u64 = 1 << 63;
+const DEFAULT_CACHE: usize = 8 * 1024 * 1024;
+const MAX_CACHE: usize = 64 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    Invalid(&'static str),
+    Corrupt(&'static str),
+    Exists,
+    NotFound,
+    Poisoned,
+}
+pub type Result<T> = std::result::Result<T, Error>;
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "I/O: {e}"),
+            Self::Invalid(s) => write!(f, "invalid: {s}"),
+            Self::Corrupt(s) => write!(f, "corrupt: {s}"),
+            Self::Exists => write!(f, "record already exists"),
+            Self::NotFound => write!(f, "record not found"),
+            Self::Poisoned => write!(f, "commit outcome uncertain; reopen database"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+
+// CRC32C (Castagnoli): accidental corruption detection, NOT authentication.
+const fn crc_table() -> [u32; 256] {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut j = 0;
+        while j < 8 {
+            c = if c & 1 != 0 {
+                0x82f63b78 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+            j += 1;
+        }
+        t[i] = c;
+        i += 1;
+    }
+    t
+}
+const CRC_TABLE: [u32; 256] = crc_table();
+const fn slicing_tables() -> [[u32; 256]; 8] {
+    let mut t = [[0; 256]; 8];
+    t[0] = CRC_TABLE;
+    let mut i = 1;
+    while i < 8 {
+        let mut j = 0;
+        while j < 256 {
+            let prev = t[i - 1][j];
+            t[i][j] = CRC_TABLE[(prev & 255) as usize] ^ (prev >> 8);
+            j += 1;
+        }
+        i += 1;
+    }
+    t
+}
+const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
+// Portable slicing-by-eight; identical CRC32C polynomial and on-disk bytes.
+fn crc_update(mut c: u32, d: &[u8]) -> u32 {
+    let mut chunks = d.chunks_exact(8);
+    for a in &mut chunks {
+        let x = c ^ u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
+        c = CRC_SLICES[7][(x & 255) as usize]
+            ^ CRC_SLICES[6][((x >> 8) & 255) as usize]
+            ^ CRC_SLICES[5][((x >> 16) & 255) as usize]
+            ^ CRC_SLICES[4][(x >> 24) as usize]
+            ^ CRC_SLICES[3][a[4] as usize]
+            ^ CRC_SLICES[2][a[5] as usize]
+            ^ CRC_SLICES[1][a[6] as usize]
+            ^ CRC_SLICES[0][a[7] as usize];
+    }
+    for &b in chunks.remainder() {
+        c = CRC_TABLE[((c ^ u32::from(b)) & 255) as usize] ^ (c >> 8);
+    }
+    c
+}
+fn crc(d: &[u8]) -> u32 {
+    !crc_update(!0, d)
+}
+fn u32_at(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+}
+fn u64_at(b: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
+}
+fn set32(b: &mut [u8], i: usize, x: u32) {
+    b[i..i + 4].copy_from_slice(&x.to_le_bytes())
+}
+fn set64(b: &mut [u8], i: usize, x: u64) {
+    b[i..i + 8].copy_from_slice(&x.to_le_bytes())
+}
+fn checked_offset(id: u64, ps: u32) -> Result<u64> {
+    if id == 0 {
+        return Err(Error::Corrupt("zero page ID"));
+    }
+    (id - 1)
+        .checked_mul(u64::from(ps))
+        .and_then(|n| n.checked_add(DATA_BASE))
+        .ok_or(Error::Corrupt("page offset overflow"))
+}
+fn end_offset(pages: u64, ps: u32) -> Result<u64> {
+    pages
+        .checked_mul(u64::from(ps))
+        .and_then(|n| n.checked_add(DATA_BASE))
+        .ok_or(Error::Corrupt("file size overflow"))
+}
+// Rust std 1.90 File::try_lock explicitly excludes Android. Bionic provides flock.
+// Keep exclusive advisory locking on Android instead of disabling safety.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+fn posix_flock(file: &File, op: i32) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    loop {
+        let code = unsafe { flock(file.as_raw_fd(), op) };
+        if code == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+#[cfg(target_os = "android")]
+fn lock_file(file: &File) -> Result<()> {
+    posix_flock(file, 2 | 4).map_err(Error::Io)
+}
+#[cfg(target_os = "android")]
+fn unlock_file(file: &File) -> io::Result<()> {
+    posix_flock(file, 8)
+}
+#[cfg(not(target_os = "android"))]
+fn lock_file(file: &File) -> Result<()> {
+    match file.try_lock() {
+        Ok(()) => Ok(()),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::Invalid("database already locked")),
+        Err(std::fs::TryLockError::Error(e)) => Err(Error::Io(e)),
+    }
+}
+#[cfg(not(target_os = "android"))]
+fn unlock_file(file: &File) -> io::Result<()> {
+    file.unlock()
+}
+fn valid_page_size(ps: u32) -> bool {
+    matches!(ps, 4096 | 8192 | 16384 | 32768 | 65536)
+}
+#[derive(Clone, Copy, Debug)]
+struct Meta {
+    version: u32,
+    generation: u64,
+    ps: u32,
+    root: u64,
+    pages: u64,
+    count: u64,
+}
+fn encode_header(m: Meta) -> Vec<u8> {
+    let mut b = vec![0; HEADER_SLOT as usize];
+    b[..8].copy_from_slice(MAGIC);
+    set32(&mut b, 8, m.version);
+    set32(&mut b, 12, m.ps);
+    set64(&mut b, 16, m.generation);
+    set64(&mut b, 24, m.root);
+    set64(&mut b, 32, m.pages);
+    set64(&mut b, 40, m.count);
+    let n = b.len() - 4;
+    let c = crc(&b[..n]);
+    set32(&mut b, n, c);
+    b
+}
+fn decode_header(b: &[u8]) -> Result<Meta> {
+    let n = b.len() - 4;
+    if crc(&b[..n]) != u32_at(b, n) {
+        return Err(Error::Corrupt("header checksum"));
+    }
+    if &b[..8] != MAGIC {
+        return Err(Error::Corrupt("header magic"));
+    }
+    let version = u32_at(b, 8);
+    if !matches!(version, VERSION | REL_VERSION) {
+        return Err(Error::Invalid("unsupported format version"));
+    }
+    let m = Meta {
+        version,
+        ps: u32_at(b, 12),
+        generation: u64_at(b, 16),
+        root: u64_at(b, 24),
+        pages: u64_at(b, 32),
+        count: u64_at(b, 40),
+    };
+    if !valid_page_size(m.ps) || m.root > m.pages || (m.root == 0 && m.count != 0) {
+        return Err(Error::Corrupt("header fields"));
+    }
+    Ok(m)
+}
+#[derive(Clone, Debug)]
+enum Value {
+    Inline(Vec<u8>),
+    Overflow { first: u64, len: u32 },
+}
+#[derive(Clone, Debug)]
+struct Entry {
+    key: u64,
+    value: Value,
+}
+#[derive(Clone, Debug)]
+enum Page {
+    Leaf(Vec<Entry>),
+    Inner { first: u64, slots: Vec<(u64, u64)> },
+    Blob { next: u64, data: Vec<u8> },
+}
+fn leaf_bytes(e: &[Entry]) -> usize {
+    PAGE_HEADER
+        + e.len() * LEAF_SLOT
+        + e.iter()
+            .map(|e| match &e.value {
+                Value::Inline(b) => b.len(),
+                _ => 0,
+            })
+            .sum::<usize>()
+}
+fn encode_page(p: &Page, ps: usize) -> Result<Vec<u8>> {
+    let mut b = vec![0; ps];
+    match p {
+        Page::Leaf(e) => {
+            if leaf_bytes(e) > ps {
+                return Err(Error::Invalid("leaf too large"));
+            }
+            b[4] = 1;
+            set32(&mut b, 8, e.len() as u32);
+            let mut off = ps;
+            for (i, v) in e.iter().enumerate() {
+                let s = PAGE_HEADER + i * LEAF_SLOT;
+                set64(&mut b, s, v.key);
+                match &v.value {
+                    Value::Inline(data) => {
+                        off -= data.len();
+                        b[off..off + data.len()].copy_from_slice(data);
+                        set32(&mut b, s + 8, data.len() as u32);
+                        set32(&mut b, s + 12, off as u32)
+                    }
+                    Value::Overflow { first, len } => {
+                        set32(&mut b, s + 8, *len);
+                        set64(&mut b, s + 16, *first)
+                    }
+                }
+            }
+        }
+        Page::Inner { first, slots } => {
+            if PAGE_HEADER + slots.len() * INNER_SLOT > ps {
+                return Err(Error::Invalid("inner too large"));
+            }
+            b[4] = 2;
+            set32(&mut b, 8, slots.len() as u32);
+            set64(&mut b, 16, *first);
+            for (i, (key, child)) in slots.iter().enumerate() {
+                let s = PAGE_HEADER + i * INNER_SLOT;
+                set64(&mut b, s, *key);
+                set64(&mut b, s + 8, *child)
+            }
+        }
+        Page::Blob { next, data } => {
+            if data.len() > ps - PAGE_HEADER {
+                return Err(Error::Invalid("blob too large"));
+            }
+            b[4] = 3;
+            set32(&mut b, 8, data.len() as u32);
+            set64(&mut b, 16, *next);
+            b[PAGE_HEADER..PAGE_HEADER + data.len()].copy_from_slice(data)
+        }
+    }
+    let c = crc(&b[4..]);
+    set32(&mut b, 0, c);
+    Ok(b)
+}
+fn decode_page(b: &[u8], id: u64) -> Result<Page> {
+    if crc(&b[4..]) != u32_at(b, 0) {
+        return Err(Error::Corrupt("page checksum"));
+    }
+    let n = u32_at(b, 8) as usize;
+    let ps = b.len();
+    let prev_id = |p: u64| p > 0 && p < id;
+    match b[4] {
+        1 => {
+            if n > (ps - PAGE_HEADER) / LEAF_SLOT {
+                return Err(Error::Corrupt("leaf slot count"));
+            }
+            let min = PAGE_HEADER + n * LEAF_SLOT;
+            let mut end = ps;
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let s = PAGE_HEADER + i * LEAF_SLOT;
+                let key = u64_at(b, s);
+                if out.last().is_some_and(|e: &Entry| e.key >= key) {
+                    return Err(Error::Corrupt("unsorted leaf"));
+                }
+                let len = u32_at(b, s + 8);
+                let off = u32_at(b, s + 12) as usize;
+                let first = u64_at(b, s + 16);
+                if len as usize > MAX_VALUE {
+                    return Err(Error::Corrupt("value size limit"));
+                }
+                let value = if first == 0 {
+                    let top = off
+                        .checked_add(len as usize)
+                        .ok_or(Error::Corrupt("inline overflow"))?;
+                    if off < min || top != end {
+                        return Err(Error::Corrupt("inline slot bounds"));
+                    }
+                    end = off;
+                    Value::Inline(b[off..top].to_vec())
+                } else {
+                    if off != 0 || len == 0 || !prev_id(first) {
+                        return Err(Error::Corrupt("overflow pointer"));
+                    }
+                    Value::Overflow { first, len }
+                };
+                out.push(Entry { key, value })
+            }
+            Ok(Page::Leaf(out))
+        }
+        2 => {
+            if n > (ps - PAGE_HEADER) / INNER_SLOT {
+                return Err(Error::Corrupt("inner slot count"));
+            }
+            let first = u64_at(b, 16);
+            if !prev_id(first) {
+                return Err(Error::Corrupt("child pointer"));
+            }
+            let mut slots = Vec::with_capacity(n);
+            for i in 0..n {
+                let s = PAGE_HEADER + i * INNER_SLOT;
+                let k = u64_at(b, s);
+                let c = u64_at(b, s + 8);
+                if !prev_id(c) || slots.last().is_some_and(|(prev, _)| *prev >= k) {
+                    return Err(Error::Corrupt("inner ordering/pointer"));
+                }
+                slots.push((k, c))
+            }
+            Ok(Page::Inner { first, slots })
+        }
+        3 => {
+            let next = u64_at(b, 16);
+            if n == 0 || n > ps - PAGE_HEADER || (next != 0 && !prev_id(next)) {
+                return Err(Error::Corrupt("blob bounds"));
+            }
+            Ok(Page::Blob {
+                next,
+                data: b[PAGE_HEADER..PAGE_HEADER + n].to_vec(),
+            })
+        }
+        _ => Err(Error::Corrupt("page type")),
+    }
+}
+
+/// One embedded database handle, exclusive OS file lock. No network or hidden engine.
+pub struct Db {
+    file: File,
+    m: Meta,
+    poisoned: bool,
+    header_degraded: bool,
+    cache: BTreeMap<u64, (u64, Arc<Page>)>,
+    cache_lru: BTreeSet<(u64, u64)>,
+    cache_clock: u64,
+    cache_pages: usize,
+    dirty_budget_pages: usize,
+    cache_hits: u64,
+    cache_misses: u64,
+}
+#[derive(Debug, Clone, Copy)]
+pub struct Stats {
+    pub format_version: u32,
+    pub generation: u64,
+    pub page_size: u32,
+    pub page_count: u64,
+    pub record_count: u64,
+    pub committed_bytes: u64,
+    pub file_bytes: u64,
+    pub header_degraded: bool,
+    pub cached_pages: usize,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+}
+impl Db {
+    pub fn create(path: impl AsRef<Path>, page_size: u32) -> Result<Self> {
+        Self::create_mode(path, page_size, VERSION)
+    }
+    fn create_mode(path: impl AsRef<Path>, page_size: u32, version: u32) -> Result<Self> {
+        if !valid_page_size(page_size) {
+            return Err(Error::Invalid(
+                "page size must be 4096, 8192, 16384, 32768 or 65536",
+            ));
+        }
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        lock_file(&file)?;
+        let m = Meta {
+            version,
+            generation: 0,
+            ps: page_size,
+            root: 0,
+            pages: 0,
+            count: 0,
+        };
+        let h = encode_header(m);
+        file.write_all(&h)?;
+        file.write_all(&h)?;
+        file.sync_all()?;
+        Ok(Self {
+            file,
+            m,
+            poisoned: false,
+            header_degraded: false,
+            cache: BTreeMap::new(),
+            cache_lru: BTreeSet::new(),
+            cache_clock: 0,
+            cache_pages: DEFAULT_CACHE / page_size as usize,
+            dirty_budget_pages: DEFAULT_CACHE / page_size as usize,
+            cache_hits: 0,
+            cache_misses: 0,
+        })
+    }
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_mode(path, VERSION)
+    }
+    fn open_mode(path: impl AsRef<Path>, version: u32) -> Result<Self> {
+        let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+        lock_file(&file)?;
+        let mut b = vec![0; HEADER_SLOT as usize];
+        let mut headers = Vec::new();
+        for slot in 0..2 {
+            file.seek(SeekFrom::Start(slot * HEADER_SLOT))?;
+            file.read_exact(&mut b)?;
+            match decode_header(&b) {
+                Ok(m) if m.generation == 0 || m.generation % 2 == slot => headers.push(m),
+                Ok(_) => return Err(Error::Corrupt("header slot generation")),
+                Err(Error::Invalid(s)) => return Err(Error::Invalid(s)),
+                Err(_) => {}
+            }
+        }
+        let m = *headers
+            .iter()
+            .max_by_key(|m| m.generation)
+            .ok_or(Error::Corrupt("no valid header"))?;
+        if m.version != version {
+            return Err(Error::Invalid(
+                "database mode mismatch; raw v1 vs relational v2",
+            ));
+        }
+        if file.metadata()?.len() < end_offset(m.pages, m.ps)? {
+            return Err(Error::Corrupt("committed file truncated"));
+        }
+        if headers
+            .iter()
+            .any(|h| h.ps != m.ps || h.version != m.version)
+        {
+            return Err(Error::Corrupt("header format/page size disagreement"));
+        }
+        let mut db = Self {
+            file,
+            m,
+            poisoned: false,
+            header_degraded: headers.len() != 2,
+            cache: BTreeMap::new(),
+            cache_lru: BTreeSet::new(),
+            cache_clock: 0,
+            cache_pages: DEFAULT_CACHE / m.ps as usize,
+            dirty_budget_pages: DEFAULT_CACHE / m.ps as usize,
+            cache_hits: 0,
+            cache_misses: 0,
+        };
+        if m.root != 0
+            && !matches!(
+                db.read_page(m.root, m.pages)?,
+                Page::Leaf(_) | Page::Inner { .. }
+            )
+        {
+            return Err(Error::Corrupt("invalid root"));
+        }
+        Ok(db)
+    }
+    fn usable(&self) -> Result<()> {
+        if self.poisoned {
+            Err(Error::Poisoned)
+        } else {
+            Ok(())
+        }
+    }
+    fn read_page(&mut self, id: u64, limit: u64) -> Result<Page> {
+        if id == 0 || id > limit {
+            return Err(Error::Corrupt("page ID outside snapshot"));
+        }
+        let mut b = vec![0; self.m.ps as usize];
+        self.file
+            .seek(SeekFrom::Start(checked_offset(id, self.m.ps)?))?;
+        self.file.read_exact(&mut b)?;
+        decode_page(&b, id)
+    }
+    /// Cache and dirty staging budgets are measured in logical page bytes, not process RSS.
+    /// Zero disables the read cache. Dirty budget must fit at least one page.
+    pub fn configure_buffers(&mut self, read_bytes: usize, dirty_bytes: usize) -> Result<()> {
+        self.usable()?;
+        if read_bytes > MAX_CACHE || dirty_bytes > MAX_CACHE || dirty_bytes < self.m.ps as usize {
+            return Err(Error::Invalid("buffer budget out of range"));
+        }
+        self.cache_pages = read_bytes / self.m.ps as usize;
+        self.dirty_budget_pages = dirty_bytes / self.m.ps as usize;
+        self.cache.clear();
+        self.cache_lru.clear();
+        self.cache_clock = 0;
+        self.cache_hits = 0;
+        self.cache_misses = 0;
+        Ok(())
+    }
+    fn read_point_page(&mut self, id: u64, limit: u64) -> Result<Arc<Page>> {
+        if id == 0 || id > limit {
+            return Err(Error::Corrupt("page ID outside snapshot"));
+        }
+        // Cache only immutable committed pages; private physical IDs can be reused on rollback.
+        if id <= self.m.pages && self.cache_pages > 0 {
+            if self.cache_clock == u64::MAX {
+                self.cache.clear();
+                self.cache_lru.clear();
+                self.cache_clock = 0;
+            }
+            self.cache_clock += 1;
+            let stamp = self.cache_clock;
+            if let Some((old, page)) = self.cache.get_mut(&id) {
+                self.cache_hits = self.cache_hits.saturating_add(1);
+                self.cache_lru.remove(&(*old, id));
+                *old = stamp;
+                self.cache_lru.insert((stamp, id));
+                return Ok(Arc::clone(page));
+            }
+            self.cache_misses = self.cache_misses.saturating_add(1);
+            let p = Arc::new(self.read_page(id, limit)?);
+            if self.cache.len() >= self.cache_pages {
+                if let Some((_, old)) = self.cache_lru.pop_first() {
+                    self.cache.remove(&old);
+                }
+            }
+            self.cache.insert(id, (stamp, Arc::clone(&p)));
+            self.cache_lru.insert((stamp, id));
+            return Ok(p);
+        }
+        self.cache_misses = self.cache_misses.saturating_add(1);
+        Ok(Arc::new(self.read_page(id, limit)?))
+    }
+    fn read_value(&mut self, v: &Value, limit: u64) -> Result<Vec<u8>> {
+        match v {
+            Value::Inline(b) => Ok(b.clone()),
+            Value::Overflow { first, len } => {
+                let mut data = Vec::with_capacity(*len as usize);
+                let mut id = *first;
+                while id != 0 {
+                    match self.read_page(id, limit)? {
+                        Page::Blob { next, data: d } => {
+                            if d.len() > *len as usize - data.len() {
+                                return Err(Error::Corrupt("blob length overflow"));
+                            }
+                            data.extend_from_slice(&d);
+                            id = next
+                        }
+                        _ => return Err(Error::Corrupt("expected blob")),
+                    }
+                }
+                if data.len() != *len as usize {
+                    return Err(Error::Corrupt("blob length mismatch"));
+                }
+                Ok(data)
+            }
+        }
+    }
+    fn get_at(&mut self, m: Meta, key: u64) -> Result<Option<Vec<u8>>> {
+        let mut id = m.root;
+        if id == 0 {
+            return Ok(None);
+        }
+        for _ in 0..MAX_DEPTH {
+            let page = self.read_point_page(id, m.pages)?;
+            match page.as_ref() {
+                Page::Leaf(e) => {
+                    return match e.binary_search_by_key(&key, |v| v.key) {
+                        Ok(i) => Ok(Some(self.read_value(&e[i].value, m.pages)?)),
+                        Err(_) => Ok(None),
+                    };
+                }
+                Page::Inner { first, slots } => {
+                    let k = slots.partition_point(|(k, _)| *k <= key);
+                    id = if k == 0 { *first } else { slots[k - 1].1 }
+                }
+                _ => return Err(Error::Corrupt("blob in index")),
+            }
+        }
+        Err(Error::Corrupt("tree depth"))
+    }
+    pub fn get(&mut self, key: u64) -> Result<Option<Vec<u8>>> {
+        self.usable()?;
+        self.get_at(self.m, key)
+    }
+    pub fn stats(&self) -> Result<Stats> {
+        self.usable()?;
+        Ok(Stats {
+            format_version: self.m.version,
+            generation: self.m.generation,
+            page_size: self.m.ps,
+            page_count: self.m.pages,
+            record_count: self.m.count,
+            committed_bytes: end_offset(self.m.pages, self.m.ps)?,
+            file_bytes: self.file.metadata()?.len(),
+            header_degraded: self.header_degraded,
+            cached_pages: self.cache.len(),
+            cache_hits: self.cache_hits,
+            cache_misses: self.cache_misses,
+        })
+    }
+    pub fn transaction(&mut self) -> Result<Tx<'_>> {
+        self.usable()?;
+        if self.header_degraded {
+            return Err(Error::Corrupt(
+                "degraded header; export/backup and recover explicitly before writing",
+            ));
+        }
+        let m = self.m;
+        let budget = self.dirty_budget_pages;
+        Ok(Tx {
+            db: self,
+            m,
+            failed: false,
+            staged: BTreeMap::new(),
+            next_virtual: VIRTUAL_ID,
+            budget,
+        })
+    }
+    pub fn put(&mut self, key: u64, value: &[u8]) -> Result<()> {
+        let mut t = self.transaction()?;
+        t.put(key, value)?;
+        t.commit()
+    }
+    pub fn delete(&mut self, key: u64) -> Result<bool> {
+        let mut t = self.transaction()?;
+        let d = t.delete(key)?;
+        t.commit()?;
+        Ok(d)
+    }
+    fn walk(
+        &mut self,
+        id: u64,
+        limit: u64,
+        depth: usize,
+        lo: u64,
+        hi: u64,
+        f: &mut impl FnMut(u64, &[u8]) -> Result<bool>,
+    ) -> Result<bool> {
+        if depth >= MAX_DEPTH {
+            return Err(Error::Corrupt("tree depth"));
+        }
+        match self.read_page(id, limit)? {
+            Page::Leaf(e) => {
+                for v in e {
+                    if v.key >= lo && v.key <= hi {
+                        let b = self.read_value(&v.value, limit)?;
+                        if !f(v.key, &b)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                Ok(true)
+            }
+            Page::Inner { first, slots } => {
+                let start = slots.partition_point(|(k, _)| *k <= lo);
+                let end = slots.partition_point(|(k, _)| *k <= hi);
+                for i in start..=end {
+                    let child = if i == 0 { first } else { slots[i - 1].1 };
+                    if !self.walk(child, limit, depth + 1, lo, hi, f)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            _ => Err(Error::Corrupt("blob in tree")),
+        }
+    }
+    /// Ordered inclusive range; callback returning false cancels without collecting rows.
+    pub fn scan(
+        &mut self,
+        lo: u64,
+        hi: u64,
+        mut f: impl FnMut(u64, &[u8]) -> Result<bool>,
+    ) -> Result<()> {
+        self.usable()?;
+        if lo <= hi && self.m.root != 0 {
+            self.walk(self.m.root, self.m.pages, 0, lo, hi, &mut f)?;
+        }
+        Ok(())
+    }
+    fn verify_tree(
+        &mut self,
+        id: u64,
+        depth: usize,
+        lo: Option<u64>,
+        hi: Option<u64>,
+        visitor: &mut impl FnMut(u64, &[u8]) -> Result<()>,
+    ) -> Result<(u64, usize)> {
+        if depth >= MAX_DEPTH {
+            return Err(Error::Corrupt("tree depth"));
+        }
+        let in_range = |k: u64| lo.is_none_or(|l| k >= l) && hi.is_none_or(|h| k < h);
+        match self.read_page(id, self.m.pages)? {
+            Page::Leaf(entries) => {
+                for e in &entries {
+                    if !in_range(e.key) {
+                        return Err(Error::Corrupt("leaf outside index fence"));
+                    }
+                    let bytes = self.read_value(&e.value, self.m.pages)?;
+                    visitor(e.key, &bytes)?;
+                }
+                Ok((entries.len() as u64, depth))
+            }
+            Page::Inner { first, slots } => {
+                for (k, _) in &slots {
+                    if !in_range(*k) || lo == Some(*k) {
+                        return Err(Error::Corrupt("separator outside index fence"));
+                    }
+                }
+                let (mut count, leaf_depth) = self.verify_tree(
+                    first,
+                    depth + 1,
+                    lo,
+                    slots.first().map(|v| v.0).or(hi),
+                    visitor,
+                )?;
+                for (i, (key, child)) in slots.iter().enumerate() {
+                    let (n, d) = self.verify_tree(
+                        *child,
+                        depth + 1,
+                        Some(*key),
+                        slots.get(i + 1).map(|v| v.0).or(hi),
+                        visitor,
+                    )?;
+                    if d != leaf_depth {
+                        return Err(Error::Corrupt("unbalanced tree"));
+                    }
+                    count = count
+                        .checked_add(n)
+                        .ok_or(Error::Corrupt("count overflow"))?;
+                }
+                Ok((count, leaf_depth))
+            }
+            _ => Err(Error::Corrupt("blob in tree")),
+        }
+    }
+    /// Verify reachable index fences, balanced depth, values, checksums and recorded count.
+    /// Does not repair or discard data. A degraded superblock is reported via Stats.
+    pub fn check(&mut self) -> Result<u64> {
+        self.verify_each(|_, _| Ok(()))
+    }
+    /// Full integrity check with caller-specified verification of each actual value, bypassing cached pages.
+    pub fn verify_each(
+        &mut self,
+        mut visitor: impl FnMut(u64, &[u8]) -> Result<()>,
+    ) -> Result<u64> {
+        self.usable()?;
+        self.cache.clear();
+        self.cache_lru.clear();
+        self.cache_clock = 0;
+        let count = if self.m.root == 0 {
+            0
+        } else {
+            self.verify_tree(self.m.root, 0, None, None, &mut visitor)?
+                .0
+        };
+        if count != self.m.count {
+            return Err(Error::Corrupt("record count mismatch"));
+        }
+        Ok(count)
+    }
+}
+
+/// Ordered snapshot cursor, bounded by the tree height and one leaf/page per level.
+/// The mutable borrow prevents writes during iteration. Terminal corruption is surfaced once.
+pub struct RecordCursor<'a> {
+    db: &'a mut Db,
+    stack: Vec<std::vec::IntoIter<u64>>,
+    leaf: std::vec::IntoIter<Entry>,
+    last: Option<u64>,
+    seen: u64,
+    done: bool,
+}
+impl Db {
+    pub fn cursor(&mut self) -> Result<RecordCursor<'_>> {
+        self.usable()?;
+        let root = self.m.root;
+        Ok(RecordCursor {
+            db: self,
+            stack: if root == 0 {
+                Vec::new()
+            } else {
+                vec![vec![root].into_iter()]
+            },
+            leaf: Vec::new().into_iter(),
+            last: None,
+            seen: 0,
+            done: false,
+        })
+    }
+}
+impl RecordCursor<'_> {
+    fn next_record(&mut self) -> Result<Option<(u64, Vec<u8>)>> {
+        loop {
+            if let Some(e) = self.leaf.next() {
+                if self.last.is_some_and(|k| k >= e.key) {
+                    return Err(Error::Corrupt("cursor key order"));
+                }
+                let v = self.db.read_value(&e.value, self.db.m.pages)?;
+                self.last = Some(e.key);
+                self.seen = self
+                    .seen
+                    .checked_add(1)
+                    .ok_or(Error::Corrupt("cursor count overflow"))?;
+                return Ok(Some((e.key, v)));
+            }
+            let Some(top) = self.stack.last_mut() else {
+                return if self.seen == self.db.m.count {
+                    Ok(None)
+                } else {
+                    Err(Error::Corrupt("cursor count mismatch"))
+                };
+            };
+            let Some(id) = top.next() else {
+                self.stack.pop();
+                continue;
+            };
+            match self.db.read_page(id, self.db.m.pages)? {
+                Page::Leaf(e) => self.leaf = e.into_iter(),
+                Page::Inner { first, slots } => {
+                    if self.stack.len() >= MAX_DEPTH {
+                        return Err(Error::Corrupt("cursor depth"));
+                    }
+                    let mut ids = Vec::with_capacity(slots.len() + 1);
+                    ids.push(first);
+                    ids.extend(slots.into_iter().map(|(_, id)| id));
+                    self.stack.push(ids.into_iter());
+                }
+                _ => return Err(Error::Corrupt("blob in cursor")),
+            }
+        }
+    }
+}
+impl Iterator for RecordCursor<'_> {
+    type Item = Result<(u64, Vec<u8>)>;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        match self.next_record() {
+            Ok(Some(row)) => Some(Ok(row)),
+            Ok(None) => {
+                self.done = true;
+                None
+            }
+            Err(e) => {
+                self.done = true;
+                Some(Err(e))
+            }
+        }
+    }
+}
+
+pub struct Tx<'a> {
+    db: &'a mut Db,
+    m: Meta,
+    failed: bool,
+    staged: BTreeMap<u64, Page>,
+    next_virtual: u64,
+    budget: usize,
+}
+struct Edit {
+    id: u64,
+    split: Option<(u64, u64)>,
+    existed: bool,
+}
+impl Tx<'_> {
+    /// Number of in-memory dirty page objects (not physical pages). A single edit may temporarily exceed the configured page budget by at most a bounded tree path.
+    pub fn buffered_pages(&self) -> usize {
+        self.staged.len()
+    }
+    fn read_node(&mut self, id: u64) -> Result<Page> {
+        if id >= VIRTUAL_ID {
+            self.staged
+                .get(&id)
+                .cloned()
+                .ok_or(Error::Corrupt("missing private page"))
+        } else {
+            self.db.read_page(id, self.m.pages)
+        }
+    }
+    fn stage(&mut self, id: u64, p: Page) -> Result<u64> {
+        if id >= VIRTUAL_ID {
+            if !self.staged.contains_key(&id) {
+                return Err(Error::Corrupt("missing private page"));
+            }
+            self.staged.insert(id, p);
+            Ok(id)
+        } else {
+            let fresh = self.next_virtual;
+            self.next_virtual = self
+                .next_virtual
+                .checked_add(1)
+                .ok_or(Error::Invalid("private page IDs exhausted"))?;
+            self.staged.insert(fresh, p);
+            Ok(fresh)
+        }
+    }
+    fn materialize(&mut self, id: u64, depth: usize) -> Result<u64> {
+        if id < VIRTUAL_ID {
+            return Ok(id);
+        }
+        if depth >= MAX_DEPTH {
+            return Err(Error::Corrupt("private tree depth"));
+        }
+        let p = self
+            .staged
+            .remove(&id)
+            .ok_or(Error::Corrupt("private page missing or shared"))?;
+        let p = match p {
+            Page::Inner { first, mut slots } => {
+                let first = self.materialize(first, depth + 1)?;
+                for (_, child) in &mut slots {
+                    *child = self.materialize(*child, depth + 1)?;
+                }
+                Page::Inner { first, slots }
+            }
+            Page::Leaf(e) => Page::Leaf(e),
+            _ => return Err(Error::Corrupt("unexpected private blob")),
+        };
+        self.append(p)
+    }
+    fn flush_staged(&mut self) -> Result<()> {
+        if self.staged.is_empty() {
+            return Ok(());
+        }
+        self.m.root = self.materialize(self.m.root, 0)?;
+        if !self.staged.is_empty() {
+            return Err(Error::Corrupt("unreachable private pages"));
+        }
+        self.next_virtual = VIRTUAL_ID;
+        Ok(())
+    }
+    fn append(&mut self, p: Page) -> Result<u64> {
+        let id = self
+            .m
+            .pages
+            .checked_add(1)
+            .ok_or(Error::Invalid("page ID exhausted"))?;
+        let b = encode_page(&p, self.m.ps as usize)?;
+        self.db
+            .file
+            .seek(SeekFrom::Start(checked_offset(id, self.m.ps)?))?;
+        self.db.file.write_all(&b)?;
+        self.m.pages = id;
+        Ok(id)
+    }
+    fn value(&mut self, v: &[u8]) -> Result<Value> {
+        if v.len() > MAX_VALUE {
+            return Err(Error::Invalid("value exceeds 16 MiB"));
+        }
+        if v.len() <= 512 {
+            return Ok(Value::Inline(v.to_vec()));
+        }
+        let mut next = 0;
+        for c in v.chunks(self.m.ps as usize - PAGE_HEADER).rev() {
+            next = self.append(Page::Blob {
+                next,
+                data: c.to_vec(),
+            })?;
+        }
+        Ok(Value::Overflow {
+            first: next,
+            len: v.len() as u32,
+        })
+    }
+    fn edit(&mut self, id: u64, key: u64, value: &Option<Value>, depth: usize) -> Result<Edit> {
+        if depth >= MAX_DEPTH {
+            return Err(Error::Corrupt("tree depth"));
+        }
+        let p = if id == 0 {
+            Page::Leaf(Vec::new())
+        } else {
+            self.read_node(id)?
+        };
+        match p {
+            Page::Leaf(mut e) => {
+                let pos = e.binary_search_by_key(&key, |v| v.key);
+                let existed = pos.is_ok();
+                match (pos, value) {
+                    (Ok(i), Some(v)) => e[i].value = v.clone(),
+                    (Ok(i), None) => {
+                        e.remove(i);
+                    }
+                    (Err(i), Some(v)) => e.insert(
+                        i,
+                        Entry {
+                            key,
+                            value: v.clone(),
+                        },
+                    ),
+                    (Err(_), None) => {
+                        return Ok(Edit {
+                            id,
+                            split: None,
+                            existed: false,
+                        });
+                    }
+                }
+                if leaf_bytes(&e) <= self.m.ps as usize {
+                    return Ok(Edit {
+                        id: self.stage(id, Page::Leaf(e))?,
+                        split: None,
+                        existed,
+                    });
+                }
+                let mid = (1..e.len())
+                    .filter(|&i| {
+                        leaf_bytes(&e[..i]) <= self.m.ps as usize
+                            && leaf_bytes(&e[i..]) <= self.m.ps as usize
+                    })
+                    .min_by_key(|&i| leaf_bytes(&e[..i]).abs_diff(leaf_bytes(&e[i..])))
+                    .ok_or(Error::Invalid("no valid leaf split"))?;
+                let right = e.split_off(mid);
+                let sep = right[0].key;
+                if leaf_bytes(&e) > self.m.ps as usize || leaf_bytes(&right) > self.m.ps as usize {
+                    return Err(Error::Invalid("leaf split overflow"));
+                }
+                let left = self.stage(id, Page::Leaf(e))?;
+                let right = self.stage(0, Page::Leaf(right))?;
+                Ok(Edit {
+                    id: left,
+                    split: Some((sep, right)),
+                    existed,
+                })
+            }
+            Page::Inner {
+                mut first,
+                mut slots,
+            } => {
+                let i = slots.partition_point(|(k, _)| *k <= key);
+                let child = if i == 0 { first } else { slots[i - 1].1 };
+                let edit = self.edit(child, key, value, depth + 1)?;
+                if edit.id == child && edit.split.is_none() {
+                    return Ok(Edit {
+                        id,
+                        split: None,
+                        existed: edit.existed,
+                    });
+                }
+                if i == 0 {
+                    first = edit.id
+                } else {
+                    slots[i - 1].1 = edit.id
+                }
+                if let Some(s) = edit.split {
+                    slots.insert(i, s)
+                }
+                if PAGE_HEADER + slots.len() * INNER_SLOT <= self.m.ps as usize {
+                    return Ok(Edit {
+                        id: self.stage(id, Page::Inner { first, slots })?,
+                        split: None,
+                        existed: edit.existed,
+                    });
+                }
+                let mid = slots.len() / 2;
+                let right = slots.split_off(mid + 1);
+                let (sep, rfirst) = slots.pop().unwrap();
+                let left = self.stage(id, Page::Inner { first, slots })?;
+                let right = self.stage(
+                    0,
+                    Page::Inner {
+                        first: rfirst,
+                        slots: right,
+                    },
+                )?;
+                Ok(Edit {
+                    id: left,
+                    split: Some((sep, right)),
+                    existed: edit.existed,
+                })
+            }
+            _ => Err(Error::Corrupt("blob in tree")),
+        }
+    }
+    fn push_level(
+        &mut self,
+        levels: &mut Vec<Vec<(u64, u64)>>,
+        level: usize,
+        descriptor: (u64, u64),
+    ) -> Result<()> {
+        if level >= MAX_DEPTH {
+            return Err(Error::Invalid("tree depth exceeded"));
+        }
+        if levels.len() <= level {
+            levels.resize_with(level + 1, Vec::new)
+        }
+        levels[level].push(descriptor);
+        let capacity = (self.m.ps as usize - PAGE_HEADER) / INNER_SLOT + 1;
+        if levels[level].len() == capacity {
+            let d = self.flush_level(levels, level)?;
+            self.push_level(levels, level + 1, d)?;
+        }
+        Ok(())
+    }
+    fn flush_level(&mut self, levels: &mut [Vec<(u64, u64)>], level: usize) -> Result<(u64, u64)> {
+        let mut group = std::mem::take(&mut levels[level]);
+        let (key, first) = group.remove(0);
+        let id = self.append(Page::Inner {
+            first,
+            slots: group,
+        })?;
+        Ok((key, id))
+    }
+    /// Build a balanced tree from strictly increasing keys into a newly created empty store.
+    /// The iterator is consumed once; memory is bounded by the tree height, page size and one value.
+    /// All records become visible only on commit. An error poisons this transaction.
+    pub fn bulk_load_sorted<V: AsRef<[u8]>>(
+        &mut self,
+        rows: impl IntoIterator<Item = Result<(u64, V)>>,
+    ) -> Result<u64> {
+        if self.failed || self.m.root != 0 {
+            return Err(Error::Invalid("bulk load requires a new empty store"));
+        }
+        let result = (|| {
+            let mut levels: Vec<Vec<(u64, u64)>> = Vec::new();
+            let mut leaf = Vec::new();
+            let mut used = PAGE_HEADER;
+            let mut last = None;
+            let mut count = 0u64;
+            for row in rows {
+                let (key, bytes) = row?;
+                if last.is_some_and(|k| k >= key) {
+                    return Err(Error::Invalid("bulk keys must be strictly increasing"));
+                }
+                let value = self.value(bytes.as_ref())?;
+                let cost = LEAF_SLOT
+                    + match &value {
+                        Value::Inline(v) => v.len(),
+                        _ => 0,
+                    };
+                if used + cost > self.m.ps as usize {
+                    let first: u64 = leaf
+                        .first()
+                        .map(|e: &Entry| e.key)
+                        .ok_or(Error::Invalid("empty leaf"))?;
+                    let id = self.append(Page::Leaf(std::mem::take(&mut leaf)))?;
+                    self.push_level(&mut levels, 0, (first, id))?;
+                    used = PAGE_HEADER;
+                }
+                leaf.push(Entry { key, value });
+                used += cost;
+                last = Some(key);
+                count = count
+                    .checked_add(1)
+                    .ok_or(Error::Invalid("count overflow"))?;
+            }
+            if let Some(first) = leaf.first().map(|e| e.key) {
+                let id = self.append(Page::Leaf(leaf))?;
+                self.push_level(&mut levels, 0, (first, id))?;
+            }
+            while let Some(low) = levels.iter().position(|v| !v.is_empty()) {
+                let highest = levels.iter().rposition(|v| !v.is_empty()).unwrap();
+                if low == highest && levels[low].len() == 1 {
+                    self.m.root = levels[low][0].1;
+                    break;
+                }
+                let d = self.flush_level(&mut levels, low)?;
+                self.push_level(&mut levels, low + 1, d)?;
+            }
+            self.m.count = count;
+            Ok(count)
+        })();
+        if result.is_err() {
+            self.failed = true
+        }
+        result
+    }
+    fn modify(&mut self, key: u64, value: Option<&[u8]>) -> Result<bool> {
+        if self.failed {
+            return Err(Error::Invalid("failed transaction"));
+        }
+        let res = (|| {
+            let v = value.map(|v| self.value(v)).transpose()?;
+            let e = self.edit(self.m.root, key, &v, 0)?;
+            self.m.root = if let Some(s) = e.split {
+                self.stage(
+                    0,
+                    Page::Inner {
+                        first: e.id,
+                        slots: vec![s],
+                    },
+                )?
+            } else {
+                e.id
+            };
+            if !e.existed && v.is_some() {
+                self.m.count = self
+                    .m
+                    .count
+                    .checked_add(1)
+                    .ok_or(Error::Invalid("record count exhausted"))?
+            }
+            if e.existed && v.is_none() {
+                self.m.count = self
+                    .m
+                    .count
+                    .checked_sub(1)
+                    .ok_or(Error::Corrupt("record count underflow"))?
+            }
+            if self.staged.len() >= self.budget {
+                self.flush_staged()?;
+            }
+            Ok(e.existed)
+        })();
+        if res.is_err() {
+            self.failed = true
+        }
+        res
+    }
+    pub fn get(&mut self, key: u64) -> Result<Option<Vec<u8>>> {
+        if self.failed {
+            return Err(Error::Invalid("failed transaction"));
+        }
+        let mut id = self.m.root;
+        if id == 0 {
+            return Ok(None);
+        }
+        for _ in 0..MAX_DEPTH {
+            let p = if id >= VIRTUAL_ID {
+                Arc::new(self.read_node(id)?)
+            } else {
+                self.db.read_point_page(id, self.m.pages)?
+            };
+            match p.as_ref() {
+                Page::Leaf(e) => {
+                    return match e.binary_search_by_key(&key, |v| v.key) {
+                        Ok(i) => Ok(Some(self.db.read_value(&e[i].value, self.m.pages)?)),
+                        Err(_) => Ok(None),
+                    };
+                }
+                Page::Inner { first, slots } => {
+                    let i = slots.partition_point(|(k, _)| *k <= key);
+                    id = if i == 0 { *first } else { slots[i - 1].1 }
+                }
+                _ => return Err(Error::Corrupt("blob in index")),
+            }
+        }
+        Err(Error::Corrupt("tree depth"))
+    }
+    pub fn put(&mut self, key: u64, v: &[u8]) -> Result<()> {
+        self.modify(key, Some(v)).map(|_| ())
+    }
+    pub fn insert(&mut self, key: u64, v: &[u8]) -> Result<()> {
+        if self.get(key)?.is_some() {
+            return Err(Error::Exists);
+        }
+        self.put(key, v)
+    }
+    pub fn update(&mut self, key: u64, v: &[u8]) -> Result<()> {
+        if self.get(key)?.is_none() {
+            return Err(Error::NotFound);
+        }
+        self.put(key, v)
+    }
+    pub fn delete(&mut self, key: u64) -> Result<bool> {
+        self.modify(key, None)
+    }
+    /// Drop or explicitly roll back: no commit header is published.
+    pub fn rollback(self) {}
+    /// Data sync precedes publishing the alternate checksummed superblock.
+    pub fn commit(mut self) -> Result<()> {
+        if self.failed {
+            return Err(Error::Invalid("failed transaction"));
+        }
+        self.flush_staged()?;
+        if self.m.root == self.db.m.root && self.m.pages == self.db.m.pages {
+            return Ok(());
+        }
+        self.m.generation = self
+            .db
+            .m
+            .generation
+            .checked_add(1)
+            .ok_or(Error::Invalid("generation exhausted"))?;
+        self.db.poisoned = true;
+        self.db.file.sync_data()?;
+        self.db
+            .file
+            .seek(SeekFrom::Start((self.m.generation % 2) * HEADER_SLOT))?;
+        self.db.file.write_all(&encode_header(self.m))?;
+        self.db.file.sync_all()?;
+        self.db.m = self.m;
+        self.db.poisoned = false;
+        self.db.header_degraded = false;
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod unit {
+    use super::*;
+    #[test]
+    fn crc_reference() {
+        assert_eq!(crc(b"123456789"), 0xe3069283);
+    }
+    #[test]
+    fn slicing_matches_original_crc_and_chunking() {
+        let mut data = vec![0u8; 2048];
+        let mut state = 341u64;
+        for b in &mut data {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *b = state as u8;
+        }
+        for len in 0..=2048 {
+            let d = &data[..len];
+            let mut ref_crc = !0u32;
+            for &b in d {
+                ref_crc = CRC_TABLE[((ref_crc ^ u32::from(b)) & 255) as usize] ^ (ref_crc >> 8);
+            }
+            assert_eq!(crc(d), !ref_crc);
+            let mut c = !0u32;
+            for part in d.chunks(13) {
+                c = crc_update(c, part)
+            }
+            assert_eq!(!c, !ref_crc);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn android_flock_shim_semantics() {
+        let p = std::env::temp_dir().join(format!("atomdb-lock-shim-{}", std::process::id()));
+        let a = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&p)
+            .unwrap();
+        let b = OpenOptions::new().read(true).write(true).open(&p).unwrap();
+        posix_flock(&a, 2 | 4).unwrap();
+        assert_eq!(
+            posix_flock(&b, 2 | 4).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        posix_flock(&a, 8).unwrap();
+        posix_flock(&b, 2 | 4).unwrap();
+        posix_flock(&b, 8).unwrap();
+        drop(a);
+        drop(b);
+        std::fs::remove_file(p).unwrap();
+    }
+    #[test]
+    fn offsets() {
+        assert!(checked_offset(u64::MAX, 4096).is_err());
+        assert_eq!(checked_offset(1, 4096).unwrap(), 8192);
+    }
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        // Release the advisory lock explicitly even if a concurrently launched
+        // child temporarily inherited the file description before exec.
+        let _ = unlock_file(&self.file);
+    }
+}

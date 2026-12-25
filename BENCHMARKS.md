@@ -1,0 +1,67 @@
+# Measured ATOM DB core benchmark (Linux, 2026-12-24)
+
+Rust 1.90.0 optimized release (thin LTO). Host reported AMD EPYC 7763, 9 logical CPUs, Linux 6.18.64 x86_64, 10,206,448 kB RAM (~9.7 GiB). Virtual filesystem, underlying SSD/NVMe unknown. Single-threaded test; 4 KiB pages, 64-byte synthetic value (8-byte LE key + zero padding), sorted sequential keys, seeded random lookups. Each transaction uses real `sync_data` then alternate superblock and `sync_all`; sorted bulk publishes one atomic transaction. No encryption implemented or enabled. Reopened after load, OS cache warm/mixed; cold-cache not measured. No OS cache flushing or fabricated measurements. `check` verifies every reachable record's structure/CRC, index ordering/fences and count; 10,000 random lookup values also matched expected bytes. Child peak RSS is measured high-water across subprocesses by Linux `getrusage`, not total system page cache or per-row memory.
+
+| Rows | Sorted load seconds | Rows/s | Lookup P95 ms | DB bytes |
+|---:|---:|---:|---:|---:|
+| 100,000 | 0.196 | 509,067 | 0.0753 | 8,953,856 |
+| 1,000,000 | 1.066 | 938,300 | 0.1710 | 89,411,584 |
+| 10,000,000 | 6.800 | 1,470,531 | 0.1733 | 893,960,192 |
+| 100,000,000 | 71.617 | 1,396,308 | 1.8405 | 8,939,425,792 |
+
+Incremental path (100k records, batches of 1,000, 100 durable commits): 14.529 s, 6,883 rows/s, lookup P95 0.172 ms, 1,222,434,816 bytes (~1.22 GB). This is a known severe write-amplification problem, not hidden by the sorted benchmark. Both file sizes include old immutable pages. Peak child high-water RSS ~10–10.3 MiB across measured runs; OS cache excluded. 100M integrity verification took 87.349 seconds and overall process 162.808 seconds; P99 4.032 ms, maximum 20.027 ms. 100M load and check completed on this test host.
+
+Raw P50/P95/P99/max, reopen, full integrity scan, file/CPU/RSS metrics in `benchmarks/bulk-linux.json`, `benchmarks/bulk-100m-linux.json` and `benchmarks/incremental-linux.json`. No joins, mixed concurrency, cold cache, equivalent competing-engine comparison, power failure or SQL benchmarks yet.
+
+Reproduce:
+```sh
+cargo build --release --offline
+python3 benchmarks/run.py --records 100000 1000000 10000000 --output benchmarks/bulk-recheck.json
+python3 benchmarks/run.py --records 100000 --batch 1000 --output benchmarks/incremental-recheck.json
+# For suitably provisioned disks: estimates are conservative; script skips if insufficient space
+python3 benchmarks/run.py --records 100000000 1000000000 --output benchmarks/large-recheck.json
+```
+1 billion sorted records at this record/page size would require roughly 89 GB just for the file, plus filesystem/headroom. The available virtual disk is 20 GB; no billion-record test has been run. Larger, random, skewed values can require substantially more. Do not infer production throughput from this workload.
+
+Benchmark executable SHA-256 `a78a0e31d8ad76bfefad1f018a5a5bb18ac3de1661bfd843aef9bd41f5a327ff`. The packaged binary adds logical import/export after those benchmark runs (storage implementation, benchmark workload and durability unchanged); actual packaged CLI import/export smoke and all final tests passed.
+
+## 0.2.0 — repeat comparable workload with exact full-record validation
+Release SHA-256 `50cf571d5765ae2af44ff5cba9dd6cf7fbe2bc3c57ffcaba4309e5c4341d32`. Same 4KiB format and durable commit settings. 8 MiB logical read-page cache + 8 MiB logical dirty staging. Every key and all 64 bytes of every record verified against deterministic generator on uncached full traversal, not just 10k random comparisons. OS cache state is not controlled. Separate runs, observed storage latency variability; not a claim of deterministic speedup.
+
+| Rows | Sorted load sec | P95 ms | Verify seconds | DB bytes |
+|---:|---:|---:|---:|---:|
+|100,000|0.093409|0.017983|0.057460|8,953,856|
+|1,000,000|0.984656|0.092583|0.610498|89,411,584|
+|10,000,000|11.439715|0.113863|5.862426|893,960,192|
+|100,000,000|70.166292|2.842046|58.591977|8,939,425,792|
+
+100M full verification passed, P50 0.03745ms, P99 7.885122ms, max 36.696931ms. At 100M, P95 regressed relative to 0.1.0 (1.840465ms) despite median improvement and 20,692 cache hits / 19,308 misses; disk miss latency remains a bottleneck. 10M run load was slower as well. Need repeated controlled warm/cold benchmarks and more profiling. Process RSS high-water ~11.5 MiB for this run, excludes OS page cache, not a universal RAM bound. SQLite direct comparison in `benchmarks/comparative/RESULTS.md` (different SQL versus direct B+ implementation; no general performance claim).
+
+100k incremental same 100 commits, 1,000 per transaction: **1.931476s vs 14.528730s**; **19,148,800 bytes vs 1,222,434,816** (98.43% less), P95 0.024907ms vs 0.172222ms. 10k sampled plus exact full record comparison all passed. Old committed pages still accumulate; this is write coalescing, not automatic reclamation. Raw JSON: `benchmarks/incremental-0.2-linux.json`, `benchmarks/bulk-0.2-linux.json`.
+
+## 0.3.0 — slicing CRC, LRU, compaction
+Same host/protocol; 8 MiB read and dirty budgets, single durable transaction and full exact value check. Cache conditions uncontrolled as before.
+
+| Rows | Sorted load sec | P95 ms | Full exact verify sec | DB bytes |
+|---:|---:|---:|---:|---:|
+|100,000|0.055278|0.008977|0.031398|8,953,856|
+|1,000,000|0.464558|0.045606|0.198302|89,411,584|
+|10,000,000|6.843054|0.036268|2.409685|893,960,192|
+|100,000,000|27.208307|1.231476|32.750037|8,939,425,792|
+
+100M: 3,675,348 rows/s, median 0.018745ms, P99 3.482436ms, max 52.586ms, 21,018 cache hits / 18,982 misses, 2,048 cached pages. Child RSS high-water ~11.7 MiB (not OS cache or strict total memory bound). SQLite direct comparator 165.142s and P95 0.204ms, file 7.60GB: ATOM DB 0.3.0 ~6.07x faster on this specific sorted load, SQLite P95 ~6x faster and file smaller. No comparative SQL/concurrency claims. 100k incremental same 100 commits: 1.912s, 19,148,800 bytes, P95 0.019296ms.
+
+Compaction churn benchmark 100k records, 5 rounds of updates/deletes, 50k live: source 95,727,616 bytes, new compacted file 4,485,120 bytes, 95.31% smaller, compaction 0.162s, exact value comparison all 50k plus source unchanged guarantee. Churn 11.529s. Benchmark source `examples/churn.rs`: `cargo build --release --offline --examples --bins` then `target/release/examples/churn NEW_SOURCE.atomdb NEW_COMPACT.atomdb` (new files only). Raw reports `benchmarks/churn-0.3-linux.json`, `benchmarks/bulk-0.3-linux.json`, `benchmarks/incremental-0.3-linux.json`.
+
+0.3.0 benchmark executable SHA256: 421e7c36eb31f91a9460fc288577262e6536d1b20cb4232a3cc53fd4964e6a8e
+
+## 0.4.0 actual relational workload
+Two independent tables, same u64 IDs in each, Unicode TEXT (`မြန်မာ`) and UNSIGNED numeric columns (different exact values in each table), sorted bulk per table; one atomic multi-table durable commit. On the same Linux x86_64 virtual host; release Rust 1.90; 4 KiB pages; 10k seeded random table/ID lookups after full verification; no external engine. Verification includes both catalog/index integrity and **exact expected typed value** comparison of all rows after reopen. Cache warmed by verification, not cold. Distinct row shape vs 64-byte prior raw record benchmark (do not compare rates directly).
+
+| Tables | Total rows | Commit seconds | Full exact verification sec | P95 lookup ms | DB bytes |
+|---:|---:|---:|---:|---:|---:|
+|2|200,000|0.079449|0.084206|0.014828|13,099,008|
+|2|2,000,000|1.226746|1.333079|0.047559|130,588,672|
+|2|20,000,000|10.829058|25.232361|0.054272|1,305,485,312|
+
+Reproduce with `cargo build --release --offline --examples` then `target/release/examples/relational_bench NEW_FILE.atomdb 10000000` for 10M rows per table (20M total). Benchmark JSON in `benchmarks/relational-0.4*-linux.json`. Synthetic SQL correctness and transaction/crash regression tests passed; this is typed storage API bulk, not SQL parser throughput. No billion record v2, general SQL performance, concurrency, cold-cache, server or distributed claims.

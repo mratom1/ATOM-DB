@@ -1,0 +1,42 @@
+# Implementation status — 0.4.0 (2026-12-24)
+
+Versioned relational v2 catalog and independent B+ roots, 64-bit row/table IDs, typed Integer/Unsigned/Real/Boolean/Text/Blob and NULL, NOT NULL and primary ID uniqueness. Atomic COW multi-table transactions, typed row read/write/scan, exact integrity checker. Raw v1 mode unchanged, v2 explicitly separated; no automatic migration. Independent bounded SQL tokenizer/parser + streamed initial CRUD/COUNT, one entire atomic script with optional BEGIN/COMMIT/ROLLBACK; see SQL_COMPATIBILITY.md for exact semantics. CLI `rel-create`, `sql`, `sql-file`, `rel-check` tested with Myanmar Unicode. Not production-ready.
+
+30 tests passed (5 unit, 6 relational integration, 19 storage integration; two ignored fixtures deliberately abort as subprocesses in parent crash tests). Cross-table same IDs, typed validation, invalid/duplicate rollback, commit and reopen, crash during unpublished roots and catalog creation, raw v1 compatibility, malformed catalog and typed row rejection, SQL actual result and atomic scripts passed. Linux release built. No cross-platform production claim.
+
+Actual relational two-table benchmark: 200k, 2M and 20M rows, atomic bulk commit and every row exact validation after reopen. 20M total 10.829 seconds durable load, full integrity+value comparison 25.232 seconds, random lookup P95 0.0543 ms (warm/mixed; different workload than 64-byte prior raw). File 1,305,485,312 bytes. No billion-record v2 proof.
+
+Dictionary QA 0.1.1 urgent user fix: Android Rust std 1.90 `try_lock` returns Unsupported; Android native Bionic `flock` implemented with fail-closed locking, unit-tested conflicting lock/release, linked on four ABIs. New same-signed APK version 2, Hello → မင်္ဂလာပါ, 20 original starter pairs added; user personal .atomdb path unchanged. Host tests verified exact Hello and persistence across seed replacement. Actual phone re-test pending. VPS unreachable from cloud, no deployment.
+
+Next: persistent text/composite/unique/secondary indexes and richer typed constraints, independent multi-root v2 compaction/reclamation, SQL prepared statements/planner and execution operators; WAL/MVCC and encryption/server remain pending. Preserve 0.3.0 raw and current v2 formats.
+
+## Earlier checkpoints
+# Implementation status — checkpoint 0.3.0 (2026-12-24)
+
+Independent Rust storage engine, same v1 on-disk format. Implemented bounded LRU immutable page cache replacing FIFO, portable slicing-by-eight CRC32C identical to existing format, streaming ordered RecordCursor, and verified offline `compact` copy with atomic no-replace destination publication. Source untouched, every result record compared, corrupted or degraded source rejected, existing destination refused. Unix directory sync; no in-place reuse/automatic vacuum yet. Old 0.2.0 binary reads the new file and compacted output; 0.3.0 reads/updates 0.2.0 files.
+
+22 tests passed (3 unit + 19 integration; deliberately aborted child fixture invoked by parent, not counted as an extra pass). Prior regression suite plus CRC equivalence on random byte lengths and chunking, cursor exact order, compact source byte preservation, existing-destination refusal, corruption rejection and empty database. Release build and example passed. Actual 100k-record churn (five rounds, updates/deletes, 50k live) compacted 95,727,616 bytes to 4,485,120 bytes in 0.162s, every surviving key/value validated. This is ~95.3% reduction on a heavily churned file, not automatic compression.
+
+100M sorted 64-byte records: 27.208s durable commit, 3.675M rows/s, 32.750s validating EVERY key and value, P95 random lookup 1.231ms, P50 0.018745ms. Similar prior synthetic runs 71.617s/70.166s. Up to 6.07x sorted loading versus separately measured SQLite 165.142s; SQLite is still faster in P95 and smaller for this workload. Virtual storage cache state variable; no general superiority claim. Actual JSON reports and comparator source included.
+
+Next exact continuation: implement a versioned multi-root catalog format with backward-compatible v1 reader/explicit migration, typed row encoding and independent SQL tokenizer/parser/executor; design snapshot-safe free-list/online reclamation before overwriting any committed pages. Preserve existing format and user files. WAL/MVCC/encryption and production features pending.
+
+## Prior checkpoints
+# Implementation status — checkpoint 0.2.0 (2026-12-24)
+
+Independent Rust .atomdb storage engine; still experimental, not a production DBMS. This update implements a bounded immutable read-page cache, transaction-private virtual-node staging with postorder append materialization, configurable logical-page budgets and exact streamed verification (one callback per record). No on-disk format change: 0.1.0 binary created/read 0.2.0 updates, and 0.2.0 read/updated the old file and verified an old-client subsequent commit. No old source/archive overwritten.
+
+18 tests passed (2 unit + 16 integration; one ignored fixture deliberately aborts as launched by the parent process-crash test). New tests force one-page staging spills and rollback, exercise read cache bounds/hits and stale protection, thousand rewrites of one page materializing one page, and verify corruption is not masked by the cache. Full core suite and optimized release built. Verified backwards/forwards CLI compatibility.
+
+Incremental synthetic 100k (1000 per durable commit) improved 14.528730s -> 1.931476s and 1,222,434,816 -> 19,148,800 bytes, ~7.52x speed and ~98.43% storage reduction, matching exact values upon reopen. Large sorted workload repeated with full-value verification: 100M load 70.166s, every key and all 64 value bytes verified in 58.592s, random lookup P95 2.842ms (regression from baseline 1.840ms; median improved). No general speed claim; further profiling needed. See BENCHMARKS reports.
+
+Next: safe offline compaction using new destination with atomic publication and explicit backup, reclamation of obsolete committed pages with snapshot-safe free-list design, improve cache/CRC profile against comparator, then typed relational catalog and SQL planner. No WAL, MVCC, SQL, encryption, server or Studio yet.
+
+## Previous checkpoint
+# Implementation status — checkpoint 0.1.0 (2026-12-24)
+
+Implemented in Rust: independent `.atomdb` page format, configurable pages, slotted leaves, overflow chains, 64-bit B+ tree, persistent CRUD, ordered range callbacks, sorted bulk load, copy-on-write commit/rollback, dual checksummed superblocks, file lock, integrity checker, bounded logical export/import and CLI. No existing engine or external runtime dependency. English/Myanmar developer preview guides and CI config included.
+
+Tested on Linux x86_64 with Rust 1.90.0: 2 unit + 12 integration passed (one ignored helper is explicitly launched and aborted from the parent process-crash test). Randomized CRUD checked against BTreeMap; five page sizes, UTF-8 and overflow, range/cancellation, bulk/load then edit, duplicate order rejection, rollback and process-abort reopen, torn header/degraded write block, corruption rejection, lock and truncation refusal, streaming export/import Unicode/overflow roundtrip and rejection of corruption/truncation. Release build passed. Cross-platform CI config created, not yet run remotely. No Windows/macOS/Android build claimed.
+
+100,000 / 1M / 10M / 100M sorted records loaded and fully integrity-checked; at 100M, bulk commit 71.617 s, integrity verification 87.349 s, random indexed lookup P95 1.840 ms. Benchmarks measure the experimental record layer, not SQL or production workloads. See BENCHMARKS.md and JSON reports. Main bottleneck observed: incremental COW file growth and slow update path relative to sorted bulk. Next: bounded cache + transaction-local page lifecycle, streaming IO/compaction; then catalog/query. See ROADMAP.md and KNOWN_LIMITATIONS.md. Security hardening and production features remain pending.

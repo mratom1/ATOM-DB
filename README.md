@@ -1,0 +1,25 @@
+# ATOM DB
+Independent Rust embedded page store — 0.4.0 development checkpoint.
+
+Build and test (exact tested compiler): `rustup toolchain install 1.90.0 --profile minimal`, `cargo +1.90.0 test --offline -- --test-threads=1` and `cargo +1.90.0 build --release --offline`. No registry dependencies.
+
+```sh
+target/release/atomdb create demo.atomdb
+target/release/atomdb put demo.atomdb 42 'မင်္ဂလာပါ'
+target/release/atomdb get demo.atomdb 42
+target/release/atomdb scan demo.atomdb 0 100 20
+target/release/atomdb check demo.atomdb
+target/release/atomdb stats demo.atomdb
+target/release/atomdb export demo.atomdb demo.atomrows
+target/release/atomdb import compacted.atomdb demo.atomrows
+```
+`get` and `scan` print raw key/value data as hexadecimal. The separately implemented relational V2 engine supports the basic SQL subset documented in SQL_COMPATIBILITY.md. Do not use for sensitive or production data. No dependencies beyond Rust standard library. See ARCHITECTURE, STORAGE_FORMAT, ROADMAP, SECURITY, KNOWN_LIMITATIONS, SDK_GUIDE and BENCHMARKS. Tests use synthetic disposable databases only.
+
+0.2.0 adds bounded read/transaction staging and full-value verification. Exact v1 format preserved. See implementation status and benchmark comparisons, including SQLite (benchmark comparator only).
+
+Offline compaction: `target/release/atomdb compact demo.atomdb clean.atomdb`; source preserved, exact value verification, target must not exist. 0.3.0 optimizes checksums and bounded cache LRU without changing file format.
+
+Relational example: `target/release/atomdb rel-create relational.atomdb` then `target/release/atomdb sql relational.atomdb "CREATE TABLE words (id INTEGER PRIMARY KEY, word TEXT NOT NULL); INSERT INTO words VALUES(1,'hello'); SELECT * FROM words;"`. See SQL_COMPATIBILITY.md.
+
+## Standalone source archive scope
+The actual 0.4.0 core is an independently implemented Rust embedded engine, CLI, basic relational SQL subset, tests, benchmarks and CI. This checkout has no server/network protocol, distributed cluster, Studio GUI or SDK wrappers; these are roadmap items, not implemented code. See KNOWN_LIMITATIONS.md. The Android dictionary consumer is delivered separately. This source archive does not contain a Git remote or a separate open-source license; its publication/access is controlled by its owner.

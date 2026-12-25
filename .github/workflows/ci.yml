@@ -1,0 +1,16 @@
+name: ATOM DB core
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  embedded:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo +1.90.0 test --offline -- --test-threads=1
+      - run: cargo +1.90.0 build --release --offline

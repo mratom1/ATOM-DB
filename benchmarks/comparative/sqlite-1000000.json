@@ -1,0 +1,1 @@
+{"sqlite_version":"3.46.1","records":1000000,"record_bytes":64,"page_size":4096,"queries":10000,"insert_seconds":2.039599,"inserts_per_second":490292.41,"lookup_p50_us":4.870,"lookup_p95_us":10.651,"lookup_p99_us":125.355,"lookup_max_us":5961.083,"reopen_us":162.094,"verified_records":1000000,"verify_seconds":0.182188,"file_bytes":74649600,"peak_rss_kib":10316}

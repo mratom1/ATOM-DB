@@ -1,0 +1,23 @@
+# Developer preview (Rust only)
+Use rustc 1.90 or newer. No external engine or crates. Offline build: `cargo build --release --offline`. Include via path dependency `atomdb = { path = "../ATOM-DB" }` (not published).
+
+```rust
+use atomdb::Db;
+let mut db = Db::create("example.atomdb", 4096)?;
+let mut tx = db.transaction()?;
+tx.insert(42, "မင်္ဂလာပါ".as_bytes())?;
+tx.commit()?;
+assert_eq!(db.get(42)?.unwrap(), "မင်္ဂလာပါ".as_bytes());
+db.scan(0, u64::MAX, |id, value| { println!("{id}: {}", value.len()); Ok(true) })?;
+# Ok::<(), atomdb::Error>(())
+```
+`Db::open` existing database, `Db::create` refuses overwrite. `Tx::rollback` or dropping a transaction discards unpublished updates. `bulk_load_sorted` takes an iterator of `Result<(u64, V)>`, strictly ascending keys, empty store, no bulk collection; one commit publishes all records. `scan` callback false stops traversal. Values are bytes; CLI output uses hex. Inspect `stats().header_degraded` before mutations. Errors implement std Error. A failed commit has uncertain outcome; reopen and query/check before retrying. C ABI, Dart FFI, JNI, Python, JS/TS, C#, Go and native packaging not implemented yet.
+
+Logical export/import: `atomdb::record_stream::export(&mut source, writer)` and `atomdb::record_stream::import(&mut fresh_db, reader)`. Bounded single pass, checksums, strict record count/order, no trailing bytes, no commitment on bad data. Plaintext. CLI `export` and `import` never replace files.
+
+0.2.0: `Db::configure_buffers(read_bytes, dirty_bytes)` adjusts separate logical page budgets (default 8 MiB each; maximum 64 MiB; read=0 disables caching; dirty>=page size). `Tx::buffered_pages()` is staged count, not byte memory. `Db::verify_each(|key, bytes| ...)` invokes a caller validator for *every* reachable record during uncached integrity checking; a failed validator aborts verification without mutation. `Stats` reports point cache hits/misses and cached pages.
+
+0.3.0: `Db::cursor()` yields ordered `Result<(u64, Vec<u8>)>` incrementally while holding the source snapshot under exclusive lock, with terminal error surfaced once. `atomdb::compact::copy_to_new(&mut db, "new.atomdb")` creates a genuinely compacted verified copy, atomically publishes only a never-existing destination, and returns source/destination bytes plus live record count. No mutation of the old file. `atomdb compact old.atomdb new.atomdb` exposes this via CLI. An existing file is rejected. Keep the old file until application-level validation and backup are complete.
+
+## Relational Rust API 0.4.0
+Use `atomdb::relational::RelDb::create(path,4096)` for v2. `transaction()` returns RelTx: `create_table(name, Schema{columns:vec![Column{name, data_type:Type::Text, nullable:false}]})`, `insert(name,Row{id,values})`, `insert_many`, `bulk_insert_sorted`, `update`, `delete`, `get`, `scan`, then commit or rollback. Full `RelDb::check()` returns `(tables, total_rows)`. Raw v1 `Db` API unchanged; v2 not accepted by raw API. `atomdb::sql::execute_script(&mut db, script, visitor)` streams typed `Event` values; supported subset in SQL_COMPATIBILITY.md. Typed Rust API avoids constructing SQL from user strings; prepared SQL still pending.

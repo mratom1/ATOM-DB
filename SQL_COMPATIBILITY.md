@@ -1,0 +1,20 @@
+# ATOM DB 0.4.0 SQL subset (experimental)
+Independent Rust tokenizer/parser and evaluator, no existing SQL engine. `atomdb rel-create FILE.atomdb`, `atomdb sql FILE.atomdb 'SCRIPT'` or `sql-file FILE.atomdb SCRIPT_PATH`, `rel-check FILE.atomdb`. Raw v1 commands remain separate. CLI emits tab-separated values/events; output during a script is provisional until `transaction=commit`.
+
+Implemented:
+- `CREATE TABLE name (id INTEGER PRIMARY KEY, column TEXT NOT NULL, ...)`; first ID column mandatory, `INTEGER`/`UNSIGNED` primary IDs are unsigned u64; non-ID types INTEGER (i64), UNSIGNED (u64), REAL (finite f64), BOOLEAN, TEXT (UTF-8), BLOB, NULL, NOT NULL. Up to 256 non-ID columns, 128-byte ASCII identifier; case-insensitive canonical names. Explicit u64 IDs, no auto IDs yet. Separate table B+ roots, duplicate primary ID fails.
+- `INSERT INTO table VALUES(id,...),(id,...)` (all columns in declared order).
+- `SELECT *`, named columns, `COUNT(*)`; optional single `WHERE id = N` (indexed point query) or column `= literal`, `LIKE 'prefix%'` (case-sensitive prefix scan), `IS NULL`; optional `ORDER BY id [ASC]`, `LIMIT N`. Other column filters are full streaming scans. NULL equality yields no match. Results streamed through callbacks; no unbounded result collection by engine.
+- `UPDATE table SET column=literal,... WHERE id=N`, `DELETE FROM table WHERE id=N`. Updates to `id`, missing update target and unsupported statements error. Duplicate insert errors roll back the script.
+- One `BEGIN [TRANSACTION]; ...; COMMIT;` or `ROLLBACK;` wrapper, or ordinary script as one atomic transaction. Parse entire script before changes; 1MiB and 100k-token limits. No interactive cross-call transaction state. A post-commit output error is not permission to retry blindly. Single-quoted strings with doubled quote escape, numeric, boolean TRUE/FALSE, NULL, hexadecimal `X'00ff'` BLOB.
+
+Example:
+```sql
+BEGIN;
+CREATE TABLE terms (id INTEGER PRIMARY KEY, word TEXT NOT NULL, meaning TEXT NOT NULL, favorite BOOLEAN);
+INSERT INTO terms VALUES (1,'hello','မင်္ဂလာပါ',TRUE),(2,'water','ရေ',FALSE);
+SELECT word, meaning FROM terms WHERE word LIKE 'he%' LIMIT 10;
+COMMIT;
+```
+
+Not implemented: DROP/ALTER TABLE, named INSERT column lists, SQL comments, joins, GROUP BY/HAVING, other aggregations, DISTINCT, OFFSET, expressions, multiple predicates, secondary string indexes, foreign keys, CHECK/defaults, decimal/date/UUID/JSON types, prepared SQL parameters, cost optimizer, WAL/MVCC/concurrent connections. Unsupported syntax is rejected, not silently simulated. Use typed Rust APIs for parameter-safe values until prepared SQL is added. No production compatibility claim.

@@ -1,0 +1,10 @@
+/target/
+*.atomdb
+*.atomdb-wal
+*.wal
+*.tmp
+.env
+.env.*
+*.jks
+*.p12
+*.pem

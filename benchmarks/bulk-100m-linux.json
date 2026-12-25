@@ -1,0 +1,38 @@
+{
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "cpu": "AMD EPYC 7763 64-Core Processor",
+  "logical_cpus": 9,
+  "memory": "MemTotal:       10206448 kB",
+  "storage": "virtual filesystem; underlying device not verified",
+  "durability": "data sync then alternate superblock write and full sync, every transaction",
+  "cache": "OS cache warm/mixed, reopened after load; cold cache not tested",
+  "concurrency": 1,
+  "record_distribution": "ascending uint64 key, 64 byte value (key LE + zeros), seeded xorshift random point lookups",
+  "mode": "sorted bottom-up bulk",
+  "results": [
+    {
+      "records": 100000000,
+      "record_bytes": 64,
+      "page_size": 4096,
+      "batch": 18446744073709551615,
+      "queries": 10000,
+      "insert_seconds": 71.617418,
+      "inserts_per_second": 1396308.37,
+      "lookup_p50_us": 56.839,
+      "lookup_p95_us": 1840.465,
+      "lookup_p99_us": 4032.054,
+      "lookup_max_us": 20026.759,
+      "reopen_us": 750,
+      "verified_records": 100000000,
+      "verify_scan_seconds": 87.348574,
+      "committed_bytes": 8939425792,
+      "file_bytes": 8939425792,
+      "commits": 1,
+      "status": "passed",
+      "elapsed_seconds": 162.808,
+      "child_peak_rss_kib_high_water": 10368,
+      "child_cpu_user_seconds": 125.344,
+      "child_cpu_system_seconds": 32.3881
+    }
+  ]
+}

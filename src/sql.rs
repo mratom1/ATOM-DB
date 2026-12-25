@@ -1,0 +1,621 @@
+//! Independent bounded tokenizer/parser and subset evaluator. No external SQL engine.
+//! Explicitly unsupported statements fail; a script is atomic unless wrapped in ROLLBACK.
+use crate::{
+    Error, Result,
+    relational::{Column, RelDb, RelTx, Row, Schema, Type, Value},
+};
+const MAX_SQL: usize = 1024 * 1024;
+const MAX_TOKENS: usize = 100000;
+#[derive(Clone, Debug, PartialEq)]
+enum Tok {
+    Word(String),
+    Num(String),
+    Text(String),
+    Sym(char),
+}
+fn tokenize(s: &str) -> Result<Vec<Tok>> {
+    if s.len() > MAX_SQL {
+        return Err(Error::Invalid("SQL input exceeds 1 MiB"));
+    }
+    let mut ch = s.chars().peekable();
+    let mut out = Vec::new();
+    while let Some(c) = ch.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        let t = if c == '\'' {
+            let mut s = String::new();
+            loop {
+                match ch.next() {
+                    Some('\'') if ch.peek() == Some(&'\'') => {
+                        ch.next();
+                        s.push('\'')
+                    }
+                    Some('\'') => break,
+                    Some(c) => s.push(c),
+                    None => return Err(Error::Invalid("unterminated SQL string")),
+                }
+            }
+            Tok::Text(s)
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let mut w = String::from(c);
+            while ch
+                .peek()
+                .is_some_and(|x| x.is_ascii_alphanumeric() || *x == '_')
+            {
+                w.push(ch.next().unwrap());
+            }
+            Tok::Word(w.to_ascii_lowercase())
+        } else if c.is_ascii_digit() || c == '-' && ch.peek().is_some_and(char::is_ascii_digit) {
+            let mut n = String::from(c);
+            while ch
+                .peek()
+                .is_some_and(|x| x.is_ascii_digit() || matches!(x, '.' | 'e' | 'E' | '+' | '-'))
+            {
+                n.push(ch.next().unwrap());
+            }
+            Tok::Num(n)
+        } else if matches!(c, '(' | ')' | ',' | ';' | '=' | '*') {
+            Tok::Sym(c)
+        } else {
+            return Err(Error::Invalid("unsupported SQL token"));
+        };
+        out.push(t);
+        if out.len() > MAX_TOKENS {
+            return Err(Error::Invalid("SQL token limit"));
+        }
+    }
+    Ok(out)
+}
+#[derive(Clone, Debug)]
+enum Literal {
+    Null,
+    Num(String),
+    Text(String),
+    Bool(bool),
+    Blob(Vec<u8>),
+}
+impl Literal {
+    fn id(&self) -> Result<u64> {
+        match self {
+            Self::Num(n) => n
+                .parse()
+                .map_err(|_| Error::Invalid("ID must be unsigned 64-bit integer")),
+            _ => Err(Error::Invalid("ID must be numeric")),
+        }
+    }
+    fn typed(&self, ty: Type) -> Result<Value> {
+        match (self, ty) {
+            (Self::Null, _) => Ok(Value::Null),
+            (Self::Num(n), Type::Integer) => n
+                .parse()
+                .map(Value::Integer)
+                .map_err(|_| Error::Invalid("integer literal")),
+            (Self::Num(n), Type::Unsigned) => n
+                .parse()
+                .map(Value::Unsigned)
+                .map_err(|_| Error::Invalid("unsigned literal")),
+            (Self::Num(n), Type::Real) => {
+                let v = n
+                    .parse::<f64>()
+                    .map_err(|_| Error::Invalid("real literal"))?;
+                if !v.is_finite() {
+                    return Err(Error::Invalid("nonfinite real"));
+                }
+                Ok(Value::Real(v))
+            }
+            (Self::Text(s), Type::Text) => Ok(Value::Text(s.clone())),
+            (Self::Bool(b), Type::Boolean) => Ok(Value::Boolean(*b)),
+            (Self::Blob(b), Type::Blob) => Ok(Value::Blob(b.clone())),
+            _ => Err(Error::Invalid("SQL literal type mismatch")),
+        }
+    }
+}
+#[derive(Clone, Debug)]
+enum Filter {
+    Eq(String, Literal),
+    Prefix(String, String),
+    IsNull(String),
+}
+#[derive(Debug)]
+enum Stmt {
+    Begin,
+    Commit,
+    Rollback,
+    Create(String, Schema),
+    Insert(String, Vec<Vec<Literal>>),
+    Select {
+        table: String,
+        projection: Vec<String>,
+        count: bool,
+        filter: Option<Filter>,
+        limit: Option<u64>,
+    },
+    Update(String, Vec<(String, Literal)>, u64),
+    Delete(String, u64),
+}
+struct Parser {
+    tokens: Vec<Tok>,
+    i: usize,
+}
+impl Parser {
+    fn peek(&self) -> Option<&Tok> {
+        self.tokens.get(self.i)
+    }
+    fn pop(&mut self) -> Result<Tok> {
+        let t = self
+            .tokens
+            .get(self.i)
+            .cloned()
+            .ok_or(Error::Invalid("unexpected end of SQL"))?;
+        self.i += 1;
+        Ok(t)
+    }
+    fn kw(&mut self, k: &str) -> bool {
+        if matches!(self.peek(),Some(Tok::Word(w))if w==k) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn need(&mut self, k: &str) -> Result<()> {
+        if self.kw(k) {
+            Ok(())
+        } else {
+            Err(Error::Invalid("unexpected SQL keyword"))
+        }
+    }
+    fn sym(&mut self, c: char) -> bool {
+        if self.peek() == Some(&Tok::Sym(c)) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn expect(&mut self, c: char) -> Result<()> {
+        if self.sym(c) {
+            Ok(())
+        } else {
+            Err(Error::Invalid("missing SQL punctuation"))
+        }
+    }
+    fn ident(&mut self) -> Result<String> {
+        match self.pop()? {
+            Tok::Word(w) => Ok(w),
+            _ => Err(Error::Invalid("expected identifier")),
+        }
+    }
+    fn literal(&mut self) -> Result<Literal> {
+        match self.pop()? {
+            Tok::Num(n) => Ok(Literal::Num(n)),
+            Tok::Text(s) => Ok(Literal::Text(s)),
+            Tok::Word(w) if w == "null" => Ok(Literal::Null),
+            Tok::Word(w) if w == "true" || w == "false" => Ok(Literal::Bool(w == "true")),
+            Tok::Word(w) if w == "x" => {
+                let Tok::Text(s) = self.pop()? else {
+                    return Err(Error::Invalid("expected hex blob"));
+                };
+                if s.len() % 2 != 0 || !s.is_ascii() || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(Error::Invalid("invalid hex blob"));
+                }
+                let mut b = Vec::new();
+                for i in (0..s.len()).step_by(2) {
+                    b.push(
+                        u8::from_str_radix(&s[i..i + 2], 16)
+                            .map_err(|_| Error::Invalid("invalid hex blob"))?,
+                    )
+                }
+                Ok(Literal::Blob(b))
+            }
+            _ => Err(Error::Invalid("expected SQL literal")),
+        }
+    }
+    fn filter(&mut self) -> Result<Filter> {
+        let col = self.ident()?;
+        if self.sym('=') {
+            Ok(Filter::Eq(col, self.literal()?))
+        } else if self.kw("like") {
+            let Literal::Text(s) = self.literal()? else {
+                return Err(Error::Invalid("LIKE needs string"));
+            };
+            let p = s
+                .strip_suffix('%')
+                .ok_or(Error::Invalid("only prefix LIKE 'text%' supported"))?;
+            if p.contains('%') || p.contains('_') {
+                return Err(Error::Invalid("only prefix LIKE supported"));
+            }
+            Ok(Filter::Prefix(col, p.to_owned()))
+        } else if self.kw("is") {
+            self.need("null")?;
+            Ok(Filter::IsNull(col))
+        } else {
+            Err(Error::Invalid("unsupported WHERE operator"))
+        }
+    }
+    fn id_where(&mut self) -> Result<u64> {
+        self.need("where")?;
+        match self.filter()? {
+            Filter::Eq(c, l) if c == "id" => l.id(),
+            _ => Err(Error::Invalid("UPDATE/DELETE require WHERE id = integer")),
+        }
+    }
+    fn statement(&mut self) -> Result<Stmt> {
+        if self.kw("begin") {
+            self.kw("transaction");
+            return Ok(Stmt::Begin);
+        }
+        if self.kw("commit") {
+            return Ok(Stmt::Commit);
+        }
+        if self.kw("rollback") {
+            return Ok(Stmt::Rollback);
+        }
+        if self.kw("create") {
+            self.need("table")?;
+            let name = self.ident()?;
+            self.expect('(')?;
+            self.need("id")?;
+            if !self.kw("integer") && !self.kw("unsigned") {
+                return Err(Error::Invalid(
+                    "id INTEGER/UNSIGNED PRIMARY KEY required first",
+                ));
+            }
+            self.need("primary")?;
+            self.need("key")?;
+            self.expect(',')?;
+            let mut columns = Vec::new();
+            loop {
+                let name = self.ident()?;
+                let ty = match self.ident()?.as_str() {
+                    "int" | "integer" => Type::Integer,
+                    "unsigned" => Type::Unsigned,
+                    "real" => Type::Real,
+                    "bool" | "boolean" => Type::Boolean,
+                    "text" => Type::Text,
+                    "blob" => Type::Blob,
+                    _ => return Err(Error::Invalid("unsupported column type")),
+                };
+                let nullable = if self.kw("not") {
+                    self.need("null")?;
+                    false
+                } else {
+                    self.kw("null");
+                    true
+                };
+                columns.push(Column {
+                    name,
+                    data_type: ty,
+                    nullable,
+                });
+                if self.sym(')') {
+                    break;
+                }
+                self.expect(',')?;
+            }
+            return Ok(Stmt::Create(name, Schema { columns }));
+        }
+        if self.kw("insert") {
+            self.need("into")?;
+            let table = self.ident()?;
+            self.need("values")?;
+            let mut rows = Vec::new();
+            loop {
+                self.expect('(')?;
+                let mut row = Vec::new();
+                loop {
+                    row.push(self.literal()?);
+                    if self.sym(')') {
+                        break;
+                    }
+                    self.expect(',')?;
+                }
+                rows.push(row);
+                if !self.sym(',') {
+                    break;
+                }
+            }
+            return Ok(Stmt::Insert(table, rows));
+        }
+        if self.kw("select") {
+            let mut projection = Vec::new();
+            let mut count = false;
+            if self.sym('*') {
+                projection.push("*".into());
+            } else if self.kw("count") {
+                self.expect('(')?;
+                self.expect('*')?;
+                self.expect(')')?;
+                count = true;
+            } else {
+                loop {
+                    projection.push(self.ident()?);
+                    if !self.sym(',') {
+                        break;
+                    }
+                }
+            }
+            self.need("from")?;
+            let table = self.ident()?;
+            let filter = if self.kw("where") {
+                Some(self.filter()?)
+            } else {
+                None
+            };
+            if self.kw("order") {
+                self.need("by")?;
+                self.need("id")?;
+                self.kw("asc");
+            }
+            let limit = if self.kw("limit") {
+                Some(self.literal()?.id()?)
+            } else {
+                None
+            };
+            return Ok(Stmt::Select {
+                table,
+                projection,
+                count,
+                filter,
+                limit,
+            });
+        }
+        if self.kw("update") {
+            let table = self.ident()?;
+            self.need("set")?;
+            let mut assign = Vec::new();
+            loop {
+                let n = self.ident()?;
+                self.expect('=')?;
+                assign.push((n, self.literal()?));
+                if !self.sym(',') {
+                    break;
+                }
+            }
+            let id = self.id_where()?;
+            return Ok(Stmt::Update(table, assign, id));
+        }
+        if self.kw("delete") {
+            self.need("from")?;
+            let table = self.ident()?;
+            let id = self.id_where()?;
+            return Ok(Stmt::Delete(table, id));
+        }
+        Err(Error::Invalid("unsupported SQL statement"))
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Columns(Vec<String>),
+    Row(Vec<Value>),
+    Affected(u64),
+    Transaction(&'static str),
+}
+fn predicate(schema: &Schema, row: &Row, filter: &Option<Filter>) -> Result<bool> {
+    match filter {
+        None => Ok(true),
+        Some(Filter::Eq(c, l)) if c == "id" => Ok(row.id == l.id()?),
+        Some(Filter::Eq(c, l)) => {
+            let i = schema.column_index(c)?;
+            let v = l.typed(schema.columns[i].data_type)?;
+            Ok(!matches!(v, Value::Null)
+                && !matches!(row.values[i], Value::Null)
+                && row.values[i] == v)
+        }
+        Some(Filter::Prefix(c, p)) => {
+            let i = schema.column_index(c)?;
+            if schema.columns[i].data_type != Type::Text {
+                return Err(Error::Invalid("LIKE requires TEXT"));
+            }
+            Ok(matches!(&row.values[i],Value::Text(s)if s.starts_with(p)))
+        }
+        Some(Filter::IsNull(c)) if c == "id" => Ok(false),
+        Some(Filter::IsNull(c)) => {
+            let i = schema.column_index(c)?;
+            Ok(matches!(row.values[i], Value::Null))
+        }
+    }
+}
+fn validate_filter(schema: &Schema, f: &Option<Filter>) -> Result<()> {
+    match f {
+        None => Ok(()),
+        Some(Filter::Eq(c, l)) if c == "id" => {
+            l.id()?;
+            Ok(())
+        }
+        Some(Filter::Eq(c, l)) => {
+            let i = schema.column_index(c)?;
+            l.typed(schema.columns[i].data_type)?;
+            Ok(())
+        }
+        Some(Filter::Prefix(c, _)) => {
+            let i = schema.column_index(c)?;
+            if schema.columns[i].data_type != Type::Text {
+                return Err(Error::Invalid("LIKE requires TEXT"));
+            }
+            Ok(())
+        }
+        Some(Filter::IsNull(c)) if c == "id" => Ok(()),
+        Some(Filter::IsNull(c)) => {
+            schema.column_index(c)?;
+            Ok(())
+        }
+    }
+}
+fn execute(
+    tx: &mut RelTx<'_>,
+    stmt: Stmt,
+    out: &mut impl FnMut(Event) -> Result<()>,
+) -> Result<()> {
+    match stmt {
+        Stmt::Create(n, s) => {
+            tx.create_table(&n, s)?;
+            out(Event::Affected(0))
+        }
+        Stmt::Insert(n, rows) => {
+            let t = tx.table(&n)?;
+            let schema = t.schema;
+            let iter = rows.into_iter().map(|r| {
+                if r.len() != schema.columns.len() + 1 {
+                    return Err(Error::Invalid("INSERT requires id and all columns"));
+                }
+                let id = r[0].id()?;
+                let values = r[1..]
+                    .iter()
+                    .zip(&schema.columns)
+                    .map(|(l, c)| l.typed(c.data_type))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(Row { id, values })
+            });
+            let n = tx.insert_many(&n, iter)?;
+            out(Event::Affected(n))
+        }
+        Stmt::Update(n, assign, id) => {
+            let t = tx.table(&n)?;
+            let mut row = tx.get(&n, id)?.ok_or(Error::NotFound)?;
+            for (c, v) in assign {
+                let i = t.schema.column_index(&c)?;
+                row.values[i] = v.typed(t.schema.columns[i].data_type)?;
+            }
+            tx.update(&n, row)?;
+            out(Event::Affected(1))
+        }
+        Stmt::Delete(n, id) => {
+            let removed = tx.delete(&n, id)?;
+            out(Event::Affected(u64::from(removed)))
+        }
+        Stmt::Select {
+            table,
+            projection,
+            count,
+            filter,
+            limit,
+        } => {
+            let t = tx.table(&table)?;
+            let schema = t.schema;
+            validate_filter(&schema, &filter)?;
+            let names = if count {
+                vec!["count".into()]
+            } else if projection == vec!["*"] {
+                std::iter::once("id".into())
+                    .chain(schema.columns.iter().map(|c| c.name.clone()))
+                    .collect()
+            } else {
+                projection
+            };
+            let indices = if count {
+                Vec::new()
+            } else {
+                names
+                    .iter()
+                    .map(|n| {
+                        if n == "id" {
+                            Ok(None)
+                        } else {
+                            schema.column_index(n).map(Some)
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
+            out(Event::Columns(names))?;
+            if limit == Some(0) {
+                return Ok(());
+            }
+            let mut n = 0u64;
+            let mut visit = |row: Row| -> Result<bool> {
+                if predicate(&schema, &row, &filter)? {
+                    n = n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
+                    if !count {
+                        out(Event::Row(
+                            indices
+                                .iter()
+                                .map(|i| {
+                                    i.map_or(Value::Unsigned(row.id), |i| row.values[i].clone())
+                                })
+                                .collect(),
+                        ))?;
+                    }
+                }
+                Ok(count || limit.is_none_or(|l| n < l))
+            };
+            if count && filter.is_none() {
+                n = t.rows
+            } else if let Some(Filter::Eq(c, l)) = &filter {
+                if c == "id" {
+                    if let Some(r) = tx.get(&table, l.id()?)? {
+                        visit(r)?;
+                    }
+                } else {
+                    tx.scan(&table, 0, u64::MAX, &mut visit)?;
+                }
+            } else {
+                tx.scan(&table, 0, u64::MAX, &mut visit)?;
+            }
+            if count {
+                out(Event::Row(vec![Value::Unsigned(n)]))?;
+            }
+            Ok(())
+        }
+        _ => Err(Error::Invalid(
+            "transaction wrapper must surround entire script",
+        )),
+    }
+}
+/// Execute bounded input as a single atomic script. Optional BEGIN ... COMMIT/ROLLBACK wrapper.
+/// Streamed events are provisional until final transaction event. An error rolls back all writes.
+pub fn execute_script(
+    db: &mut RelDb,
+    sql: &str,
+    mut out: impl FnMut(Event) -> Result<()>,
+) -> Result<()> {
+    let mut p = Parser {
+        tokens: tokenize(sql)?,
+        i: 0,
+    };
+    let mut stmts = Vec::new();
+    while p.peek().is_some() {
+        if p.sym(';') {
+            continue;
+        }
+        stmts.push(p.statement()?);
+        if p.peek().is_some() {
+            p.expect(';')?;
+        }
+    }
+    if stmts.is_empty() {
+        return Err(Error::Invalid("empty SQL script"));
+    }
+    let begin = matches!(stmts.first(), Some(Stmt::Begin));
+    if begin {
+        stmts.remove(0);
+    }
+    let rollback = if begin {
+        match stmts.pop() {
+            Some(Stmt::Commit) => false,
+            Some(Stmt::Rollback) => true,
+            _ => return Err(Error::Invalid("BEGIN requires COMMIT or ROLLBACK")),
+        }
+    } else {
+        false
+    };
+    if stmts
+        .iter()
+        .any(|s| matches!(s, Stmt::Begin | Stmt::Commit | Stmt::Rollback))
+    {
+        return Err(Error::Invalid(
+            "only one explicit transaction wrapper supported",
+        ));
+    }
+    let mut tx = db.transaction()?;
+    for s in stmts {
+        execute(&mut tx, s, &mut out)?;
+    }
+    if rollback {
+        tx.rollback();
+        out(Event::Transaction("rollback"))
+    } else {
+        tx.commit()?;
+        out(Event::Transaction("commit"))
+    }
+}
