@@ -78,6 +78,8 @@ fn actual_relational_tls_ast_table_acl_and_typed_injection_no_bypass(){
     let row=events.iter().find(|e|e.kind==remote_sql::ROW).unwrap();
     assert_eq!(row.values,vec![Value::Unsigned(u64::MAX),Value::Text("😀".into()),Value::Integer(7),Value::Blob(vec![1])]);
     denied(&mut reader,"SELECT SUM(n) FROM public_data",&[]);
+    denied(&mut reader,"SELECT public_data.word,private_data.word FROM public_data JOIN private_data ON public_data.id=private_data.id",&[]);
+    denied(&mut reader,"EXPLAIN SELECT public_data.word FROM public_data JOIN private_data ON public_data.id=private_data.id",&[]);
     denied(&mut reader,"SELECT word,COUNT(*) FROM public_data GROUP BY word",&[]);
     denied(&mut reader,"SELECT * FROM private_data",&[]);
     denied(&mut reader,"EXPLAIN SELECT * FROM private_data",&[]);

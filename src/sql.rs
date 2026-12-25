@@ -7,6 +7,9 @@ use crate::{
 #[path="sql_analytics.rs"]
 mod analytics;
 use analytics::{Aggregate,Analytics,Projection,Having};
+#[path="sql_join.rs"]
+mod join;
+use join::{Join,Qualified};
 const MAX_SQL: usize = 1024 * 1024;
 const MAX_TOKENS: usize = 100000;
 #[derive(Clone, Debug, PartialEq)]
@@ -62,7 +65,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>> {
             Tok::Num(n)
         } else if c == '?' {
             Tok::Param
-        } else if matches!(c, '(' | ')' | ',' | ';' | '=' | '*' | '<' | '>') {
+        } else if matches!(c, '(' | ')' | ',' | ';' | '=' | '*' | '<' | '>' | '.') {
             Tok::Sym(c)
         } else {
             return Err(Error::Invalid("unsupported SQL token"));
@@ -159,6 +162,7 @@ enum Stmt {
         order_by_id:bool,
     },
     Analytics(Analytics),
+    Join(Join),
     Update(String, Vec<(String, Literal)>, u64),
     Delete(String, u64),
 }
@@ -244,6 +248,9 @@ impl Parser {
     }
     fn filter(&mut self) -> Result<Filter> {
         let col = self.ident()?;
+        self.filter_at(col)
+    }
+    fn filter_at(&mut self,col:String)->Result<Filter>{
         if self.sym('=') {
             Ok(Filter::Eq(col, self.literal()?))
         } else if self.sym('<'){
@@ -280,10 +287,30 @@ impl Parser {
     }
     fn analytics_projection(&mut self)->Result<Projection>{
         let name=self.ident()?;
+        if self.sym('.') {return Ok(Projection::Column(format!("{name}.{}",self.ident()?)));}
         if !self.sym('('){return Ok(Projection::Column(name));}
         let function=match name.as_str(){"count"=>Aggregate::Count,"sum"=>Aggregate::Sum,"avg"=>Aggregate::Avg,"min"=>Aggregate::Min,"max"=>Aggregate::Max,_=>return Err(Error::Invalid("unsupported aggregate function"))};
         let column=if self.sym('*'){if function!=Aggregate::Count{return Err(Error::Invalid("only COUNT accepts *"));}None}else{Some(self.ident()?)};
         self.expect(')')?;Ok(Projection::Aggregate(function,column))
+    }
+    fn qualified(&mut self)->Result<Qualified>{
+        let table=self.ident()?;self.expect('.')?;Ok(Qualified{table,column:self.ident()?})
+    }
+    fn join_statement(&mut self,left:String,projections:Vec<Projection>)->Result<Stmt>{
+        let right=self.ident()?;self.need("on")?;let a=self.qualified()?;self.expect('=')?;let b=self.qualified()?;
+        let (left_key,right_key)=if a.table==left&&b.table==right{(a.column,b.column)}
+            else if a.table==right&&b.table==left{(b.column,a.column)}
+            else{return Err(Error::Invalid("JOIN ON must reference both tables"));};
+        if right_key!="id"{return Err(Error::Invalid("JOIN right side must be primary id"));}
+        let filter=if self.kw("where"){let q=self.qualified()?;Some((q.table,self.filter_at(q.column)?))}else{None};
+        if self.kw("order"){
+            self.need("by")?;let q=self.qualified()?;
+            if q.table!=left||q.column!="id"||self.kw("desc"){return Err(Error::Invalid("JOIN ORDER BY only left.id ASC"));}
+            self.kw("asc");
+        }
+        let limit=if self.kw("limit"){Some(self.literal()?.id()?)}else{None};
+        let names=projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("JOIN aggregate projection not supported"))}).collect::<Result<Vec<_>>>()?;
+        Ok(Stmt::Join(Join{left,right,left_key,names,filter,limit}))
     }
     fn statement(&mut self) -> Result<Stmt> {
         if self.kw("begin") {
@@ -385,6 +412,8 @@ impl Parser {
             else{loop{projections.push(self.analytics_projection()?);if projections.len()>257{return Err(Error::Invalid("projection limit"));}if !self.sym(','){break;}}}
             self.need("from")?;
             let table=self.ident()?;
+            let joined=if self.kw("inner"){self.need("join")?;true}else{self.kw("join")};
+            if joined{return self.join_statement(table,projections);}
             let filter=if self.kw("where"){Some(self.filter()?)}else{None};
             let group=if self.kw("group"){self.need("by")?;Some(self.ident()?)}else{None};
             let having=if self.kw("having"){
@@ -553,8 +582,10 @@ fn execute(
         Stmt::DropIndex(name)=>{tx.drop_index(&name)?;out(Event::Affected(0))}
         Stmt::RebuildIndex(name)=>{tx.rebuild_index(&name)?;out(Event::Affected(0))}
         Stmt::Analytics(a)=>analytics::execute(tx,a,out),
+        Stmt::Join(j)=>join::execute(tx,j,out),
         Stmt::Explain(stmt)=>{
             if let Stmt::Analytics(a)=*stmt{return analytics::explain(tx,a,out);}
+            if let Stmt::Join(j)=*stmt{return join::explain(tx,j,out);}
             let Stmt::Select{table,projection,filter,count,order_by_id,..}=*stmt else{return Err(Error::Invalid("EXPLAIN requires SELECT"));};
             let t=tx.table(&table)?;validate_filter(&t.schema,&filter)?;
             if !count&&projection!=vec!["*"]{for col in projection{if col!="id"{t.schema.column_index(&col)?;}}}
