@@ -1,0 +1,144 @@
+package com.atomdb;
+
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+
+
+/** Synchronous native ATOM DB embedded binding. Close explicitly. */
+public final class AtomDatabase implements AutoCloseable {
+    public static final int NULL=0, INTEGER=1, UNSIGNED=2, REAL=3, BOOLEAN=4, TEXT=5, BLOB=6;
+    public static final int COLUMNS=1, ROW=2, AFFECTED=3, TRANSACTION=4;
+    private static final BigInteger U64_MAX=BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+    static {
+        System.loadLibrary("atomdb");
+        System.loadLibrary("atomdb_jni");
+        if(nativeAbi()!=1) throw new LinkageError("unsupported ATOM DB ABI");
+    }
+    public static final class AtomDbException extends RuntimeException {
+        private static final long serialVersionUID=1L;
+        public final int status;
+        public AtomDbException(int status,String message){super(message);this.status=status;}
+        public AtomDbException(int status,byte[] message){this(status,new String(message,StandardCharsets.UTF_8));}
+    }
+    public static final class Value {
+        public final int tag;
+        public final long bits;
+        public final double real;
+        public final byte[] bytes;
+        // Native callback constructor. Byte[] is copied from native.
+        public Value(int tag,long bits,double real,byte[] bytes){
+            this.tag=tag;this.bits=bits;this.real=real;this.bytes=bytes;
+        }
+        public static Value nil(){return new Value(NULL,0,0,null);}
+        public static Value integer(long n){return new Value(INTEGER,n,0,null);}
+        public static Value unsigned(BigInteger n){return new Value(UNSIGNED,bits(n),0,null);}
+        public static Value real(double n){if(Double.isNaN(n)||Double.isInfinite(n))throw new IllegalArgumentException("nonfinite real");return new Value(REAL,0,n,null);}
+        public static Value bool(boolean n){return new Value(BOOLEAN,n?1:0,0,null);}
+        public static Value text(String s){return new Value(TEXT,0,0,utf8(s));}
+        public static Value blob(byte[] b){return new Value(BLOB,0,0,b.clone());}
+        public BigInteger asUnsigned(){if(tag!=UNSIGNED)throw new IllegalStateException("not unsigned");return unsignedBits(bits);}
+        public String asText(){if(tag!=TEXT)throw new IllegalStateException("not text");return decode(bytes);}
+    }
+    public static final class Event {
+        public final int kind;
+        public final Value[] values;
+        public final long affectedBits;
+        public Event(int kind,Value[] values,long affectedBits){this.kind=kind;this.values=values;this.affectedBits=affectedBits;}
+        public BigInteger affected(){return unsignedBits(affectedBits);}
+    }
+    @FunctionalInterface public interface RawVisitor { boolean visit(long keyBits,byte[] bytes); }
+    @FunctionalInterface public interface SqlVisitor { boolean visit(Event event); }
+    public static final class Counts {
+        public final BigInteger tables,records;
+        Counts(long t,long r){tables=unsignedBits(t);records=unsignedBits(r);}
+    }
+    private long handle;
+    private boolean busy;
+    private AtomDatabase(long handle){this.handle=handle;}
+    public static BigInteger unsignedBits(long bits){BigInteger n=BigInteger.valueOf(bits);return bits<0?n.add(BigInteger.ONE.shiftLeft(64)):n;}
+    public static long bits(BigInteger value){
+        if(value.signum()<0||value.compareTo(U64_MAX)>0)throw new IllegalArgumentException("u64 range");
+        return value.longValue();
+    }
+    private static byte[] utf8(String text) {
+        try {
+            ByteBuffer b=StandardCharsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(text));
+            byte[] out=new byte[b.remaining()];b.get(out);return out;
+        } catch(CharacterCodingException e){throw new IllegalArgumentException("invalid Unicode input",e);}
+    }
+    private static String decode(byte[] bytes){
+        try{return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();}
+        catch(CharacterCodingException e){throw new IllegalStateException("invalid native UTF-8",e);}
+    }
+    public static AtomDatabase open(String path,boolean create,boolean relational,boolean encrypted,int pageSize,byte[] password,byte[] key){
+        if(pageSize<0||path.indexOf('\0')>=0||path.isEmpty())throw new IllegalArgumentException("path/page size");
+        if(encrypted!=(password!=null&&password.length!=0)||(!encrypted&&key!=null))throw new IllegalArgumentException("credential mode");
+        if(password!=null&&password.length>1024||key!=null&&key.length!=32)throw new IllegalArgumentException("credential length");
+        return new AtomDatabase(nativeOpen(utf8(path),(create?1:0)|(relational?2:0)|(encrypted?4:0),pageSize,password,key));
+    }
+    private synchronized long begin(){
+        if(handle==0)throw new IllegalStateException("closed database");
+        if(busy)throw new IllegalStateException("database busy; callback reentry prohibited");
+        busy=true;return handle;
+    }
+    private synchronized void end(){busy=false;}
+    @Override public void close(){
+        synchronized(this){if(handle==0)return;}
+        long h=begin();
+        try{nativeClose(h);synchronized(this){handle=0;}}finally{end();}
+    }
+    public void put(BigInteger key,byte[] bytes){long h=begin();try{nativePut(h,bits(key),bytes);}finally{end();}}
+    public byte[] get(BigInteger key){long h=begin();try{return nativeGet(h,bits(key));}finally{end();}}
+    public boolean delete(BigInteger key){long h=begin();try{return nativeDelete(h,bits(key));}finally{end();}}
+    public Counts check(){long h=begin();try{long[] a=nativeCheck(h);return new Counts(a[0],a[1]);}finally{end();}}
+    public boolean scan(BigInteger low,BigInteger high,RawVisitor visitor){
+        if(visitor==null)throw new NullPointerException("visitor");
+        long h=begin();try{return nativeScan(h,bits(low),bits(high),visitor);}finally{end();}
+    }
+    public boolean sql(String statement,Value[] params,SqlVisitor visitor){
+        long h=begin();
+        try{
+            if(params==null)params=new Value[0];
+            if(params.length>100000)throw new IllegalArgumentException("too many bindings");
+            int[] tags=new int[params.length];
+            long[] bits=new long[params.length];
+            double[] real=new double[params.length];
+            byte[][] bytes=new byte[params.length][];
+            int total=0;
+            for(int i=0;i<params.length;i++){
+                Value v=params[i];if(v==null)throw new NullPointerException("binding");
+                tags[i]=v.tag;bits[i]=v.bits;real[i]=v.real;bytes[i]=v.bytes;
+                int add=v.bytes==null?8:v.bytes.length;
+                if(add>16*1024*1024-total)throw new IllegalArgumentException("binding bytes exceed 16 MiB");
+                total+=add;
+            }
+            final Throwable[] failure=new Throwable[1];
+            SqlVisitor guarded=visitor==null?null:event->{
+                try{return visitor.visit(event);}
+                catch(RuntimeException|Error e){failure[0]=e;return false;}
+            };
+            boolean complete=nativeSql(h,utf8(statement),tags,bits,real,bytes,guarded);
+            if(failure[0]!=null){
+                if(complete)throw new IllegalStateException("SQL resolved before callback exception",failure[0]);
+                if(failure[0] instanceof RuntimeException)throw (RuntimeException)failure[0];
+                throw (Error)failure[0];
+            }
+            return complete;
+        } finally{end();}
+    }
+    private static native int nativeAbi();
+    private static native long nativeOpen(byte[] path,int flags,int page,byte[] password,byte[] key);
+    private static native void nativeClose(long handle);
+    private static native void nativePut(long handle,long key,byte[] data);
+    private static native byte[] nativeGet(long handle,long key);
+    private static native boolean nativeDelete(long handle,long key);
+    private static native long[] nativeCheck(long handle);
+    private static native boolean nativeScan(long handle,long low,long high,RawVisitor visitor);
+    private static native boolean nativeSql(long handle,byte[] sql,int[] tags,long[] bits,double[] real,byte[][] data,SqlVisitor visitor);
+}

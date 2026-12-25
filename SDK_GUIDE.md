@@ -26,3 +26,5 @@ Use `atomdb::relational::RelDb::create(path,4096)` for v2. `transaction()` retur
 See NATIVE_ABI.md and NATIVE_ABI_TEST_REPORT.md. Native embedded C-compatible shared/static library supports raw and relational encrypted opens, bounded typed SQL bindings and synchronous streaming callbacks. Rust core remains independent, ABI/version and storage compatibility distinct. Other language wrappers and network SDKs pending.
 
 Dart/Flutter FFI source binding implemented in sdk/dart (ABI 1), full u64 BigInt, copied typed SQL events, encrypted opens, raw streaming, explicit close. See sdk/dart/README.md and DART_SDK_TEST_REPORT.md.
+
+Java/Kotlin-callable standard JNI source SDK implemented at sdk/android; actual Linux JVM smoke passed with -Xcheck:jni. Android JNI cross-build/runtime and packaged AAR pending. See JNI_SDK_TEST_REPORT.md.

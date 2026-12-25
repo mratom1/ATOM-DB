@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(atomdb_jni C)
+add_library(atomdb SHARED IMPORTED)
+set_target_properties(atomdb PROPERTIES IMPORTED_LOCATION "${ATOMDB_NATIVE_DIR}/${ANDROID_ABI}/libatomdb.so")
+add_library(atomdb_jni SHARED atomdb_jni.c)
+target_include_directories(atomdb_jni PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../include")
+target_compile_options(atomdb_jni PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(atomdb_jni PRIVATE atomdb)
