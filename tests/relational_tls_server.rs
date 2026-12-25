@@ -181,3 +181,20 @@ fn concurrent_relational_clients_serialized_dml_and_exact_acl(){
     snap.scan_text_eq("public_data","word",&Value::Text("concurrent".into()),|_|{count+=1;Ok(true)}).unwrap();assert_eq!(count,10);
     f.shutdown();
 }
+
+
+#[test]
+fn covering_index_only_remote_same_table_acl_and_ddl_denial(){
+    let d=tempfile::tempdir().unwrap();let(ca,crt,key)=certs(d.path());
+    let mut local=RelDb::create_encrypted(d.path().join("data.atomdb"),4096,b"fixture db",None).unwrap();
+    sql::execute_script(&mut local,"CREATE TABLE pubt(id UNSIGNED PRIMARY KEY,n UNSIGNED,word TEXT); INSERT INTO pubt VALUES(1,7,'မြန်မာ'); CREATE UNIQUE INDEX ic ON pubt(n) INCLUDE(word); CREATE TABLE privt(id UNSIGNED PRIMARY KEY,n UNSIGNED,word TEXT); INSERT INTO privt VALUES(1,7,'private'); CREATE UNIQUE INDEX icp ON privt(n) INCLUDE(word);",|_|Ok(())).unwrap();
+    let db=SharedRelDb::new(local).unwrap();let mut users=Users::new().unwrap();users.add_relational("reader",Role::ReadOnly,READ,&["pubt".into()]).unwrap();
+    let s=Server::bind_relational("127.0.0.1:0".parse().unwrap(),db,users,server::tls_config_relational(&crt,&key).unwrap(),d.path().join("audit"),Options::default()).unwrap();
+    let addr=s.local_addr().unwrap();let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();let thread=thread::spawn(move||s.serve(flag));
+    let mut c=RelClient::connect(addr,"localhost",&ca,TIMEOUT).unwrap();assert_eq!(c.authenticate("reader",READ).unwrap().status,server::OK);
+    let (status,events)=execute(&mut c,"SELECT id,word FROM pubt WHERE n=?",&[Value::Unsigned(7)]);assert_eq!(status,server::OK);
+    assert_eq!(events.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Unsigned(1),Value::Text("မြန်မာ".into())]);
+    denied(&mut c,"SELECT word FROM privt WHERE n=7",&[]);denied(&mut c,"EXPLAIN SELECT word FROM privt WHERE n=7",&[]);
+    denied(&mut c,"CREATE UNIQUE INDEX newcover ON pubt(n) INCLUDE(word)",&[]);
+    c.quit().unwrap();drop(c);stop.store(true,Ordering::Release);thread.join().unwrap().unwrap();
+}

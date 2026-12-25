@@ -11,6 +11,9 @@ const POSTING_CAT_MAGIC: &[u8;8]=b"ATCAT004";
 const TEXT_CAT_MAGIC:&[u8;8]=b"ATCAT005";
 const COMPOSITE_CAT_MAGIC:&[u8;8]=b"ATCAT006";
 const PARTIAL_CAT_MAGIC:&[u8;8]=b"ATCAT007";
+const COVER_CAT_MAGIC:&[u8;8]=b"ATCAT008";
+const MAX_INCLUDE:usize=8;
+const MAX_COVER_BYTES:usize=64*1024;
 const MAX_PREDICATE_BYTES:usize=4096;
 const MAX_COMPOSITE:usize=8;
 const INDEX_BATCH: usize = 1024;
@@ -81,6 +84,7 @@ pub struct IndexInfo {
     /// Ordered indexed columns; one element for legacy single-column indexes.
     pub columns:Vec<u16>,
     pub predicate:Option<IndexPredicate>,
+    pub included:Vec<u16>,
     pub entries:u64,
     pub unique:bool,
     pub distinct_values:u64,
@@ -188,11 +192,12 @@ fn predicate_bytes(columns:&[Column],p:&IndexPredicate)->Result<Vec<u8>>{
 fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
     t.schema.validate()?;
     let mut b = Vec::new();
-    let partial=t.indexes.iter().any(|i|i.predicate.is_some());
+    let covering=t.indexes.iter().any(|i|!i.included.is_empty());
+    let partial=covering||t.indexes.iter().any(|i|i.predicate.is_some());
     let composite=partial||t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::CompositeHash);
     let text=composite||t.indexes.iter().any(|i|i.key_kind==IndexKeyKind::TextHash);
     let posting=text||t.indexes.iter().any(|i|!i.unique);
-    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else if partial{PARTIAL_CAT_MAGIC}else if composite{COMPOSITE_CAT_MAGIC}else if text{TEXT_CAT_MAGIC}else if posting{POSTING_CAT_MAGIC}else{INDEX_CAT_MAGIC});
+    b.extend_from_slice(if t.indexes.is_empty(){CAT_MAGIC}else if covering{COVER_CAT_MAGIC}else if partial{PARTIAL_CAT_MAGIC}else if composite{COMPOSITE_CAT_MAGIC}else if text{TEXT_CAT_MAGIC}else if posting{POSTING_CAT_MAGIC}else{INDEX_CAT_MAGIC});
     b.extend_from_slice(&t.root.to_le_bytes());
     b.extend_from_slice(&t.rows.to_le_bytes());
     put_name(&mut b, &t.name)?;
@@ -226,15 +231,20 @@ fn cat_encode(t: &TableInfo) -> Result<Vec<u8>> {
                     }
                 }
             }
+            if covering{
+                if i.included.len()>MAX_INCLUDE{return Err(Error::Invalid("covering included column count"));}
+                b.push(i.included.len()as u8);for col in &i.included{b.extend_from_slice(&col.to_le_bytes());}
+            }
         }
     }
     Ok(b)
 }
 fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<TableInfo> {
     let magic=take(&mut b,8)?;
-    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC && magic!=POSTING_CAT_MAGIC && magic!=TEXT_CAT_MAGIC && magic!=COMPOSITE_CAT_MAGIC && magic!=PARTIAL_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
+    if id==0 || (magic!=CAT_MAGIC && magic!=INDEX_CAT_MAGIC && magic!=POSTING_CAT_MAGIC && magic!=TEXT_CAT_MAGIC && magic!=COMPOSITE_CAT_MAGIC && magic!=PARTIAL_CAT_MAGIC && magic!=COVER_CAT_MAGIC){return Err(Error::Corrupt("catalog type"));}
     let indexed=magic!=CAT_MAGIC;
-    let partial=magic==PARTIAL_CAT_MAGIC;
+    let covering=magic==COVER_CAT_MAGIC;
+    let partial=magic==PARTIAL_CAT_MAGIC||covering;
     let composite=magic==COMPOSITE_CAT_MAGIC||partial;
     let text=magic==TEXT_CAT_MAGIC||composite;
     let posting=magic==POSTING_CAT_MAGIC||text;
@@ -307,16 +317,22 @@ fn cat_decode(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Result<Ta
                     _=>return Err(Error::Corrupt("partial predicate flag")),
                 }
             }else{None};
+            let included=if covering{
+                let n=take(&mut b,1)?[0]as usize;if n>MAX_INCLUDE{return Err(Error::Corrupt("covering included count"));}
+                (0..n).map(|_|get_u16(&mut b)).collect::<Result<Vec<_>>>()?
+            }else{vec![]};
+            let valid_cover=included.is_empty()||(unique&&key_kind==IndexKeyKind::Numeric&&predicate.is_none()&&included.iter().all(|c|*c!=column&&(*c as usize)<columns.len())&&included.windows(2).all(|x|x[0]<x[1]));
             let signature=predicate.as_ref().map(|p|predicate_bytes(&columns,p).map(|b|(p.column,b))).transpose()?;
-            if !names.insert(name.clone())||!positions.insert((parts.clone(),signature))||!valid_parts||predicate.is_some()&&key_kind!=IndexKeyKind::Numeric||
+            if !names.insert(name.clone())||!positions.insert((parts.clone(),signature,included.clone()))||!valid_parts||!valid_cover||predicate.is_some()&&key_kind!=IndexKeyKind::Numeric||
                 entries>rows||distinct_values>entries||(key_kind==IndexKeyKind::Numeric&&unique&&distinct_values!=entries)||
                 (entries==0&&distinct_values!=0)||(entries!=0&&distinct_values==0)||(index_root==0&&distinct_values!=0)||index_root>pages||(index_root!=0&&(index_root>=catalog_root||!roots.insert(index_root))){
                 return Err(Error::Corrupt("invalid unique index descriptor"));
             }
-            indexes.push(IndexInfo{name,column,columns:parts,predicate,entries,unique,distinct_values,key_kind,root:index_root});
+            indexes.push(IndexInfo{name,column,columns:parts,predicate,included,entries,unique,distinct_values,key_kind,root:index_root});
         }
     }
-    if partial&&!indexes.iter().any(|i|i.predicate.is_some()){return Err(Error::Corrupt("noncanonical partial catalog descriptor"));}
+    if covering&&!indexes.iter().any(|i|!i.included.is_empty()){return Err(Error::Corrupt("noncanonical covering catalog descriptor"));}
+    if partial&&!covering&&!indexes.iter().any(|i|i.predicate.is_some()){return Err(Error::Corrupt("noncanonical partial catalog descriptor"));}
     if composite&&!partial&&!indexes.iter().any(|i|i.key_kind==IndexKeyKind::CompositeHash){return Err(Error::Corrupt("noncanonical composite catalog descriptor"));}
     if text&&!composite&&!indexes.iter().any(|i|i.key_kind==IndexKeyKind::TextHash){return Err(Error::Corrupt("noncanonical text catalog descriptor"));}
     if posting&&!text&&!indexes.iter().any(|i|!i.unique){return Err(Error::Corrupt("noncanonical posting catalog descriptor"));}
@@ -838,6 +854,27 @@ mod tests {
         assert!(matches!(db.lookup_unique("t","number",&Value::Unsigned(30)),Err(Error::Corrupt(_))));
     }
     #[test]
+    fn covering_semantic_payload_corruption_and_descriptor_mutations_fail_closed(){
+        let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("cover.atomdb"),4096).unwrap();
+        let mut t=db.transaction().unwrap();t.create_table("t",Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false},Column{name:"word".into(),data_type:Type::Text,nullable:false}]}).unwrap();
+        t.insert("t",Row{id:1,values:vec![Value::Unsigned(7),Value::Text("real".into())]}).unwrap();t.create_covering_index("ic","t","n",&["word".into()]).unwrap();t.commit().unwrap();
+        let mut table=db.table("t").unwrap();let m=db.db.m;let catalog=cat_encode(&table).unwrap();assert_eq!(&catalog[..8],COVER_CAT_MAGIC);
+        let mut rng=crate::fuzz_regression::Rng(0x8911ca0084a376df);let mut valid=0;
+        for _ in 0..100_000{
+            let b=crate::fuzz_regression::mutate(&mut rng,catalog.clone(),true);
+            if let Ok(t)=cat_decode(table.id,&b,m.root,m.pages){valid+=1;assert_eq!(cat_decode(table.id,&cat_encode(&t).unwrap(),m.root,m.pages).unwrap(),t);}
+        }
+        assert!(valid>0&&valid<100_000);
+        let fake=Row{id:1,values:vec![Value::Unsigned(7),Value::Text("forged".into())]};
+        let bytes=cover_payload(&table,&table.indexes[0],&fake).unwrap();
+        let mut tx=db.db.transaction().unwrap();let cat=tx.m;tx.m=index_meta(cat,&table.indexes[0]);tx.put(7,&bytes).unwrap();tx.flush_staged().unwrap();
+        table.indexes[0].root=tx.m.root;tx.m=Meta{pages:tx.m.pages,..cat};tx.put(table.id,&cat_encode(&table).unwrap()).unwrap();tx.commit().unwrap();
+        // A valid CRC is not authentication. Exact table-vs-index checker must reject.
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+        let mut malformed=table.clone();malformed.indexes[0].included=vec![0];assert!(cat_decode(table.id,&cat_encode(&malformed).unwrap(),db.db.m.root,db.db.m.pages).is_err());
+        assert!(cover_decode(&table,&table.indexes[0],&bytes[..bytes.len()-1]).is_err());
+    }
+    #[test]
     fn partial_semantic_corruption_and_predicate_descriptor_bounds(){
         let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("p.atomdb"),4096).unwrap();
         let mut tx=db.transaction().unwrap();tx.create_table("t",Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false},Column{name:"active".into(),data_type:Type::Boolean,nullable:false}]}).unwrap();
@@ -1112,7 +1149,7 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
         )?;
         if a.indexes.len()!=b.indexes.len(){return Err(Error::Corrupt("compacted index count mismatch"));}
         for (x,y) in a.indexes.iter().zip(&b.indexes){
-            if x.name!=y.name||x.column!=y.column||x.columns!=y.columns||x.predicate!=y.predicate||x.entries!=y.entries||x.unique!=y.unique||x.distinct_values!=y.distinct_values||x.key_kind!=y.key_kind{return Err(Error::Corrupt("compacted index descriptor mismatch"));}
+            if x.name!=y.name||x.column!=y.column||x.columns!=y.columns||x.predicate!=y.predicate||x.included!=y.included||x.entries!=y.entries||x.unique!=y.unique||x.distinct_values!=y.distinct_values||x.key_kind!=y.key_kind{return Err(Error::Corrupt("compacted index descriptor mismatch"));}
             if x.key_kind!=IndexKeyKind::Numeric{
                 let mut next=Some(0);
                 while let Some(start)=next{
@@ -1177,6 +1214,27 @@ fn row_key(t:&TableInfo,i:&IndexInfo,row:Option<&Row>)->Result<Option<u64>>{
 fn payload_id(bytes:&[u8])->Result<u64>{
     Ok(u64::from_le_bytes(bytes.try_into().map_err(|_|Error::Corrupt("unique index payload size"))?))
 }
+fn cover_schema(t:&TableInfo,i:&IndexInfo)->Result<Schema>{
+    if i.included.is_empty()||i.included.len()>MAX_INCLUDE{return Err(Error::Corrupt("covering descriptor shape"));}
+    let cols=i.included.iter().map(|c|t.schema.columns.get(*c as usize).cloned().ok_or(Error::Corrupt("covering column bounds"))).collect::<Result<Vec<_>>>()?;
+    Ok(Schema{columns:cols})
+}
+fn cover_payload(t:&TableInfo,i:&IndexInfo,row:&Row)->Result<Vec<u8>>{
+    let schema=cover_schema(t,i)?;
+    let estimate=i.included.iter().try_fold(64usize,|sum,c|{
+        let v=&row.values[*c as usize];let n=match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),_=>8};
+        sum.checked_add(n).and_then(|n|n.checked_add(16)).ok_or(Error::Invalid("covering payload overflow"))
+    })?;
+    if estimate>MAX_COVER_BYTES{return Err(Error::Invalid("covering payload exceeds 64 KiB"));}
+    let values=i.included.iter().map(|c|row.values[*c as usize].clone()).collect::<Vec<_>>();
+    let encoded=encode_row(&schema,&values)?;
+    if encoded.len().checked_add(8).is_none_or(|n|n>MAX_COVER_BYTES){return Err(Error::Invalid("covering payload exceeds 64 KiB"));}
+    let mut bytes=row.id.to_le_bytes().to_vec();bytes.extend_from_slice(&encoded);Ok(bytes)
+}
+fn cover_decode(t:&TableInfo,i:&IndexInfo,b:&[u8])->Result<Row>{
+    if b.len()<8||b.len()>MAX_COVER_BYTES{return Err(Error::Corrupt("covering payload length"));}
+    let id=payload_id(&b[..8])?;decode_row(&cover_schema(t,i)?,id,&b[8..])
+}
 /// Bounded batches of numeric keys from an ordered immutable table snapshot.
 fn row_key_batch(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex,start:u64)->Result<(Vec<(u64,u64)>,Option<u64>)>{
     let mut keys=Vec::with_capacity(INDEX_BATCH);
@@ -1193,14 +1251,21 @@ fn row_key_batch(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex,start:u64)->Resul
 fn verify_index(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex)->Result<()>{
     if i.key_kind!=IndexKeyKind::Numeric{return verify_text_index(db,m,t,i);}
     if !i.unique{return verify_postings(db,m,t,i);}
-    let actual=if i.root==0{0}else{db.verify_tree(i.root,0,None,None,&mut |_,v|{payload_id(v)?;Ok(())})?.0};
+    let actual=if i.root==0{0}else{db.verify_tree(i.root,0,None,None,&mut |_,v|{
+        if i.included.is_empty(){payload_id(v)?;}else{cover_decode(t,i,v)?;}Ok(())
+    })?.0};
     if actual!=i.entries{return Err(Error::Corrupt("unique index count mismatch"));}
     let mut count=0u64;let mut lo=Some(0);
     while let Some(start)=lo{
         let (keys,next)=row_key_batch(db,m,t,i,start)?;
         for (k,id) in keys{
             let found=db.get_at(index_meta(m,i),k)?.ok_or(Error::Corrupt("missing unique index entry"))?;
-            if payload_id(&found)?!=id{return Err(Error::Corrupt("unique index row mismatch"));}
+            if i.included.is_empty(){if payload_id(&found)?!=id{return Err(Error::Corrupt("unique index row mismatch"));}}
+            else{
+                let raw=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("covering source row missing"))?;
+                let row=decode_row(&t.schema,id,&raw)?;
+                if cover_payload(t,i,&row)?!=found{return Err(Error::Corrupt("covering payload/table mismatch"));}
+            }
             count=count.checked_add(1).ok_or(Error::Corrupt("index count overflow"))?;
         }
         lo=next;
@@ -1221,7 +1286,7 @@ fn find_index_owner(db:&mut Db,m:Meta,name:&str)->Result<Option<TableInfo>>{
 }
 pub(crate) fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Value)->Result<Option<Row>>{
     let col=t.schema.column_index(column)?;
-    let i=t.indexes.iter().find(|i|i.predicate.is_none()&&i.unique&&i.columns.len()==1&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
+    let i=t.indexes.iter().find(|i|i.predicate.is_none()&&i.included.is_empty()&&i.unique&&i.columns.len()==1&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
     if i.key_kind!=IndexKeyKind::Numeric{
         let mut out=None;
         scan_text(db,m,t,column,value,|r|{if out.is_some(){return Err(Error::Corrupt("unique text index duplicate exact value"));}out=Some(r);Ok(true)})?;
@@ -1237,7 +1302,7 @@ pub(crate) fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Va
 }
 fn unique_range(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let col=t.schema.column_index(column)?;
-    let i=t.indexes.iter().find(|i|i.predicate.is_none()&&i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
+    let i=t.indexes.iter().find(|i|i.predicate.is_none()&&i.included.is_empty()&&i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
     let mut next=Some(low);
     if i.root==0||low>high{return Ok(());}
     while let Some(start)=next{
@@ -1281,7 +1346,13 @@ impl RelTx<'_>{
         let mut next=Some(0);
         while let Some(start)=next{
             let (keys,following)=row_key_batch(self.tx.db,cat,t,i,start)?;
-            for (k,id) in keys {self.tx.insert(k,&id.to_le_bytes())?;}
+            for (k,id) in keys {
+                if i.included.is_empty(){self.tx.insert(k,&id.to_le_bytes())?;}
+                else{
+                    let raw=self.tx.db.get_at(table_meta(cat,t),id)?.ok_or(Error::Corrupt("covering build row missing"))?;
+                    let row=decode_row(&t.schema,id,&raw)?;self.tx.insert(k,&cover_payload(t,i,&row)?)?;
+                }
+            }
             next=following;
         }
         self.tx.flush_staged()?;
@@ -1302,8 +1373,8 @@ impl RelTx<'_>{
             let mut t=self.find(table)?;
             let col=t.schema.column_index(column)?;
             let key_kind=match t.schema.columns[col].data_type{Type::Integer|Type::Unsigned=>IndexKeyKind::Numeric,Type::Text=>IndexKeyKind::TextHash,_=>return Err(Error::Invalid("indexes currently require INTEGER/UNSIGNED/TEXT"))};
-            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.predicate.is_none()&&i.columns==[col as u16])||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
-            let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate:None,entries:0,distinct_values:0,unique,key_kind,root:0};
+            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.predicate.is_none()&&i.included.is_empty()&&i.columns==[col as u16])||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
+            let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate:None,included:vec![],entries:0,distinct_values:0,unique,key_kind,root:0};
             if key_kind!=IndexKeyKind::Numeric{self.build_text(&t,&mut i)?;}
             else if unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}
             t.indexes.push(i);self.save_table(&t)
@@ -1317,8 +1388,8 @@ impl RelTx<'_>{
             if !(2..=MAX_COMPOSITE).contains(&columns.len()){return Err(Error::Invalid("composite index needs 2..8 columns"));}
             let parts=columns.iter().map(|c|t.schema.column_index(c).map(|i|i as u16)).collect::<Result<Vec<_>>>()?;
             if parts.iter().copied().collect::<BTreeSet<_>>().len()!=parts.len(){return Err(Error::Invalid("duplicate composite index columns"));}
-            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.predicate.is_none()&&i.columns==parts)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
-            let mut i=IndexInfo{name,column:parts[0],columns:parts,predicate:None,entries:0,distinct_values:0,unique,key_kind:IndexKeyKind::CompositeHash,root:0};
+            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.predicate.is_none()&&i.included.is_empty()&&i.columns==parts)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
+            let mut i=IndexInfo{name,column:parts[0],columns:parts,predicate:None,included:vec![],entries:0,distinct_values:0,unique,key_kind:IndexKeyKind::CompositeHash,root:0};
             self.build_text(&t,&mut i)?;t.indexes.push(i);self.save_table(&t)
         })();
         self.fail(result)
@@ -1332,9 +1403,24 @@ impl RelTx<'_>{
             if !matches!(t.schema.columns[col].data_type,Type::Integer|Type::Unsigned){return Err(Error::Invalid("partial index currently requires numeric indexed column"));}
             let filter=t.schema.column_index(filter_column)?;let predicate=Some(make_predicate(&t.schema.columns,filter as u16,value)?);
             if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.columns==[col as u16]&&i.predicate==predicate)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
-            let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate,entries:0,distinct_values:0,unique,key_kind:IndexKeyKind::Numeric,root:0};
+            let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate,included:vec![],entries:0,distinct_values:0,unique,key_kind:IndexKeyKind::Numeric,root:0};
             if unique{self.build_unique(&t,&mut i)?;}else{self.build_postings(&t,&mut i)?;}
             t.indexes.push(i);self.save_table(&t)
+        })();self.fail(result)
+    }
+    pub fn create_covering_index(&mut self,name:&str,table:&str,column:&str,included:&[String])->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            let name=ident(name)?;let mut t=self.find(table)?;
+            let col=t.schema.column_index(column)?;
+            if !matches!(t.schema.columns[col].data_type,Type::Integer|Type::Unsigned){return Err(Error::Invalid("covering index currently requires numeric UNIQUE key"));}
+            if !(1..=MAX_INCLUDE).contains(&included.len()){return Err(Error::Invalid("covering index needs 1..8 included columns"));}
+            let mut includes=included.iter().map(|n|t.schema.column_index(n).map(|c|c as u16)).collect::<Result<Vec<_>>>()?;
+            includes.sort_unstable();
+            if includes.contains(&(col as u16))||includes.windows(2).any(|x|x[0]==x[1]){return Err(Error::Invalid("covering duplicate/key include column"));}
+            if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.predicate.is_none()&&i.columns==[col as u16]&&i.included==includes)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
+            let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate:None,included:includes,entries:0,distinct_values:0,unique:true,key_kind:IndexKeyKind::Numeric,root:0};
+            self.build_unique(&t,&mut i)?;t.indexes.push(i);self.save_table(&t)
         })();self.fail(result)
     }
     pub fn drop_index(&mut self,name:&str)->Result<()>{
@@ -1397,6 +1483,24 @@ impl RelTx<'_>{
                         if let Some(k)=a{mutate_posting(&mut self.tx,&mut cat,&mut i,k,Some(id),&[])?;}
                         if let Some(k)=b{mutate_posting(&mut self.tx,&mut cat,&mut i,k,None,&[id])?;}
                         t.indexes[idx]=i;
+                    }
+                    continue;
+                }
+                if !i.included.is_empty(){
+                    let old_payload=if a.is_some(){Some(cover_payload(&t,&i,old.as_ref().ok_or(Error::Corrupt("cover old row missing"))?)?)}else{None};
+                    let new_payload=if b.is_some(){Some(cover_payload(&t,&i,row.as_ref().ok_or(Error::Corrupt("cover new row missing"))?)?)}else{None};
+                    if let Some(k)=a{
+                        let found=self.tx.db.get_at(index_meta(cat,&i),k)?.ok_or(Error::Corrupt("covering old entry missing"))?;
+                        if Some(found.as_slice())!=old_payload.as_deref(){return Err(Error::Corrupt("covering old payload mismatch"));}
+                    }
+                    if a!=b||old_payload!=new_payload{
+                        self.tx.m=index_meta(cat,&i);
+                        if a!=b{
+                            if let Some(k)=a{if !self.tx.delete(k)?{return Err(Error::Corrupt("covering delete missing"));}}
+                            if let Some(k)=b{self.tx.insert(k,new_payload.as_deref().unwrap())?;}
+                        }else if let Some(k)=b{self.tx.put(k,new_payload.as_deref().unwrap())?;}
+                        self.tx.flush_staged()?;i.root=self.tx.m.root;i.entries=self.tx.m.count;i.distinct_values=i.entries;
+                        cat.pages=self.tx.m.pages;self.tx.m=cat;t.indexes[idx]=i;
                     }
                     continue;
                 }
@@ -1506,6 +1610,38 @@ impl RelTx<'_>{
         Ok(())
     }
 }
+fn covering_projection(db:&mut Db,m:Meta,t:&TableInfo,index:&str,key_value:&Value,names:&[String])->Result<Option<Vec<Value>>>{
+    let name=ident(index)?;
+    let i=t.indexes.iter().find(|i|i.name==name&&!i.included.is_empty()).ok_or(Error::Invalid("covering index not found"))?;
+    if names.is_empty()||names.len()>MAX_COLUMNS+1{return Err(Error::Invalid("covering projection count"));}
+    // None = implicit primary ID, Some(usize::MAX) = index search key, other = INCLUDE position.
+    let positions=names.iter().map(|name|{
+        if name=="id"{return Ok(None);}
+        let col=t.schema.column_index(name)? as u16;
+        if col==i.column{return Ok(Some(usize::MAX));}
+        i.included.iter().position(|x|*x==col).map(Some).ok_or(Error::Invalid("projection is not covered"))
+    }).collect::<Result<Vec<_>>>()?;
+    let Some(key)=numeric_key(key_value,t.schema.columns[i.column as usize].data_type)? else{return Ok(None);};
+    let Some(bytes)=db.get_at(index_meta(m,i),key)? else{return Ok(None);};
+    // Actual index-only read: no table_meta/get_at on the row tree.
+    let row=cover_decode(t,i,&bytes)?;
+    let payload=positions.iter().try_fold(64usize,|n,pos|{
+        let len=match pos{Some(p)if *p!=usize::MAX=>match &row.values[*p]{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),_=>8},_=>8};
+        n.checked_add(len).and_then(|n|n.checked_add(64)).ok_or(Error::Invalid("covering result size overflow"))
+    })?;
+    if payload>1024*1024{return Err(Error::Invalid("covering projected result exceeds 1 MiB"));}
+    Ok(Some(positions.into_iter().map(|p|match p{None=>Value::Unsigned(row.id),Some(usize::MAX)=>key_value.clone(),Some(i)=>row.values[i].clone()}).collect()))
+}
+impl RelTx<'_>{
+    pub fn lookup_covering(&mut self,table:&str,index:&str,key:&Value,names:&[String])->Result<Option<Vec<Value>>>{
+        let t=self.find(table)?;covering_projection(self.tx.db,self.tx.m,&t,index,key,names)
+    }
+}
+impl RelDb{
+    pub fn lookup_covering(&mut self,table:&str,index:&str,key:&Value,names:&[String])->Result<Option<Vec<Value>>>{
+        let t=self.table(table)?;let m=self.db.m;covering_projection(&mut self.db,m,&t,index,key,names)
+    }
+}
 fn scan_partial_numeric(db:&mut Db,m:Meta,t:&TableInfo,index:&str,value:&Value,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let name=ident(index)?;
     let i=t.indexes.iter().find(|i|i.name==name&&i.predicate.is_some()&&i.key_kind==IndexKeyKind::Numeric).ok_or(Error::Invalid("partial numeric index not found"))?;
@@ -1587,7 +1723,7 @@ fn visit_posting(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,p:Posting,v
 }
 pub(crate) fn scan_postings(db:&mut Db,m:Meta,t:&TableInfo,column:&str,low:u64,high:u64,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
     let col=t.schema.column_index(column)?;
-    let i=t.indexes.iter().find(|i|i.predicate.is_none()&&!i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no nonunique numeric index"))?;
+    let i=t.indexes.iter().find(|i|i.predicate.is_none()&&i.included.is_empty()&&!i.unique&&i.key_kind==IndexKeyKind::Numeric&&i.column as usize==col).ok_or(Error::Invalid("column has no nonunique numeric index"))?;
     let mut next=Some(low);
     while let Some(start)=next{
         let (items,following)=posting_batch(db,m,i,start,high)?;
@@ -1901,8 +2037,8 @@ mod seeded_relational_fuzz{
     fn seeded_composite_catalog_descriptor_mutations(){
         let schema=Schema{columns:vec![Column{name:"a".into(),data_type:Type::Text,nullable:true},Column{name:"b".into(),data_type:Type::Unsigned,nullable:false},Column{name:"c".into(),data_type:Type::Boolean,nullable:false}]};
         let table=TableInfo{id:1,name:"t".into(),schema,rows:4,root:20,indexes:vec![
-            IndexInfo{name:"single".into(),column:1,columns:vec![1],predicate:None,unique:false,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:3},
-            IndexInfo{name:"composite".into(),column:0,columns:vec![0,1,2],predicate:None,unique:true,key_kind:IndexKeyKind::CompositeHash,root:22,entries:4,distinct_values:4},
+            IndexInfo{name:"single".into(),column:1,columns:vec![1],predicate:None,included:vec![],unique:false,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:3},
+            IndexInfo{name:"composite".into(),column:0,columns:vec![0,1,2],predicate:None,included:vec![],unique:true,key_kind:IndexKeyKind::CompositeHash,root:22,entries:4,distinct_values:4},
         ]};
         let catalog=cat_encode(&table).unwrap();assert_eq!(&catalog[..8],COMPOSITE_CAT_MAGIC);assert_eq!(cat_decode(1,&catalog,50,100).unwrap(),table);
         let mut rng=Rng(0xcca4d0067fdac931);let mut valid=0;
@@ -1927,8 +2063,8 @@ mod seeded_relational_fuzz{
         let values=vec![Value::Integer(-9),Value::Unsigned(u64::MAX),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1]),Value::Boolean(true),Value::Real(3.25)];
         let row=encode_row(&schema,&values).unwrap();
         let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,indexes:vec![
-            IndexInfo{name:"ix_u".into(),column:1,columns:vec![1],predicate:None,unique:true,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:4},
-            IndexInfo{name:"ix_word".into(),column:2,columns:vec![2],predicate:None,unique:false,key_kind:IndexKeyKind::TextHash,root:22,entries:4,distinct_values:2},
+            IndexInfo{name:"ix_u".into(),column:1,columns:vec![1],predicate:None,included:vec![],unique:true,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:4},
+            IndexInfo{name:"ix_word".into(),column:2,columns:vec![2],predicate:None,included:vec![],unique:false,key_kind:IndexKeyKind::TextHash,root:22,entries:4,distinct_values:2},
         ]};
         let catalog=cat_encode(&table).unwrap();
         let mut rng=Rng(0x9981ba4f260cde73);

@@ -156,6 +156,7 @@ enum Stmt {
     CreateIndex(String,String,String),
     CreateComposite(String,String,Vec<String>,bool),
     CreatePartial(String,String,String,String,Literal,bool),
+    CreateCovering(String,String,String,Vec<String>),
     DropIndex(String),
     RebuildIndex(String),
     Explain(Box<Stmt>),
@@ -350,6 +351,12 @@ impl Parser {
                 self.need("index")?;
                 let name=self.ident()?;self.need("on")?;let table=self.ident()?;
                 self.expect('(')?;let mut cols=vec![self.ident()?];while self.sym(','){if cols.len()>=8{return Err(Error::Invalid("composite column limit"));}cols.push(self.ident()?);}self.expect(')')?;
+                if self.kw("include"){
+                    if cols.len()!=1{return Err(Error::Invalid("covering index currently supports one indexed key"));}
+                    self.expect('(')?;let mut included=vec![self.ident()?];
+                    while self.sym(','){if included.len()>=8{return Err(Error::Invalid("covering included column limit"));}included.push(self.ident()?);}
+                    self.expect(')')?;return Ok(Stmt::CreateCovering(name,table,cols.pop().unwrap(),included));
+                }
                 if self.kw("where"){
                     if cols.len()!=1{return Err(Error::Invalid("partial index currently supports one index column"));}
                     let predicate_column=self.ident()?;self.expect('=')?;let value=self.literal()?;
@@ -581,6 +588,22 @@ fn validate_filter_ref(schema:&Schema,f:Option<&Filter>)->Result<()>{
 }
 #[derive(Debug)]
 enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>),PostingEq(String,String,Option<u64>),PostingRange(String,String,Option<(u64,u64)>),TextEq(String,String,Value),CompositeEq(String,Vec<Value>),PartialEq(String,Value,bool)}
+fn choose_covering(t:&crate::relational::TableInfo,filter:&Option<Filter>,names:&[String])->Result<Option<(String,Value)>>{
+    let Some(Filter::Eq(col,literal))=filter else{return Ok(None);};
+    if col=="id"{return Ok(None);}
+    let pos=t.schema.column_index(col)? as u16;
+    let mut best:Option<&crate::relational::IndexInfo>=None;
+    for i in t.indexes.iter().filter(|i|!i.included.is_empty()&&i.column==pos){
+        let mut covered=true;
+        for name in names{
+            if name=="id"{continue;}
+            let c=t.schema.column_index(name)? as u16;
+            if c!=i.column&&!i.included.contains(&c){covered=false;break;}
+        }
+        if covered&&best.is_none_or(|old|i.included.len()<old.included.len()){best=Some(i);}
+    }
+    best.map(|i|Ok((i.name.clone(),literal.typed(t.schema.columns[pos as usize].data_type)?))).transpose()
+}
 fn choose_partial(t:&crate::relational::TableInfo,filters:&[Filter])->Result<Option<Plan>>{
     for i in t.indexes.iter().filter(|i|i.predicate.is_some()){
         let p=i.predicate.as_ref().unwrap();let predicate_col=&t.schema.columns[p.column as usize];
@@ -624,7 +647,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
         Some(Filter::Eq(c,l)) if c=="id"=>Ok(Plan::Primary(l.id()?)),
         Some(Filter::Eq(c,l))=>{
             let idx=t.schema.column_index(c)?;
-            if let Some(i)=t.indexes.iter().find(|i|i.predicate.is_none()&&i.columns.len()==1&&i.column as usize==idx){
+            if let Some(i)=t.indexes.iter().find(|i|i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1&&i.column as usize==idx){
                 let ty=t.schema.columns[idx].data_type;let v=l.typed(ty)?;
                 if i.key_kind==crate::relational::IndexKeyKind::TextHash{Ok(Plan::TextEq(i.name.clone(),c.clone(),v))}
                 else if i.unique{Ok(Plan::UniqueEq(i.name.clone(),c.clone(),v))}
@@ -633,7 +656,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
         }
         Some(Filter::Range(c,l,op)) if c!="id"&&(!order_by_id||count)=>{
             let idx=t.schema.column_index(c)?;
-            if let Some(i)=t.indexes.iter().find(|i|i.predicate.is_none()&&i.columns.len()==1&&i.column as usize==idx){
+            if let Some(i)=t.indexes.iter().find(|i|i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1&&i.column as usize==idx){
                 let v=l.typed(t.schema.columns[idx].data_type)?;
                 let range=if matches!(v,Value::Null){None}else{
                     let k=crate::relational::encode_index_bound(&v,t.schema.columns[idx].data_type)?;
@@ -655,6 +678,7 @@ fn execute(
     out: &mut impl FnMut(Event) -> Result<()>,
 ) -> Result<()> {
     match stmt {
+        Stmt::CreateCovering(name,table,column,included)=>{tx.create_covering_index(&name,&table,&column,&included)?;out(Event::Affected(0))}
         Stmt::CreatePartial(name,table,column,predicate,value,unique)=>{
             let t=tx.table(&table)?;let ty=t.schema.columns[t.schema.column_index(&predicate)?].data_type;
             tx.create_partial_index(&name,&table,&column,&predicate,value.typed(ty)?,unique)?;out(Event::Affected(0))
@@ -673,9 +697,11 @@ fn execute(
             if let Stmt::Sort(q)=*stmt{return sorting::explain(tx,q,out);}
             let Stmt::Select{table,projection,filter,count,order_by_id,..}=*stmt else{return Err(Error::Invalid("EXPLAIN requires SELECT"));};
             let t=tx.table(&table)?;validate_filter(&t.schema,&filter)?;
-            if !count&&projection!=vec!["*"]{for col in projection{if col!="id"{t.schema.column_index(&col)?;}}}
-            let plan=choose_plan(&t,&filter,count,order_by_id)?;
-            out(Event::Columns(vec!["plan".into()]))?;out(Event::Row(vec![Value::Text(plan_label(&plan))]))
+            if !count&&projection!=vec!["*"]{for col in &projection{if col!="id"{t.schema.column_index(col)?;}}}
+            let names=if projection==["*"]{std::iter::once("id".into()).chain(t.schema.columns.iter().map(|c|c.name.clone())).collect::<Vec<_>>()}else{projection};
+            let covering=if count{None}else{choose_covering(&t,&filter,&names)?};
+            let label=if let Some((index,_))=covering{format!("COVERING UNIQUE B+ INDEX-ONLY EQUALITY LOOKUP {index}")}else{plan_label(&choose_plan(&t,&filter,count,order_by_id)?)};
+            out(Event::Columns(vec!["plan".into()]))?;out(Event::Row(vec![Value::Text(label)]))
         }
         Stmt::Create(n, s) => {
             tx.create_table(&n, s)?;
@@ -734,6 +760,15 @@ fn execute(
             } else {
                 projection
             };
+            if !count{
+                if let Some((index,key))=choose_covering(&t,&filter,&names)?{
+                    out(Event::Columns(names.clone()))?;
+                    if limit!=Some(0){
+                        if let Some(values)=tx.lookup_covering(&table,&index,&key,&names)?{out(Event::Row(values))?;}
+                    }
+                    return Ok(());
+                }
+            }
             let indices = if count {
                 Vec::new()
             } else {
