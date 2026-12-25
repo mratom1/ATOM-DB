@@ -49,3 +49,6 @@ Actual random-access encrypted backing and raw/relational create/open, offline e
 
 ## Encrypted compaction checkpoint (unreleased 0.4.0)
 Non-destructive offline authenticated raw and relational copy-compaction, independent destination credentials/salt/identity/nonces, packed table+catalog roots, persisted byte-for-byte verification, no encrypted-to-plaintext downgrade, no-clobber publication, CLI and integration tests. See ENCRYPTED_COMPACTION.md and ENCRYPTED_COMPACTION_TEST_REPORT.md. Explicit damaged-header recovery remains next.
+
+## Explicit encrypted recovery checkpoint (unreleased 0.4.0)
+Read-only exclusive source lock, independently authenticated superblock inspection, explicit selected-generation new encrypted recovery with full live record verification, no source writes/in-place repair or automatic fallback. See ENCRYPTED_RECOVERY.md and ENCRYPTED_RECOVERY_TEST_REPORT.md. Anchored adversarial rollback prevention, arbitrary corrupt-page repair and online/WAL recovery remain pending.

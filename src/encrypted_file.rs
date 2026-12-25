@@ -38,6 +38,7 @@ pub(crate) struct EncryptedFile {
     identity: [u8;16],
     mode: u8,
     ps: u32,
+    recovery_read_only: bool,
 }
 #[derive(Clone,Copy)]
 struct Location {
@@ -65,9 +66,9 @@ impl EncryptedFile {
         h[AUTH_END..].copy_from_slice(&tag);
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&h)?;
-        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:mode as u8,ps})
+        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:mode as u8,ps,recovery_read_only:false})
     }
-    fn open(mut file:File,expected_mode:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+    fn open(mut file:File,expected_mode:u32,password:&[u8],key:Option<&[u8;32]>,recovery_read_only:bool)->Result<Self>{
         let mut h=[0;ENVELOPE as usize];
         file.read_exact(&mut h)?;
         if &h[..8]!=MAGIC || !matches!(h[8],1|2) || h[9]>1 || h[10..12]!=[0,0] || h[72..AUTH_END].iter().any(|&x|x!=0) {
@@ -78,8 +79,8 @@ impl EncryptedFile {
         let cipher=cipher_for(password,key,&h[16..32])?;
         cipher.decrypt_in_place_detached(XNonce::from_slice(&h[48..72]),&h[..AUTH_END],&mut [],Tag::from_slice(&h[AUTH_END..])).map_err(|_|crypto_error())?;
         if h[8] as u32!=expected_mode {return Err(Error::Invalid("encrypted raw/relational mode mismatch"));}
-        if file.metadata()?.len()<PAGE_BASE {return Err(Error::Corrupt("truncated encrypted superblocks"));}
-        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:h[8],ps})
+        if !recovery_read_only && file.metadata()?.len()<PAGE_BASE {return Err(Error::Corrupt("truncated encrypted superblocks"));}
+        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:h[8],ps,recovery_read_only})
     }
     fn locate(&self,pos:u64)->Result<Location>{
         if pos<DATA_BASE {
@@ -125,6 +126,7 @@ impl EncryptedFile {
         Ok(())
     }
     fn write_all(&mut self,data:&[u8])->Result<()>{
+        if self.recovery_read_only{return Err(Error::Invalid("recovery source is read-only"));}
         let l=self.locate(self.pos)?;
         if self.pos!=l.logical || data.len()!=l.size {return Err(Error::Invalid("encrypted writes must be full aligned blocks"));}
         let mut frame=Zeroizing::new(vec![0u8;l.size+OVERHEAD as usize]);
@@ -141,7 +143,13 @@ impl EncryptedFile {
     }
     fn logical_len(&self)->Result<u64>{
         let actual=self.file.metadata()?.len();
-        if actual<PAGE_BASE{return Err(Error::Corrupt("truncated encrypted superblocks"));}
+        if actual<PAGE_BASE{
+            // Recovery can consider a fully authenticated empty snapshot in the
+            // surviving slot. No data pages are available when the physical
+            // file ends inside the superblock region.
+            if self.recovery_read_only{return Ok(DATA_BASE);}
+            return Err(Error::Corrupt("truncated encrypted superblocks"));
+        }
         // Ignore incomplete uncommitted physical tail; caller compares with committed logical range.
         checked_add(DATA_BASE,checked_mul((actual-PAGE_BASE)/(self.ps as u64+OVERHEAD),self.ps as u64)?)
     }
@@ -174,7 +182,17 @@ impl Backing {
     pub(crate) fn open_encrypted(path:&Path,mode:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         let f=OpenOptions::new().read(true).write(true).open(path)?;
         lock_file(&f)?;
-        Ok(Self::Encrypted(EncryptedFile::open(f,mode,password,key)?))
+        Ok(Self::Encrypted(EncryptedFile::open(f,mode,password,key,false)?))
+    }
+    pub(crate) fn open_encrypted_recovery(path:&Path,mode:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        // OS-level read-only handle plus the same exclusive lock. If the OS
+        // cannot lock a read-only handle, fail closed rather than weakening locking.
+        let f=OpenOptions::new().read(true).open(path)?;
+        lock_file(&f)?;
+        Ok(Self::Encrypted(EncryptedFile::open(f,mode,password,key,true)?))
+    }
+    pub(crate) fn recovery_read_only(&self)->bool{
+        matches!(self,Self::Encrypted(f) if f.recovery_read_only)
     }
     pub(crate) fn raw(&self)->&File{match self{Self::Plain(f)=>f,Self::Encrypted(f)=>&f.file}}
     pub(crate) fn encrypted(&self)->bool{matches!(self,Self::Encrypted(_))}

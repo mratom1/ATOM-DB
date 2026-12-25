@@ -29,3 +29,5 @@ Authenticated offline full backup: see BACKUP_FORMAT.md for CLI and SDK. Do not 
 Opt-in live encrypted databases: see LIVE_ENCRYPTION_FORMAT.md and use the CLI prefix `--encrypted PASSWORD_FILE [--key-file KEY_FILE]` before create/open/SQL/backup/restore commands. Explicit offline copy migration preserves the original. No production security claim.
 
 Verified offline encrypted copy-compaction (compact-encrypted / rel-compact-encrypted) rebuilds reachable values and all relational metadata into a new protected database with explicit output credentials; source preserved, no overwrite or plaintext staging. See ENCRYPTED_COMPACTION.md.
+
+Explicit surviving authenticated generation inspection and non-destructive recovery to new encrypted output, no automatic fallback or source writes. See ENCRYPTED_RECOVERY.md.

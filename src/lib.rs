@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub mod backup;
 mod encrypted_file;
 pub mod encryption;
+pub mod recovery;
 use encrypted_file::Backing;
 pub mod compact;
 pub mod record_stream;

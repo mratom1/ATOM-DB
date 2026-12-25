@@ -148,9 +148,18 @@ fn report(source:crate::Stats,dest:crate::Stats,tables:u64,records:u64)->Encrypt
 /// Never deletes/overwrites source or destination, never creates plaintext staging.
 pub fn encrypted_raw(source:&mut Db,destination:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)
     ->Result<EncryptedCompactReport>{
-    let dest=destination.as_ref();
+    encrypted_raw_impl(source,destination.as_ref(),password,key,false)
+}
+pub(crate) fn recover_raw_snapshot(source:&mut Db,destination:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<EncryptedCompactReport>{
+    encrypted_raw_impl(source,destination,password,key,true)
+}
+fn encrypted_raw_impl(source:&mut Db,dest:&Path,password:&[u8],key:Option<&[u8;32]>,recovering:bool)->Result<EncryptedCompactReport>{
     let stats=source.stats()?;
-    check_source(stats)?;
+    if recovering {
+        if !source.file.recovery_read_only()||!stats.encrypted||!stats.header_degraded{
+            return Err(Error::Invalid("explicit read-only recovery source required"));
+        }
+    }else{check_source(stats)?;}
     if stats.format_version!=1{return Err(Error::Invalid("raw compaction requires native raw mode"));}
     crate::backup::require_new(dest)?;
     let expected=source.check()?;
@@ -173,9 +182,18 @@ pub fn encrypted_raw(source:&mut Db,destination:impl AsRef<Path>,password:&[u8],
 /// normalized table/column names, schema types/nullable flags, and raw row bytes.
 pub fn encrypted_relational(source:&mut crate::relational::RelDb,destination:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)
     ->Result<EncryptedCompactReport>{
-    let dest=destination.as_ref();
+    encrypted_relational_impl(source,destination.as_ref(),password,key,false)
+}
+pub(crate) fn recover_relational_snapshot(source:&mut crate::relational::RelDb,dest:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<EncryptedCompactReport>{
+    encrypted_relational_impl(source,dest,password,key,true)
+}
+fn encrypted_relational_impl(source:&mut crate::relational::RelDb,dest:&Path,password:&[u8],key:Option<&[u8;32]>,recovering:bool)->Result<EncryptedCompactReport>{
     let stats=source.stats()?;
-    check_source(stats)?;
+    if recovering {
+        if !source.db.file.recovery_read_only()||!stats.encrypted||!stats.header_degraded{
+            return Err(Error::Invalid("explicit read-only recovery source required"));
+        }
+    }else{check_source(stats)?;}
     if stats.format_version!=2{return Err(Error::Invalid("relational compaction requires native relational mode"));}
     crate::backup::require_new(dest)?;
     let expected=source.check()?;

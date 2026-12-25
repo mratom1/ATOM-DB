@@ -154,7 +154,7 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
     let cmd = arg(a, 1)?;
     if cmd == "help" || cmd == "--help" {
         println!(
-            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
+            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
         );
         return Ok(());
     }
@@ -187,6 +187,27 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
                 },
             };
             println!("{result:#?}");
+        }
+        "inspect-recovery" | "rel-inspect-recovery" => {
+            let s=live.ok_or(invalid("encrypted prefix required for source credentials"))?;
+            if a.len()!=3{return Err(invalid("expected source only"));}
+            let mode=if cmd=="inspect-recovery"{atomdb::recovery::DatabaseMode::Raw}else{atomdb::recovery::DatabaseMode::Relational};
+            let report=atomdb::recovery::inspect(file,mode,&s.password,s.key())?;
+            println!("{report:#?}");
+            println!("Candidate headers are authenticated metadata only; recovery verifies every reachable value. No generation is selected automatically.");
+        }
+        "recover-encrypted" | "rel-recover-encrypted" => {
+            let s=live.ok_or(invalid("encrypted prefix required for source credentials"))?;
+            if !matches!(a.len(),6|7){return Err(invalid("expected source, new destination, explicit generation, destination password and optional key file"));}
+            let dest=arg(a,3)?;
+            if Path::new(dest).extension().and_then(|s|s.to_str())!=Some("atomdb"){return Err(invalid("expected .atomdb destination"));}
+            let generation=num(a.get(4))?;
+            let output=Secrets::read(arg(a,5)?,a.get(6).map(String::as_str))?;
+            let report=if cmd=="recover-encrypted"{
+                atomdb::recovery::raw(file,dest,generation,&s.password,s.key(),&output.password,output.key())?
+            }else{atomdb::recovery::relational(file,dest,generation,&s.password,s.key(),&output.password,output.key())?};
+            println!("{report:#?}");
+            println!("Recovered only explicitly selected generation. Later commits may be lost; source remains untouched. No adversarial rollback guarantee.");
         }
         "compact-encrypted" | "rel-compact-encrypted" => {
             if live.is_none(){return Err(invalid("encrypted prefix required for source credentials"));}
