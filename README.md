@@ -27,3 +27,5 @@ The actual 0.4.0 core is an independently implemented Rust embedded engine, CLI,
 Authenticated offline full backup: see BACKUP_FORMAT.md for CLI and SDK. Do not use plaintext live databases for sensitive information or treat this development build as production-ready.
 
 Opt-in live encrypted databases: see LIVE_ENCRYPTION_FORMAT.md and use the CLI prefix `--encrypted PASSWORD_FILE [--key-file KEY_FILE]` before create/open/SQL/backup/restore commands. Explicit offline copy migration preserves the original. No production security claim.
+
+Verified offline encrypted copy-compaction (compact-encrypted / rel-compact-encrypted) rebuilds reachable values and all relational metadata into a new protected database with explicit output credentials; source preserved, no overwrite or plaintext staging. See ENCRYPTED_COMPACTION.md.

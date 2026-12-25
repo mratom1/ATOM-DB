@@ -4,7 +4,7 @@ Tracking the user's 21-section ATOM DB master specification. Mark features only 
 | Phase | Deliverable and gate | Status |
 |---|---|---|
 | 1 | Architecture, persistent format, versioned headers, 64-bit pages, corruption handling, documented invariants | Initial implemented |
-| 2 | Real CRUD/slotted pages/overflow, bounded traversal and bulk load, persistent open; page cache, sorted bulk, logical streaming IO and transaction-local staging implemented; offline copy-compaction implemented; add online free-space tracking and migration | Partial implemented |
+| 2 | Real CRUD/slotted pages/overflow, bounded traversal and bulk load, persistent open; page cache, sorted bulk, logical streaming IO and transaction-local staging implemented; offline raw plaintext and encrypted raw/relational copy-compaction implemented; add online free-space tracking and migration | Partial implemented |
 | 3 | Persistent B+ tree, secondary, hash, unique/composite/covering/range/partial/full-text indexes; cost and integrity tests | Primary B+ tree/range and independent per-table roots; secondary indexes pending |
 | 4 | SQL tokenizer/parser, AST, semantics, catalog, typed rows incl JSON, query optimizer, external sort/hash spills, prepared queries, streaming cancellation | Initial typed catalog, bounded SQL subset, typed prepared parameters and streamed rows implemented |
 | 5 | WAL, MVCC, ACID, savepoints, isolation, multi-reader/writer, deadlock/timeouts, checkpoints, crash and power fault matrix | COW atomic transaction baseline only |
@@ -22,4 +22,4 @@ Data model: relational + JSON, exact decimal, integers/float, bool, UTF-8 includ
 
 0.4.0: versioned relational catalog, 6 typed columns + NULL, separate table trees, atomic multi-table transaction, initial independent SQL CREATE/INSERT/SELECT/UPDATE/DELETE/COUNT + BEGIN/ROLLBACK. Next: string/composite/secondary indices, schema constraints and migration, query planning/joins/aggregation; WAL/MVCC/concurrency and security remain.
 
-Security upgrade subphase: authenticated, streaming offline full backup and verified no-clobber restore code delivered; opt-in encrypted live page format implemented; WAL, online key rotation, encrypted compaction and explicit surviving-header recovery pending. See SECURITY_UPGRADE_CHECKLIST.md for scoped audit and continuation gates.
+Security upgrade subphase: authenticated, streaming offline full backup and verified no-clobber restore code delivered; opt-in encrypted live page format implemented; encrypted raw/relational copy-compaction implemented; WAL, online key rotation, in-place reclamation and explicit surviving-header recovery pending. See SECURITY_UPGRADE_CHECKLIST.md for scoped audit and continuation gates.

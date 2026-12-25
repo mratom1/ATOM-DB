@@ -845,6 +845,7 @@ impl Db {
 /// The mutable borrow prevents writes during iteration. Terminal corruption is surfaced once.
 pub struct RecordCursor<'a> {
     db: &'a mut Db,
+    snapshot: Meta,
     stack: Vec<std::vec::IntoIter<u64>>,
     leaf: std::vec::IntoIter<Entry>,
     last: Option<u64>,
@@ -853,10 +854,14 @@ pub struct RecordCursor<'a> {
 }
 impl Db {
     pub fn cursor(&mut self) -> Result<RecordCursor<'_>> {
+        self.cursor_at(self.m)
+    }
+    fn cursor_at(&mut self, snapshot: Meta) -> Result<RecordCursor<'_>> {
         self.usable()?;
-        let root = self.m.root;
+        let root = snapshot.root;
         Ok(RecordCursor {
             db: self,
+            snapshot,
             stack: if root == 0 {
                 Vec::new()
             } else {
@@ -876,7 +881,7 @@ impl RecordCursor<'_> {
                 if self.last.is_some_and(|k| k >= e.key) {
                     return Err(Error::Corrupt("cursor key order"));
                 }
-                let v = self.db.read_value(&e.value, self.db.m.pages)?;
+                let v = self.db.read_value(&e.value, self.snapshot.pages)?;
                 self.last = Some(e.key);
                 self.seen = self
                     .seen
@@ -885,7 +890,7 @@ impl RecordCursor<'_> {
                 return Ok(Some((e.key, v)));
             }
             let Some(top) = self.stack.last_mut() else {
-                return if self.seen == self.db.m.count {
+                return if self.seen == self.snapshot.count {
                     Ok(None)
                 } else {
                     Err(Error::Corrupt("cursor count mismatch"))
@@ -895,7 +900,7 @@ impl RecordCursor<'_> {
                 self.stack.pop();
                 continue;
             };
-            match self.db.read_page(id, self.db.m.pages)? {
+            match self.db.read_page(id, self.snapshot.pages)? {
                 Page::Leaf(e) => self.leaf = e.into_iter(),
                 Page::Inner { first, slots } => {
                     if self.stack.len() >= MAX_DEPTH {

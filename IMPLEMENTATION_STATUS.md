@@ -46,3 +46,6 @@ Independent raw/relational full encrypted backup, authentication-only verificati
 
 ## Opt-in live page encryption checkpoint (unreleased 0.4.0)
 Actual random-access encrypted backing and raw/relational create/open, offline encrypted copy/rekey, encrypted-origin backup/restore, no plaintext fallback, CLI prefix, tests and paired benchmark example. Legacy v1/v2 unchanged. See LIVE_ENCRYPTION_FORMAT.md for remaining threat-model and recovery limitations; test results only in LIVE_ENCRYPTION_TEST_REPORT.md.
+
+## Encrypted compaction checkpoint (unreleased 0.4.0)
+Non-destructive offline authenticated raw and relational copy-compaction, independent destination credentials/salt/identity/nonces, packed table+catalog roots, persisted byte-for-byte verification, no encrypted-to-plaintext downgrade, no-clobber publication, CLI and integration tests. See ENCRYPTED_COMPACTION.md and ENCRYPTED_COMPACTION_TEST_REPORT.md. Explicit damaged-header recovery remains next.

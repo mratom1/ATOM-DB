@@ -640,3 +640,73 @@ mod tests {
         assert!(encode_row(&schema, &[Value::Null]).is_err());
     }
 }
+
+/// Build a packed logical relational copy without retaining table row collections.
+/// IDs, catalog schema and opaque validated row bytes are preserved exactly.
+pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Result<(u64,u64)> {
+    let source_meta = source.db.m;
+    let mut ids = Vec::new();
+    source.list_tables(|table| { ids.push(table.id); Ok(true) })?;
+    let mut tx = destination.db.transaction()?;
+    if tx.m.root != 0 || tx.m.count != 0 {
+        return Err(Error::Invalid("relational compaction requires empty destination"));
+    }
+    let catalog = tx.m;
+    let mut roots = Vec::with_capacity(ids.len());
+    let mut total = 0u64;
+    for id in ids {
+        let bytes = source.db.get(id)?.ok_or(Error::Corrupt("missing source catalog record"))?;
+        let table = cat_decode(id, &bytes, source_meta.root, source_meta.pages)?;
+        // One independently packed empty tree; carry only the global page allocator forward.
+        tx.m = Meta { pages: tx.m.pages, root: 0, count: 0, ..catalog };
+        let count = tx.bulk_load_sorted(source.db.cursor_at(table_meta(source_meta, &table))?)?;
+        if count != table.rows { return Err(Error::Corrupt("relational compaction row count mismatch")); }
+        total = total.checked_add(count).ok_or(Error::Corrupt("relational compaction count overflow"))?;
+        roots.push((id, tx.m.root, count));
+    }
+    // Catalog catalog IDs and schemas come from the same source; only physical roots change.
+    tx.m = Meta { pages: tx.m.pages, ..catalog };
+    let mut mappings = roots.into_iter();
+    let rows = source.db.cursor()?.map(|row| {
+        let (id, bytes) = row?;
+        let (expected_id, root, count) = mappings.next().ok_or(Error::Corrupt("missing compacted table root"))?;
+        if id != expected_id { return Err(Error::Corrupt("compacted catalog order mismatch")); }
+        let mut table = cat_decode(id, &bytes, source_meta.root, source_meta.pages)?;
+        if table.rows != count { return Err(Error::Corrupt("compacted catalog count mismatch")); }
+        table.root = root;
+        Ok((id, cat_encode(&table)?))
+    });
+    let tables = tx.bulk_load_sorted(rows)?;
+    if tables != source_meta.count || mappings.next().is_some() {
+        return Err(Error::Corrupt("compacted catalog length mismatch"));
+    }
+    tx.commit()?;
+    Ok((tables,total))
+}
+
+/// Compare exactly the visible logical catalog and every raw encoded row.
+/// The physical roots necessarily differ in a compacted copy.
+pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Result<()> {
+    let source_meta = source.db.m;
+    let dest_meta = destination.db.m;
+    if source_meta.count != dest_meta.count { return Err(Error::Corrupt("compacted table count mismatch")); }
+    let mut ids = Vec::new();
+    source.list_tables(|table| { ids.push(table.id); Ok(true) })?;
+    let mut dest_ids = Vec::new();
+    destination.list_tables(|table| { dest_ids.push(table.id); Ok(true) })?;
+    if ids != dest_ids { return Err(Error::Corrupt("compacted table IDs mismatch")); }
+    for id in ids {
+        let a = source.db.get(id)?.ok_or(Error::Corrupt("missing source catalog record"))?;
+        let b = destination.db.get(id)?.ok_or(Error::Corrupt("missing destination catalog record"))?;
+        let a = cat_decode(id, &a, source_meta.root, source_meta.pages)?;
+        let b = cat_decode(id, &b, dest_meta.root, dest_meta.pages)?;
+        if a.id != b.id || a.name != b.name || a.schema != b.schema || a.rows != b.rows {
+            return Err(Error::Corrupt("compacted table schema or identity mismatch"));
+        }
+        crate::compact::compare_cursors(
+            source.db.cursor_at(table_meta(source_meta, &a))?,
+            destination.db.cursor_at(table_meta(dest_meta, &b))?,
+        )?;
+    }
+    Ok(())
+}

@@ -7,6 +7,8 @@
 
 V2 supports only initial basic SQL and typed rows; separate roots and atomic scripts verified. It does not implement joins, optimizer, prepared SQL, DROP/ALTER, secondary indexes, FK/CHECK/defaults or automatic IDs. Raw v1 remains separate. Dictionary APK fixed Android file locking and tested on Linux shim; actual user device re-test pending.
 
-Authenticated full offline snapshots are now implemented as a separate archive format; opt-in live database encryption is implemented; online key rotation, encrypted compaction, anchored rollback protection, explicit recovery after an authenticated torn header, online/incremental backup, PITR, WAL, secure query spill and all server security remain unimplemented. See SECURITY.md and BACKUP_FORMAT.md for restore plaintext staging and OS durability caveats.
+Authenticated full offline snapshots are now implemented as a separate archive format; opt-in live database encryption is implemented; online key rotation, in-place/online compaction, anchored rollback protection, explicit recovery after an authenticated torn header, online/incremental backup, PITR, WAL, secure query spill and all server security remain unimplemented. See SECURITY.md and BACKUP_FORMAT.md for restore plaintext staging and OS durability caveats.
 
 ATOMENC1 encrypted backing tested on Linux and Windows; Android device and macOS verification pending. Existing plaintext format remains readable, but protected file open is credential-only. Fail closed on damaged encrypted superblock; no adversarial rollback protection. See LIVE_ENCRYPTION_FORMAT.md.
+
+Explicit offline encrypted copy-compaction supports raw and relational modes, with new destination credentials, no plaintext staging and verification of every visible value. It does not remove or modify the source, recover a damaged authenticated header, prevent adversarial rollback, reclaim source space in place or delete historical ciphertext.

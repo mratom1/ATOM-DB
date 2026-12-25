@@ -25,7 +25,7 @@ impl Drop for OwnedTemp {
 pub fn copy_to_new(source: &mut Db, destination: impl AsRef<Path>) -> Result<CompactReport> {
     let dest = destination.as_ref();
     let stats = source.stats()?;
-    if stats.encrypted { return Err(Error::Invalid("encrypted compaction not implemented; refusing plaintext downgrade")); }
+    if stats.encrypted { return Err(Error::Invalid("use explicit encrypted compaction with output credentials; refusing plaintext downgrade")); }
     if stats.header_degraded {
         return Err(Error::Corrupt(
             "degraded source header; explicit recovery required",
@@ -93,4 +93,102 @@ pub fn copy_to_new(source: &mut Db, destination: impl AsRef<Path>) -> Result<Com
         source_bytes: stats.file_bytes,
         destination_bytes: bytes,
     })
+}
+
+/// Physical sizes include encryption envelope/frame overhead and any uncommitted tail.
+/// Records excludes catalog entries in relational mode; tables is zero in raw mode.
+#[derive(Debug,Clone,Copy)]
+pub struct EncryptedCompactReport {
+    pub source_generation:u64,
+    pub records:u64,
+    pub tables:u64,
+    pub source_logical_bytes:u64,
+    pub destination_logical_bytes:u64,
+    pub source_physical_bytes:u64,
+    pub destination_physical_bytes:u64,
+}
+
+pub(crate) fn compare_cursors(
+    mut a:crate::RecordCursor<'_>,mut b:crate::RecordCursor<'_>
+)->Result<()>{
+    loop {
+        match (a.next(),b.next()){
+            (None,None)=>return Ok(()),
+            (Some(x),Some(y)) if x.as_ref().is_ok() && y.as_ref().is_ok()=>{
+                if x?!=y? {return Err(Error::Corrupt("compacted record byte mismatch"));}
+            }
+            (Some(Err(e)),_)|(_,Some(Err(e)))=>return Err(e),
+            _=>return Err(Error::Corrupt("compacted record stream length mismatch")),
+        }
+    }
+}
+fn check_source(stats:crate::Stats)->Result<()>{
+    if !stats.encrypted {return Err(Error::Invalid("encrypted compaction requires protected source"));}
+    if stats.header_degraded {return Err(Error::Corrupt("degraded source header; explicit recovery required"));}
+    Ok(())
+}
+fn new_staging(dest:&Path,stats:crate::Stats,password:&[u8],key:Option<&[u8;32]>)
+    ->Result<(tempfile::TempPath,Db)>{
+    crate::backup::require_new(dest)?;
+    // NamedTempFile supplies exclusive creation and restrictive defaults; only
+    // encrypted bytes ever enter staging, even when the process aborts.
+    let (file,path)=tempfile::NamedTempFile::new_in(crate::backup::parent_of(dest))?.into_parts();
+    let storage=crate::encrypted_file::Backing::init_encrypted(file,stats.format_version,stats.page_size,password,key)?;
+    let db=Db::create_on(storage,stats.page_size,stats.format_version)?;
+    Ok((path,db))
+}
+fn report(source:crate::Stats,dest:crate::Stats,tables:u64,records:u64)->EncryptedCompactReport{
+    EncryptedCompactReport{source_generation:source.generation,records,tables,
+        source_logical_bytes:source.file_bytes,destination_logical_bytes:dest.file_bytes,
+        source_physical_bytes:source.physical_file_bytes,destination_physical_bytes:dest.physical_file_bytes}
+}
+/// Offline copy-compaction of an authenticated raw database. A fresh encrypted
+/// file is built from reachable key/value pairs, reopened and fully compared.
+/// Explicit destination credentials, independent random salt/identity/nonces.
+/// Never deletes/overwrites source or destination, never creates plaintext staging.
+pub fn encrypted_raw(source:&mut Db,destination:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)
+    ->Result<EncryptedCompactReport>{
+    let dest=destination.as_ref();
+    let stats=source.stats()?;
+    check_source(stats)?;
+    if stats.format_version!=1{return Err(Error::Invalid("raw compaction requires native raw mode"));}
+    crate::backup::require_new(dest)?;
+    let expected=source.check()?;
+    let (path,mut target)=new_staging(dest,stats,password,key)?;
+    let mut tx=target.transaction()?;
+    let records=tx.bulk_load_sorted(source.cursor()?)?;
+    if records!=expected{return Err(Error::Corrupt("compacted raw count mismatch"));}
+    tx.commit()?;
+    drop(target);
+    // Reopen the *actual persisted* encrypted staging database for authentication and verification.
+    let mut target=Db::open_encrypted(&path,password,key)?;
+    if target.check()?!=expected{return Err(Error::Corrupt("compacted raw verification count mismatch"));}
+    compare_cursors(source.cursor()?,target.cursor()?)?;
+    let result=report(stats,target.stats()?,0,records);
+    drop(target);
+    crate::backup::publish(path,dest)?;
+    Ok(result)
+}
+/// Offline compaction of every visible relational table, preserving catalog IDs,
+/// normalized table/column names, schema types/nullable flags, and raw row bytes.
+pub fn encrypted_relational(source:&mut crate::relational::RelDb,destination:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)
+    ->Result<EncryptedCompactReport>{
+    let dest=destination.as_ref();
+    let stats=source.stats()?;
+    check_source(stats)?;
+    if stats.format_version!=2{return Err(Error::Invalid("relational compaction requires native relational mode"));}
+    crate::backup::require_new(dest)?;
+    let expected=source.check()?;
+    let (path,db)=new_staging(dest,stats,password,key)?;
+    let mut target=crate::relational::RelDb{db};
+    let actual=crate::relational::build_packed(source,&mut target)?;
+    if actual!=expected{return Err(Error::Corrupt("compacted relational count mismatch"));}
+    drop(target);
+    let mut target=crate::relational::RelDb::open_encrypted(&path,password,key)?;
+    if target.check()?!=expected{return Err(Error::Corrupt("compacted relational verification count mismatch"));}
+    crate::relational::compare_packed(source,&mut target)?;
+    let result=report(stats,target.stats()?,actual.0,actual.1);
+    drop(target);
+    crate::backup::publish(path,dest)?;
+    Ok(result)
 }

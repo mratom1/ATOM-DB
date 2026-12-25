@@ -33,4 +33,4 @@ No existing database format change; raw v1 and relational v2 continue to use the
 4. Implement encrypted WAL, authenticated checkpoints, encrypted temporary execution state and backups, MVCC/transaction concurrency; validate crash consistency and power-failure cases.
 5. Implement server auth/TLS/RBAC/rate limiting and resource-aware execution; advanced indexing and SQL semantics; broader SDK and Studio only on verified core.
 
-Next after opt-in live encryption: independent threat-model review, explicit non-destructive surviving-superblock recovery, authenticated root/rollback anchoring design, encrypted compaction, WAL/MVCC/online rotation. Do not claim active adversarial replay prevention.
+Next after opt-in live encryption: independent threat-model review, explicit non-destructive surviving-superblock recovery, authenticated root/rollback anchoring design, WAL/MVCC/online rotation and in-place/online encrypted reclamation. Offline encrypted raw/relational copy-compaction implemented. Do not claim active adversarial replay prevention.

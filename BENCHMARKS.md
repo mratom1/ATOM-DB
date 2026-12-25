@@ -68,3 +68,8 @@ Reproduce with `cargo build --release --offline --examples` then `target/release
 
 ## Opt-in live encrypted backing benchmark
 Paired same-engine 100k, 1M and 10M synthetic Linux records (64-byte values, sorted bulk commit with sync enabled, 4KiB pages), plus Windows 100k, 1M, 10M and 100M, actual exact full-value verification. Reproduce using examples/encrypted_bench.rs. See LIVE_ENCRYPTION_TEST_REPORT.md for complete measured results, hardware, settings, and explicit limitations. Windows 100M encrypted insert 29.929540s vs plaintext 26.862727s, exact every record. No 1B encrypted claim.
+
+## Offline encrypted copy-compaction churn
+Linux 100,000 initial keys, 5 rounds of 1,000-key durable transactions, 50,000 live records, 64-byte values and 4KiB pages: encrypted physical bytes 96,666,552 → 4,533,016 (95.311% reduction), 2.326588s churn, 0.915315s compaction including checks, rekey and byte-for-byte comparison, then independent reopen+full verification 0.232316s. Exact all 50,000 visible records. Reproduce cargo run --release --locked --offline --example encrypted_churn -- 100000. See ENCRYPTED_COMPACTION_TEST_REPORT.md for hardware/settings/limitations.
+
+Windows same workload: churn 4.289242s, compaction 0.417934s, independent reopen+verify 0.112232s, identical physical sizes and 95.311% reduction; exact all 50,000 records verified.
