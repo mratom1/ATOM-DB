@@ -74,3 +74,7 @@ Real typed single-table ordinary projection ORDER BY (one projected column ASC/D
 ### Composite exact tuple hash index checkpoint
 
 ATCAT006 persistent composite (2–8 ordered typed columns) unique/nonunique equality routing with exact collision-safe singleton/posting B+ trees, transactional DML and lifecycle preservation. Embedded flat typed WHERE AND (up to 16), complete-tuple planner/EXPLAIN, residual checks; remote new AND AST denied. See [COMPOSITE_HASH_INDEX.md](COMPOSITE_HASH_INDEX.md). Composite ordered range/left-prefix, covering/partial/full-text and full optimizer pending.
+
+### Globally sorted hash index bulk construction
+
+Text and composite hash index create/rebuild use authenticated bounded external sorting of fixed-size hash/u64-ID pairs, then sorted singleton/posting chunks, rather than globally random COW insert order. Exact collision/uniqueness and format unchanged; see [HASH_INDEX_BULK_BUILD.md](HASH_INDEX_BULK_BUILD.md) and actual benchmark report. Temporary budget and uncommitted COW tail limits remain explicit.

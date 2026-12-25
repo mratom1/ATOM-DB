@@ -102,3 +102,7 @@ Paired same engine encrypted raw 100k/1M rows (100 commits, batches 1000/10000),
 
 ## Optional live credential rewrap
 Linux tmpfs encrypted raw 100k/1M exact values, post-envelope ciphertext byte-identical, unchanged physical 9,045,392/90,288,840B and data generation. Rewrap .490363/.919494s, new credential open .676308/.553965s, host contention; fixed envelope writes, no data-key change. See ROTATABLE_CREDENTIALS_TEST_REPORT.md.
+
+### Globally sorted hash index bulk construction
+
+Text and composite hash index create/rebuild use authenticated bounded external sorting of fixed-size hash/u64-ID pairs, then sorted singleton/posting chunks, rather than globally random COW insert order. Exact collision/uniqueness and format unchanged; see [HASH_INDEX_BULK_BUILD.md](HASH_INDEX_BULK_BUILD.md) and actual benchmark report. Temporary budget and uncommitted COW tail limits remain explicit.

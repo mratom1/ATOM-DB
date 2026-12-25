@@ -1669,40 +1669,55 @@ fn mutate_text_bucket(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remo
     cat.pages=tx.m.pages;tx.m=*cat;Ok(())
 }
 impl RelTx<'_>{
+    fn add_sorted_hash_group(&mut self,source:Meta,cat:&mut Meta,t:&TableInfo,i:&mut IndexInfo,key:u64,ids:&[u64],first_for_hash:bool)->Result<()>{
+        if ids.is_empty()||ids.len()>INDEX_BATCH||ids.windows(2).any(|x|x[0]>=x[1]){
+            return Err(Error::Corrupt("invalid sorted hash index group"));
+        }
+        // Globally sorted singleton paths keep the append frontier in bounded COW
+        // staging. A repeated key can continue in another bounded row-ID chunk.
+        if ids.len()==1&&first_for_hash{
+            self.tx.insert(key,&text_bucket_encode(TextBucket::Single(ids[0])))?;
+            i.entries=i.entries.checked_add(1).ok_or(Error::Corrupt("hash index count overflow"))?;
+            return Ok(());
+        }
+        self.tx.flush_staged()?;i.root=self.tx.m.root;i.distinct_values=self.tx.m.count;cat.pages=self.tx.m.pages;self.tx.m=*cat;
+        if i.unique{
+            // Exact tuple validation for duplicates/collisions; never assume hash
+            // equality establishes uniqueness, including a key spanning chunks.
+            for id in ids{
+                let b=self.tx.db.get_at(table_meta(source,t),*id)?.ok_or(Error::Corrupt("missing hash build row"))?;
+                let r=decode_row(&t.schema,*id,&b)?;
+                let expected=i.columns.iter().map(|c|&r.values[*c as usize]).collect::<Vec<_>>();
+                ensure_hash_unique(self.tx.db,*cat,t,i,&expected,*id)?;
+                mutate_text_bucket(&mut self.tx,cat,i,key,None,&[*id])?;
+            }
+        }else{mutate_text_bucket(&mut self.tx,cat,i,key,None,ids)?;}
+        self.tx.m=index_meta(*cat,i);Ok(())
+    }
     fn build_text(&mut self,t:&TableInfo,i:&mut IndexInfo)->Result<()>{
         let source=self.tx.m;let mut cat=source;
         i.root=0;i.entries=0;i.distinct_values=0;
-        self.tx.m=index_meta(cat,i);
-        let mut next=Some(0);
+        // Collect fixed-size pairs from a stable table snapshot, not row values.
+        // Spill, if required, uses the same authenticated private external sorter.
+        // No index pages are appended until all source rows have been read.
+        let mut sorter=crate::sql::IndexPairSorter::new();let mut next=Some(0);
         while let Some(start)=next{
             let(keys,following)=row_key_batch(self.tx.db,source,t,i,start)?;
-            let mut groups=std::collections::BTreeMap::<u64,Vec<u64>>::new();
-            for (k,id) in keys{groups.entry(k).or_default().push(id);}
-            for (key,ids) in groups{
-                // Common singleton path keeps parent tree in ordinary bounded COW
-                // staging across keys; no per-value 4 KiB posting page.
-                if ids.len()==1&&self.tx.get(key)?.is_none(){
-                    self.tx.insert(key,&text_bucket_encode(TextBucket::Single(ids[0])))?;
-                    i.entries=i.entries.checked_add(1).ok_or(Error::Corrupt("text index count overflow"))?;
-                    continue;
-                }
-                self.tx.flush_staged()?;i.root=self.tx.m.root;i.distinct_values=self.tx.m.count;cat.pages=self.tx.m.pages;self.tx.m=cat;
-                if i.unique{
-                    // Actual hash collision or duplicate; check exact text, not hash.
-                    for id in ids{
-                        let b=self.tx.db.get_at(table_meta(source,t),id)?.ok_or(Error::Corrupt("missing text build row"))?;
-                        let r=decode_row(&t.schema,id,&b)?;
-                        let expected=i.columns.iter().map(|c|&r.values[*c as usize]).collect::<Vec<_>>();
-                        ensure_hash_unique(self.tx.db,cat,t,i,&expected,id)?;
-                        mutate_text_bucket(&mut self.tx,&mut cat,i,key,None,&[id])?;
-                    }
-                }else{
-                    mutate_text_bucket(&mut self.tx,&mut cat,i,key,None,&ids)?;
-                }
-                self.tx.m=index_meta(cat,i);
-            }
+            for (key,id) in keys{sorter.push(key,id)?;}
             next=following;
         }
+        self.tx.m=index_meta(cat,i);
+        let mut current=None;let mut ids=Vec::with_capacity(INDEX_BATCH);
+        let mut last:Option<(u64,u64)>=None;let mut flushed_key=None;
+        sorter.finish(|key,id|{
+            if last.is_some_and(|p|p>=(key,id)){return Err(Error::Corrupt("non-increasing hash build pair"));}
+            last=Some((key,id));
+            if current.is_some_and(|k|k!=key)||ids.len()==INDEX_BATCH{
+                let k=current.unwrap();self.add_sorted_hash_group(source,&mut cat,t,i,k,&ids,flushed_key!=Some(k))?;flushed_key=Some(k);ids.clear();
+            }
+            current=Some(key);ids.push(id);Ok(())
+        })?;
+        if let Some(key)=current{self.add_sorted_hash_group(source,&mut cat,t,i,key,&ids,flushed_key!=Some(key))?;}
         self.tx.flush_staged()?;i.root=self.tx.m.root;i.distinct_values=self.tx.m.count;
         self.tx.m=Meta{pages:self.tx.m.pages,..cat};Ok(())
     }

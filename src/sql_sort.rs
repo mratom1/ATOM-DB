@@ -260,6 +260,21 @@ impl Sorter{
         Ok(())
     }
 }
+/// Internal bounded encrypted external sort of unsigned hash/row-ID pairs.
+/// Keeps no row payload or original key text in spill runs.
+pub(crate) struct IndexPairSorter(Sorter);
+impl IndexPairSorter{
+    pub(crate) fn new()->Self{Self(Sorter::new(Order{key:Some(0),descending:false},RUN_BYTES,DISK_BYTES))}
+    pub(crate) fn push(&mut self,hash:u64,row_id:u64)->Result<()>{
+        self.0.push(SortRow{id:row_id,values:vec![Value::Unsigned(hash)]})
+    }
+    pub(crate) fn finish(self,mut visit:impl FnMut(u64,u64)->Result<()>)->Result<()>{
+        self.0.finish(|row|{
+            if let [Value::Unsigned(hash)]=row.values.as_slice(){visit(*hash,row.id)}
+            else{Err(Error::Corrupt("index sort pair shape"))}
+        })
+    }
+}
 pub(super) fn explain(tx:&mut RelTx<'_>,q:SortQuery,out:&mut impl FnMut(Event)->Result<()>)->Result<()>{
     let t=tx.table(&q.table)?;check(&q,&t.schema)?;
     let plan=choose_plan(&t,&q.filter,false,false)?;

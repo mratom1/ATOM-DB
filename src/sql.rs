@@ -13,6 +13,7 @@ use join::{Join,Qualified};
 #[path="sql_sort.rs"]
 mod sorting;
 use sorting::SortQuery;
+pub(crate) use sorting::IndexPairSorter;
 const MAX_SQL: usize = 1024 * 1024;
 const MAX_TOKENS: usize = 100000;
 #[derive(Clone, Debug, PartialEq)]
