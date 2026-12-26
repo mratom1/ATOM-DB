@@ -103,17 +103,22 @@ fn main_run(a:&[String])->Result<()>{
             // Local-only default. Explicit non-loopback opt-in requires
             // final --allow-remote argument; no implicit public binding.
             let addr=a.get(8).map(String::as_str).unwrap_or("127.0.0.1:7040").parse::<SocketAddr>().map_err(|_|Error::Invalid("invalid listen address"))?;
-            let mut options=Options::default();let mut db_key=None;let mut flags=a.iter().skip(9);
+            let mut options=Options::default();let mut db_key=None;let mut rel_journal=false;let mut flags=a.iter().skip(9);
             while let Some(flag)=flags.next(){match flag.as_str(){
                 "--allow-remote"=>options.allow_remote=true,
                 "--require-owner-keys"=>options.require_owner_keys=true,
+                "--rel-journal"=>rel_journal=true,
                 "--query-timeout-ms"=>options.query_timeout=Duration::from_millis(flags.next().ok_or(Error::Invalid("missing query timeout"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query timeout"))?),
                 "--max-query-work"=>options.max_query_work=flags.next().ok_or(Error::Invalid("missing query work budget"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query work budget"))?,
                 "--db-key-file"=>db_key=Some(key_file(flags.next().ok_or(Error::Invalid("missing database key file"))?)?),
                 _=>return Err(Error::Invalid("unknown server option")),
             }}
+            if rel_journal&&!relational{return Err(Error::Invalid("--rel-journal requires serve-rel"));}
             let server=if relational{
-                let db=SharedRelDb::new(RelDb::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;
+                let native=if rel_journal{
+                    RelDb::open_encrypted_journaled(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?
+                }else{RelDb::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?};
+                let db=SharedRelDb::new(native)?;
                 Server::bind_relational(addr,db,users,tls,audit,options)?
             }else{
                 let db=SharedDb::new(Db::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;
@@ -190,7 +195,7 @@ fn main_run(a:&[String])->Result<()>{
             }
             require_reply(client.quit()?)?;
         }
-        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command."),
+        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in]\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command."),
         _=>return Err(Error::Invalid("unknown server command")),
     }
     Ok(())

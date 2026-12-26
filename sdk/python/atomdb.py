@@ -15,7 +15,7 @@ class Event(c.Structure):
 Callback=c.CFUNCTYPE(c.c_int32,c.c_void_p,c.POINTER(Event))
 
 class Database:
-    def __init__(self,library,path,*,create=False,password=None,key=None):
+    def __init__(self,library,path,*,create=False,password=None,key=None,journaled=False):
         self.lib=c.CDLL(str(Path(library).resolve()))
         L=self.lib
         L.atomdb_abi_version.restype=c.c_uint32
@@ -30,7 +30,8 @@ class Database:
         self.handle=c.c_uint64()
         p=str(Path(path).resolve()).encode("utf-8");pw=password or b""; k=key or b""
         if key is not None and (not password or len(k)!=32): raise AtomError("key file requires password and exact 32 bytes")
-        flags=2|int(create)|(4 if password is not None else 0)
+        flags=2|int(create)|(4 if password is not None else 0)|(8 if journaled else 0)
+        if journaled and password is None:raise AtomError("journaled mode requires encryption")
         if password is not None and not pw: raise AtomError("empty encrypted database password")
         self._check(L.atomdb_open(p,len(p),flags,0,pw,len(pw),k,len(k),c.byref(self.handle)))
     def _check(self,status):

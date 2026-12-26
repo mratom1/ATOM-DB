@@ -58,3 +58,7 @@ See POST_QUANTUM_SECURITY.md. Opt-in server-pq enforces TLS1.3 X25519MLKEM768 an
 ## Database-pinned application account keys
 
 Opt-in AUTH3 stores enforce Argon2id password and independently enrolled ML-DSA-65 public key proof tied to the database identity, account, fresh server nonce and TLS exporter. Strict server option rejects legacy verifier files. Raw and relational TLS tests verify no password-only bypass, cross-session proof replay, mismatched identity, wrong key, read-only and table ACL. See OWNER_KEY_AUTH.md. Live role administration, secure key-store integration, key rotation/revocation, recovery, and mandatory PQ TLS certificate policy are not complete.
+
+## Relational authenticated commit intent
+
+Opt-in encrypted relational COW intent journal binds mode, previous/intended generations and ciphertext extent digest. Every journaled mutating transaction syncs data and authenticated intent before publishing superblock; pending intent blocks normal open. Explicit relational recovery checks all tables/indexes and copies to new protected file, does not rewrite source. CLI/Unix C ABI flag and relational server opt-in verified in RELATIONAL_JOURNAL_TEST_REPORT.md. Full logical WAL, MVCC, portable directory sync and hardware power-loss proof remain pending.

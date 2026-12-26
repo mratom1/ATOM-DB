@@ -1,7 +1,7 @@
-//! Opt-in encrypted raw commit-intent journal on COW. The journal authenticates
+//! Opt-in encrypted raw and relational commit-intent journal on COW. The journal authenticates
 //! prior/next metadata and exact newly appended ciphertext frames. It is a
 //! write-ahead redo intent for superblock publication, not full logical WAL.
-use crate::{Db,Error,Meta,Result,Tx,VERSION,HEADER_SLOT,DEFAULT_CACHE,encode_header,decode_header};
+use crate::{Db,Error,Meta,Result,Tx,VERSION,REL_VERSION,HEADER_SLOT,DEFAULT_CACHE,encode_header,decode_header};
 use crate::encrypted_file::Backing;
 use blake2::{Blake2b512,Digest};
 use std::{collections::{BTreeMap,BTreeSet},fs::{self,File},io::{Read,Seek,SeekFrom,Write},path::{Path,PathBuf}};
@@ -61,7 +61,7 @@ fn link_guard(file:&File)->Result<()>{
     {let _=file;Err(Error::Invalid("encrypted journal writes unsupported on this platform"))}
 }
 fn validate_meta(previous:Meta,next:Meta)->Result<()>{
-    if previous.version!=VERSION||next.version!=VERSION||previous.ps!=next.ps||
+    if !matches!(previous.version,VERSION|REL_VERSION)||next.version!=previous.version||previous.ps!=next.ps||
         previous.generation.checked_add(1)!=Some(next.generation)||next.pages<previous.pages{
         return Err(Error::Corrupt("invalid encrypted journal generation transition"));
     }
@@ -174,11 +174,13 @@ fn read_intent(file:&Backing,path:&Path)->Result<(Meta,Meta)>{
     if body[2*HEADER_SLOT as usize..]!=digest{return Err(Error::Corrupt("journal appended ciphertext digest mismatch"));}
     Ok((prev,next))
 }
-fn selected(source:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<(Db,JournalInspection)>{
+fn selected(source:&Path,password:&[u8],key:Option<&[u8;32]>,mode:crate::recovery::DatabaseMode)->Result<(Db,JournalInspection)>{
     let side=sidecar_path(source)?;
-    let mut file=Backing::open_encrypted_recovery(source,VERSION,password,key)?;
+    let version=match mode{crate::recovery::DatabaseMode::Raw=>VERSION,crate::recovery::DatabaseMode::Relational=>REL_VERSION};
+    let mut file=Backing::open_encrypted_recovery(source,version,password,key)?;
     let (prev,next)=read_intent(&file,&side)?;
-    let (_,headers)=crate::recovery::inspect_file(&mut file,crate::recovery::DatabaseMode::Raw)?;
+    if prev.version!=version||next.version!=version{return Err(Error::Corrupt("journal database mode mismatch"));}
+    let (_,headers)=crate::recovery::inspect_file(&mut file,mode)?;
     if !headers.iter().flatten().any(|m|*m==prev){
         return Err(Error::Corrupt("journal previous generation not authenticated"));
     }
@@ -196,7 +198,7 @@ fn selected(source:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<(Db,Journa
 /// Inspect authenticated intent and verify every reachable intended record.
 /// Source database and journal remain byte-for-byte untouched.
 pub fn inspect(source:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<JournalInspection>{
-    let (mut db,report)=selected(source.as_ref(),password,key)?;
+    let (mut db,report)=selected(source.as_ref(),password,key,crate::recovery::DatabaseMode::Raw)?;
     if db.check()?!=report.records{return Err(Error::Corrupt("journal intended count mismatch"));}
     Ok(report)
 }
@@ -206,10 +208,44 @@ pub fn inspect(source:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Res
 /// or sidecar, never automatically selects a stale generation.
 pub fn recover_raw(source:impl AsRef<Path>,destination:impl AsRef<Path>,generation:u64,password:&[u8],key:Option<&[u8;32]>,dest_password:&[u8],dest_key:Option<&[u8;32]>)->Result<JournalRecoveryReport>{
     crate::backup::require_new(destination.as_ref())?;
-    let (mut db,inspection)=selected(source.as_ref(),password,key)?;
+    let (mut db,inspection)=selected(source.as_ref(),password,key,crate::recovery::DatabaseMode::Raw)?;
     if generation!=inspection.intended_generation{return Err(Error::Invalid("explicit journal intended generation mismatch"));}
     let copy=crate::compact::recover_raw_snapshot(&mut db,destination.as_ref(),dest_password,dest_key)?;
     Ok(JournalRecoveryReport{inspection,copy})
+}
+
+/// Validate directory durability and unique link before opt-in relational creation/open.
+pub(crate) fn prepare_relational_journal(path:&Path)->Result<PathBuf>{
+    let side=sidecar_path(path)?;sync_parent(&side)?;absent(&side)?;Ok(side)
+}
+pub(crate) fn guard_relational_journal(db:&Db,path:&Path)->Result<()>{
+    if !db.file.encrypted(){return Err(Error::Invalid("journal requires encryption"));}
+    absent(path)?;link_guard(db.file.raw())?;Ok(())
+}
+pub(crate) fn sync_relational_journal_parent(path:&Path)->Result<()>{sync_parent(path)}
+
+#[derive(Clone,Copy,Debug)]
+pub struct RelJournalInspection{
+    pub previous_generation:u64,pub intended_generation:u64,pub tables:u64,pub records:u64,pub state:JournalState,
+}
+#[derive(Clone,Copy,Debug)]
+pub struct RelJournalRecoveryReport{pub inspection:RelJournalInspection,pub copy:crate::compact::EncryptedCompactReport}
+fn selected_relational(source:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<(crate::relational::RelDb,RelJournalInspection)>{
+    let (db,report)=selected(source,password,key,crate::recovery::DatabaseMode::Relational)?;
+    let mut rel=crate::relational::RelDb::from_db(db)?;
+    let (tables,records)=rel.check()?;
+    Ok((rel,RelJournalInspection{previous_generation:report.previous_generation,intended_generation:report.intended_generation,tables,records,state:report.state}))
+}
+pub fn inspect_relational(source:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<RelJournalInspection>{
+    let (_,report)=selected_relational(source.as_ref(),password,key)?;Ok(report)
+}
+pub fn recover_relational(source:impl AsRef<Path>,destination:impl AsRef<Path>,generation:u64,password:&[u8],key:Option<&[u8;32]>,dest_password:&[u8],dest_key:Option<&[u8;32]>)->Result<RelJournalRecoveryReport>{
+    crate::backup::require_new(destination.as_ref())?;
+    let (mut db,inspection)=selected_relational(source.as_ref(),password,key)?;
+    if generation!=inspection.intended_generation{return Err(Error::Invalid("explicit journal intended generation mismatch"));}
+    let copy=crate::compact::recover_relational_snapshot(&mut db,destination.as_ref(),dest_password,dest_key)?;
+    if (copy.tables,copy.records)!=(inspection.tables,inspection.records){return Err(Error::Corrupt("journal relational recovery totals mismatch"));}
+    Ok(RelJournalRecoveryReport{inspection,copy})
 }
 
 #[cfg(test)]
@@ -364,5 +400,73 @@ mod tests{
         let mut db=JournalDb::open(&p,PW,Some(&key)).unwrap();db.put(2,b"two").unwrap();
         assert_eq!(db.check().unwrap(),2);drop(db);
         assert_eq!(Db::open_encrypted(&p,PW,Some(&key)).unwrap().check().unwrap(),2);
+    }
+}
+
+#[cfg(all(test,unix))]
+mod relational_tests{
+    use super::*;
+    use crate::{relational::{RelDb,Value},sql};
+    use std::process::Command;
+    const PW:&[u8]=b"rel journal fixture password";
+    const DEST:&[u8]=b"rel restored password";
+    fn base(path:&Path)->u64{
+        let mut db=RelDb::create_encrypted_journaled(path,4096,PW,None).unwrap();
+        sql::execute_script(&mut db,"CREATE TABLE words (id UNSIGNED PRIMARY KEY, word TEXT NOT NULL, n INTEGER); INSERT INTO words VALUES(1,'base',1); CREATE UNIQUE INDEX ix_n ON words(n);",|_|Ok(())).unwrap();
+        assert_eq!(db.check().unwrap(),(1,1));
+        assert!(!sidecar_path(path).unwrap().exists());db.stats().unwrap().generation
+    }
+    fn crash(path:&Path,point:&str){
+        let r=Command::new(std::env::current_exe().unwrap()).args(["--exact","journal::relational_tests::relational_crash_child","--ignored"])
+            .env("ATOMDB_JOURNAL_TEST_CRASH",point).env("ATOMDB_REL_JOURNAL_TEST_PATH",path).current_dir(path.parent().unwrap()).status().unwrap();
+        assert!(!r.success());
+    }
+    #[test]
+    #[ignore="intentional relational journal crash child"]
+    fn relational_crash_child(){
+        let path=std::env::var_os("ATOMDB_REL_JOURNAL_TEST_PATH").unwrap();
+        let mut db=RelDb::open_encrypted_journaled(&path,PW,None).unwrap();
+        sql::execute_script(&mut db,"UPDATE words SET word='မြန်မာ SECRET fixture', n=9 WHERE id=1; INSERT INTO words VALUES(2,'new row',2);",|_|Ok(())).unwrap();
+        panic!("crash hook not triggered");
+    }
+    #[test]
+    fn relational_real_crash_recover_exact_rows_schema_and_indexes(){
+        for (stage,state) in [("before_intent",None),("after_intent",Some(JournalState::PendingHeaderPublication)),("after_header",Some(JournalState::HeaderAlreadyCommitted))]{
+            let d=tempfile::tempdir().unwrap();let src=d.path().join("source.atomdb");let previous=base(&src);
+            crash(&src,stage);let wal=sidecar_path(&src).unwrap();
+            if let Some(state)=state{
+                let old=fs::read(&src).unwrap();let intent=fs::read(&wal).unwrap();
+                assert!(!old.windows(b"SECRET fixture".len()).any(|v|v==b"SECRET fixture"));assert!(!intent.windows(b"SECRET fixture".len()).any(|v|v==b"SECRET fixture"));
+                assert!(RelDb::open_encrypted(&src,PW,None).is_err());assert!(RelDb::open_encrypted_journaled(&src,PW,None).is_err());
+                assert!(inspect(&src,PW,None).is_err());
+                let r=inspect_relational(&src,PW,None).unwrap();
+                assert_eq!((r.previous_generation,r.intended_generation,r.tables,r.records,r.state),(previous,previous+1,1,2,state));
+                let dest=d.path().join("recover.atomdb");
+                assert!(recover_relational(&src,&dest,previous,PW,None,DEST,None).is_err());assert!(!dest.exists());
+                let copy=recover_relational(&src,&dest,previous+1,PW,None,DEST,None).unwrap();assert_eq!((copy.copy.tables,copy.copy.records),(1,2));
+                let mut db=RelDb::open_encrypted(&dest,DEST,None).unwrap();assert_eq!(db.check().unwrap(),(1,2));
+                assert_eq!(db.get("words",1).unwrap().unwrap().values,vec![Value::Text("မြန်မာ SECRET fixture".into()),Value::Integer(9)]);
+                assert_eq!(db.get("words",2).unwrap().unwrap().values,vec![Value::Text("new row".into()),Value::Integer(2)]);
+                assert!(sql::execute_script(&mut db,"INSERT INTO words VALUES(3,'duplicate',9);",|_|Ok(())).is_err());drop(db);
+                assert_eq!(fs::read(&src).unwrap(),old);assert_eq!(fs::read(&wal).unwrap(),intent);
+                assert!(recover_relational(&src,&dest,previous+1,PW,None,DEST,None).is_err());
+                let mut corrupt=intent.clone();let last=corrupt.len()-1;corrupt[last]^=1;fs::write(&wal,&corrupt).unwrap();assert!(inspect_relational(&src,PW,None).is_err());
+            }else{
+                assert!(!wal.exists());let mut db=RelDb::open_encrypted_journaled(&src,PW,None).unwrap();assert_eq!(db.check().unwrap(),(1,1));
+                assert_eq!(db.get("words",1).unwrap().unwrap().values,vec![Value::Text("base".into()),Value::Integer(1)]);
+            }
+        }
+    }
+    #[test]
+    fn relational_journal_clean_commits_and_rollbacks_no_sidecar(){
+        let d=tempfile::tempdir().unwrap();let src=d.path().join("db.atomdb");base(&src);
+        let mut db=RelDb::open_encrypted_journaled(&src,PW,None).unwrap();
+        sql::execute_script(&mut db,"INSERT INTO words VALUES(2,'ok',2);",|_|Ok(())).unwrap();
+        assert!(!sidecar_path(&src).unwrap().exists());let generation=db.stats().unwrap().generation;
+        assert!(sql::execute_script(&mut db,"INSERT INTO words VALUES(3,'bad',2);",|_|Ok(())).is_err());
+        assert_eq!(db.stats().unwrap().generation,generation);
+        assert!(!sidecar_path(&src).unwrap().exists());assert_eq!(db.check().unwrap(),(1,2));
+        drop(db);let alias=d.path().join("alias.atomdb");fs::hard_link(&src,&alias).unwrap();
+        assert!(RelDb::open_encrypted_journaled(&src,PW,None).is_err());
     }
 }

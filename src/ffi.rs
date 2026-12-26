@@ -28,6 +28,7 @@ pub const POISONED:i32=9;
 pub const CREATE:u32=1;
 pub const RELATIONAL:u32=2;
 pub const ENCRYPTED:u32=4;
+pub const JOURNALED:u32=8;
 pub const NULL:u32=0;
 pub const INTEGER:u32=1;
 pub const UNSIGNED:u32=2;
@@ -190,7 +191,7 @@ pub unsafe extern "C" fn atomdb_open(
     boundary(||{
         if out.is_null(){return Err(failure(INVALID,"null output handle"));}
         unsafe{out.write(0);}
-        if flags&!(CREATE|RELATIONAL|ENCRYPTED)!=0{return Err(failure(INVALID,"unknown open flags"));}
+        if flags&!(CREATE|RELATIONAL|ENCRYPTED|JOURNALED)!=0{return Err(failure(INVALID,"unknown open flags"));}
         let path=unsafe{read_utf8(path,path_len,MAX_PATH)?};
         if path.is_empty()||path.contains('\0'){return Err(failure(INVALID,"invalid database path"));}
         let pw=unsafe{read_bytes(password,password_len,1024)?};
@@ -200,15 +201,20 @@ pub unsafe extern "C" fn atomdb_open(
         if encrypted==pw.is_empty()||(!encrypted&&secret.is_some()){return Err(failure(INVALID,"credential mode mismatch"));}
         if !create&&page_size!=0{return Err(failure(INVALID,"open requires page_size=0"));}
         let ps=if page_size==0{4096}else{page_size};
-        let db=match (relational,encrypted,create){
-            (false,false,false)=>Database::Raw(Db::open(path)?),
-            (false,false,true)=>Database::Raw(Db::create(path,ps)?),
-            (false,true,false)=>Database::Raw(Db::open_encrypted(path,pw,secret)?),
-            (false,true,true)=>Database::Raw(Db::create_encrypted(path,ps,pw,secret)?),
-            (true,false,false)=>Database::Rel(RelDb::open(path)?),
-            (true,false,true)=>Database::Rel(RelDb::create(path,ps)?),
-            (true,true,false)=>Database::Rel(RelDb::open_encrypted(path,pw,secret)?),
-            (true,true,true)=>Database::Rel(RelDb::create_encrypted(path,ps,pw,secret)?),
+        let journaled=flags&JOURNALED!=0;
+        if journaled&&(!relational||!encrypted){return Err(failure(INVALID,"journaled flag requires encrypted relational database"));}
+        let db=match (relational,encrypted,create,journaled){
+            (false,false,false,false)=>Database::Raw(Db::open(path)?),
+            (false,false,true,false)=>Database::Raw(Db::create(path,ps)?),
+            (false,true,false,false)=>Database::Raw(Db::open_encrypted(path,pw,secret)?),
+            (false,true,true,false)=>Database::Raw(Db::create_encrypted(path,ps,pw,secret)?),
+            (true,false,false,false)=>Database::Rel(RelDb::open(path)?),
+            (true,false,true,false)=>Database::Rel(RelDb::create(path,ps)?),
+            (true,true,false,false)=>Database::Rel(RelDb::open_encrypted(path,pw,secret)?),
+            (true,true,true,false)=>Database::Rel(RelDb::create_encrypted(path,ps,pw,secret)?),
+            (true,true,false,true)=>Database::Rel(RelDb::open_encrypted_journaled(path,pw,secret)?),
+            (true,true,true,true)=>Database::Rel(RelDb::create_encrypted_journaled(path,ps,pw,secret)?),
+            _=>return Err(failure(INVALID,"unsupported journal mode")),
         };
         let handle=register(db)?;
         unsafe{out.write(handle);}

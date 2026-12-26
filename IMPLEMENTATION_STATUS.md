@@ -142,3 +142,7 @@ Opt-in hybrid TLS1.3 X25519MLKEM768/AES-256-GCM with classical downgrade denied,
 ## Owner-key authorization checkpoint
 
 Verified database-pinned AUTH3 login requiring independently enrolled ML-DSA-65 key proof plus Argon2id password, strict no-password-only fallback, TLS exporter and single-use nonce, raw/relational ACL enforced. Actual 221 native release tests passed, six intentional helpers ignored; real OpenSSL PKCS#8 CLI interoperability passed. See OWNER_KEY_AUTH.md and OWNER_KEY_TEST_REPORT.md. Not yet live owner/admin user-management, certificate PQ enforcement, or complete revocation/recovery.
+
+## Relational transaction journal checkpoint
+
+Encrypted relational authenticated COW intent journal enabled through Rust, CLI, Unix C ABI/Python and dedicated server flag. Real subprocess crashes before intent, after intent and after header verified; exact schema/rows/index recovery to new file, wrong generation/mode/tamper denied, source unchanged. 224 full Linux server-pq tests passed, zero failed, seven crash-child helpers ignored. 1M encrypted records journaled insertion 10.649780s, equal file size to COW, exact values, indexes and reopen. See RELATIONAL_JOURNAL.md and RELATIONAL_JOURNAL_TEST_REPORT.md. Not full logical WAL or general MVCC.

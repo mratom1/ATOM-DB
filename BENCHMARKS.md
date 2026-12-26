@@ -122,3 +122,7 @@ See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality
 ## SQLite migration (verified, development)
 
 See MIGRATION_TEST_REPORT.md. 100,002 rows in 7.406201 s (128-row batches) and 8.759021 s (1024-row batches); 1,000,002 rows in 134.285865 s, encrypted target, two indexes, exact data comparison, full integrity and reopen checks, peak RSS 114,480 KiB. Shared tmpfs, concurrent regression load, not a raw storage benchmark. Source SHA256 unchanged.
+
+## Relational authenticated commit-intent journal
+
+See RELATIONAL_JOURNAL_TEST_REPORT.md. 1M synthetic encrypted rows, 1000-row committed batches: COW 9.980132 s and journaled 10.649780 s inserts, both 132,575,304 physical bytes with unique index; exact rows/integrity/reopen verified. Shared Linux temp storage under concurrent regression, not physical SSD durability or universal performance claim.

@@ -709,6 +709,7 @@ pub(crate) fn table_meta(m: Meta, t: &TableInfo) -> Meta {
 pub struct RelDb {
     pub(crate) db: Db,
     history_present:bool,
+    journal_path:Option<std::path::PathBuf>,
 }
 impl RelDb {
     pub fn create(path: impl AsRef<Path>, ps: u32) -> Result<Self> {
@@ -721,10 +722,25 @@ impl RelDb {
         let m=db.m;let history_present=read_history(&mut db,m)?.is_some();
         let logical=m.count.checked_sub(u64::from(history_present)).ok_or(Error::Corrupt("catalog count"))?;
         if logical>MAX_TABLES{return Err(Error::Corrupt("catalog size"));}
-        Ok(Self{db,history_present})
+        Ok(Self{db,history_present,journal_path:None})
     }
     pub fn create_encrypted(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         Self::from_db(Db::create_encrypted_mode(path,ps,REL_VERSION,password,key)?)
+    }
+    /// Opt into authenticated COW intent journal for every relational write
+    /// transaction on this opened handle. Unix only; no plaintext mode.
+    pub fn create_encrypted_journaled(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        let path=path.as_ref();let side=crate::journal::prepare_relational_journal(path)?;
+        let mut db=Self::create_encrypted(path,ps,password,key)?;
+        crate::journal::guard_relational_journal(&db.db,&side)?;
+        crate::journal::sync_relational_journal_parent(&side)?;
+        db.journal_path=Some(side);Ok(db)
+    }
+    pub fn open_encrypted_journaled(path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        let path=path.as_ref();let side=crate::journal::prepare_relational_journal(path)?;
+        let mut db=Self::open_encrypted(path,password,key)?;
+        crate::journal::guard_relational_journal(&db.db,&side)?;
+        db.journal_path=Some(side);Ok(db)
     }
     pub fn create_encrypted_rotatable(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         Self::from_db(Db::create_rotatable_mode(path,ps,REL_VERSION,password,key)?)
@@ -799,12 +815,14 @@ impl RelDb {
         Ok(())
     }
     pub fn transaction(&mut self) -> Result<RelTx<'_>> {
+        if let Some(p)=&self.journal_path{crate::journal::guard_relational_journal(&self.db,p)?;}
         let pending_history=self.history_present;
         Ok(RelTx {
             tx: self.db.transaction()?,
             failed: false,
             history_present:&mut self.history_present,
             pending_history,
+            journal_path:self.journal_path.as_deref(),
         })
     }
     pub fn check(&mut self) -> Result<(u64, u64)> {
@@ -872,6 +890,7 @@ pub struct RelTx<'a> {
     failed: bool,
     history_present:&'a mut bool,
     pending_history:bool,
+    journal_path:Option<&'a Path>,
 }
 impl RelTx<'_> {
     fn ensure(&self) -> Result<()> {
@@ -1135,7 +1154,7 @@ impl RelTx<'_> {
     }
     pub fn commit(self) -> Result<()> {
         self.ensure()?;
-        self.tx.commit()?;
+        if let Some(path)=self.journal_path{self.tx.commit_journal(path)?;}else{self.tx.commit()?;}
         *self.history_present=self.pending_history;
         Ok(())
     }

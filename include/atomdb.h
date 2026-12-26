@@ -12,7 +12,7 @@ extern "C" {
 enum atomdb_status { ATOMDB_OK=0, ATOMDB_NOT_FOUND=1, ATOMDB_INVALID=2,
  ATOMDB_IO=3, ATOMDB_CORRUPT=4, ATOMDB_EXISTS=5, ATOMDB_BUSY=6,
  ATOMDB_PANIC=7, ATOMDB_CANCELLED=8, ATOMDB_POISONED=9 };
-enum atomdb_open_flags { ATOMDB_CREATE=1, ATOMDB_RELATIONAL=2, ATOMDB_ENCRYPTED=4 };
+enum atomdb_open_flags { ATOMDB_CREATE=1, ATOMDB_RELATIONAL=2, ATOMDB_ENCRYPTED=4, ATOMDB_JOURNALED=8 };
 enum atomdb_tag { ATOMDB_NULL=0, ATOMDB_INTEGER=1, ATOMDB_UNSIGNED=2,
  ATOMDB_REAL=3, ATOMDB_BOOLEAN=4, ATOMDB_TEXT=5, ATOMDB_BLOB=6, ATOMDB_UUID=7, ATOMDB_DECIMAL=8, ATOMDB_DATE=9, ATOMDB_TIME=10, ATOMDB_TIMESTAMP=11, ATOMDB_JSON=12 };
 enum atomdb_event_kind { ATOMDB_COLUMNS=1, ATOMDB_ROW=2, ATOMDB_AFFECTED=3, ATOMDB_TRANSACTION=4 };
@@ -38,7 +38,8 @@ uint32_t atomdb_abi_version(void);
 size_t atomdb_last_error(uint8_t *out,size_t capacity);
 /* Create with page size 0 (default 4096) or supported page size.
  * Open existing requires page_size=0. Encryption requires password and
- * optional exact 32-byte key; plaintext requires empty password/key. */
+ * optional exact 32-byte key; plaintext requires empty password/key.
+ * JOURNALED requires RELATIONAL + ENCRYPTED; supported Unix platforms only. */
 int32_t atomdb_open(const uint8_t *path,size_t path_len,uint32_t flags,uint32_t page_size,
  const uint8_t *password,size_t password_len,const uint8_t *key,size_t key_len,atomdb_handle *out);
 /* Consistent authenticated archive; restore verifies before publishing a new

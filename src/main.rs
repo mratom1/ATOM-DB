@@ -154,7 +154,7 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
     let cmd = arg(a, 1)?;
     if cmd == "help" || cmd == "--help" {
         println!(
-            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrotatable-create FILE [PAGE_SIZE]\nrel-rotatable-create FILE [PAGE_SIZE]\ncredential-status FILE\nrel-credential-status FILE\nrotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrel-rotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-rotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncredential-inspect FILE\ncredential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-credential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\njournal-create FILE [PAGE_SIZE]\njournal-put FILE KEY UTF8_VALUE\njournal-delete FILE KEY\njournal-inspect FILE\njournal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nanchor-capture FILE\nrel-anchor-capture FILE\nanchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\nrel-anchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
+            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrotatable-create FILE [PAGE_SIZE]\nrel-rotatable-create FILE [PAGE_SIZE]\ncredential-status FILE\nrel-credential-status FILE\nrotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrel-rotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-rotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncredential-inspect FILE\ncredential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-credential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\njournal-create FILE [PAGE_SIZE]\njournal-put FILE KEY UTF8_VALUE\njournal-delete FILE KEY\njournal-inspect FILE\njournal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-journal-create FILE [PAGE_SIZE]\nrel-journal-sql FILE SQL_SCRIPT\nrel-journal-sql-file FILE SCRIPT_PATH\nrel-journal-inspect FILE\nrel-journal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nanchor-capture FILE\nrel-anchor-capture FILE\nanchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\nrel-anchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
         );
         return Ok(());
     }
@@ -228,6 +228,24 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
             let out=Secrets::read(arg(a,7)?,a.get(8).map(String::as_str))?;
             let r=if cmd=="credential-recover"{atomdb::rotation::recover_raw(file,dest,slot,credential,data,&s.password,s.key(),&out.password,out.key())?}else{atomdb::rotation::recover_relational(file,dest,slot,credential,data,&s.password,s.key(),&out.password,out.key())?};
             println!("verified NEW encrypted rotatable recovery; slot={} credential_generation={} data_generation={} records={}; possible later loss; source unchanged",r.selected_slot,r.selected_credential_generation,r.selected_data_generation,r.copy.records);
+        }
+        "rel-journal-create" => {
+            let s=live.ok_or(invalid("encrypted prefix required"))?;
+            let ps=a.get(3).map(|v|v.parse::<u32>().map_err(|_|invalid("invalid page size"))).transpose()?.unwrap_or(4096);
+            let _db=atomdb::relational::RelDb::create_encrypted_journaled(file,ps,&s.password,s.key())?;
+            println!("created encrypted relational journal-capable database; opt in per opened handle");
+        }
+        "rel-journal-inspect" => {
+            let s=live.ok_or(invalid("encrypted prefix required"))?;
+            let r=atomdb::journal::inspect_relational(file,&s.password,s.key())?;
+            println!("previous_generation={} intended_generation={} tables={} records={} state={:?}",r.previous_generation,r.intended_generation,r.tables,r.records,r.state);
+        }
+        "rel-journal-recover" => {
+            let s=live.ok_or(invalid("encrypted prefix required"))?;
+            let dest=arg(a,3)?;let generation=num(a.get(4))?;
+            let output=Secrets::read(arg(a,5)?,a.get(6).map(String::as_str))?;
+            let r=atomdb::journal::recover_relational(file,dest,generation,&s.password,s.key(),&output.password,output.key())?;
+            println!("recovered intended generation={} exact tables={} records={} into NEW encrypted file; source and journal unchanged",r.inspection.intended_generation,r.copy.tables,r.copy.records);
         }
         "journal-create" => {
             let s=live.ok_or(invalid("encrypted prefix required"))?;
@@ -330,10 +348,13 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
             let (t, r) = db.check()?;
             println!("verified_tables={t} verified_rows={r}");
         }
-        "sql" | "sql-file" => {
+        "sql" | "sql-file" | "rel-journal-sql" | "rel-journal-sql-file" => {
             use std::io::Read;
-            let mut db = open_rel(file)?;
-            let script = if cmd == "sql" {
+            let mut db=if matches!(cmd,"rel-journal-sql"|"rel-journal-sql-file"){
+                let s=live.ok_or(invalid("encrypted prefix required"))?;
+                atomdb::relational::RelDb::open_encrypted_journaled(file,&s.password,s.key())?
+            }else{open_rel(file)?};
+            let script = if matches!(cmd,"sql"|"rel-journal-sql") {
                 arg(a, 3)?.to_owned()
             } else {
                 let mut text = String::new();

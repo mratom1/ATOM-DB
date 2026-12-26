@@ -220,3 +220,17 @@ fn native_read_only_gate_rejects_writes_scripts_and_owner_plaintext_bypass(){
  for q in ["INSERT INTO t VALUES(2,'no')","UPDATE t SET v='no' WHERE id=1","DELETE FROM t WHERE id=1","DROP TABLE t","ALTER TABLE t ADD COLUMN n INTEGER","SELECT id FROM t; DELETE FROM t WHERE id=1"]{assert_eq!(ro(q),INVALID,"{q}");}
  let(mut tables,mut records)=(0,0);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!((tables,records),(1,1));assert_eq!(atomdb_close(h),OK);
 }
+
+#[cfg(unix)]
+#[test]
+fn encrypted_relational_journal_opt_in_abi_and_reopen(){
+ let dir=tempfile::tempdir().unwrap();let path=dir.path().join("rel-journal.atomdb");let p=path.to_str().unwrap();
+ assert_eq!(open(p,CREATE|RELATIONAL|JOURNALED,b"",b"").0,INVALID);assert!(!path.exists());
+ let (rc,h)=open(p,CREATE|RELATIONAL|ENCRYPTED|JOURNALED,b"fixture",b"");assert_eq!(rc,OK);
+ assert_eq!(sql(h,"CREATE TABLE t (id UNSIGNED PRIMARY KEY, v TEXT); INSERT INTO t VALUES(1,'မြန်မာ');", &[], None, ptr::null_mut()),OK);
+ assert!(!atomdb::journal::sidecar_path(&path).unwrap().exists());
+ assert_eq!(atomdb_close(h),OK);
+ let (rc,h)=open(p,RELATIONAL|ENCRYPTED|JOURNALED,b"fixture",b"");assert_eq!(rc,OK);
+ let mut tables=0u64;let mut records=0u64;
+ assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!((tables,records),(1,1));assert_eq!(atomdb_close(h),OK);
+}
