@@ -1,9 +1,10 @@
 //! Bounded point-key optimistic transactions over retained immutable COW snapshots.
 //! The commit lock validates every exposed point read, including absent and blind
 //! write keys, then applies the staged mutations atomically on the current root.
-//! Range/predicate/DDL transactions must use whole-generation validation instead.
-use super::{locked,valid_snapshot,RawSnapshot,RelSnapshot,SharedDb,SharedRelDb};
-use crate::{Db,Error,Result,MAX_VALUE,relational::{self,Row,TableInfo}};
+//! Opt-in bounded inclusive primary-key range reads validate exact old/current rows.
+//! Arbitrary SQL predicates and DDL still use whole-generation validation.
+use super::{batch,locked,valid_snapshot,RawSnapshot,RelSnapshot,SharedDb,SharedRelDb};
+use crate::{Db,Error,Meta,Result,MAX_VALUE,relational::{self,Row,TableInfo}};
 use std::{collections::{BTreeMap,BTreeSet},sync::{Arc,Mutex}};
 use zeroize::Zeroizing;
 
@@ -28,9 +29,70 @@ impl PointLimits {
         Ok(self)
     }
 }
+/// Independent cumulative budget for complete inclusive primary-key reads.
+#[derive(Clone,Copy,Debug)]
+pub struct RangeLimits {pub max_ranges:usize,pub max_rows:usize,pub max_read_bytes:usize}
+impl Default for RangeLimits{
+    fn default()->Self{Self{max_ranges:16,max_rows:16_384,max_read_bytes:16*1024*1024}}
+}
+impl RangeLimits{
+    fn validate(self)->Result<Self>{
+        if self.max_ranges==0||self.max_ranges>64||self.max_rows==0||self.max_rows>65_536||
+            self.max_read_bytes==0||self.max_read_bytes>MAX_BYTES{
+            return Err(Error::Invalid("range transaction resource limits"));
+        }
+        Ok(self)
+    }
+}
+struct RangeBudget{limits:RangeLimits,rows:usize,bytes:usize}
+impl RangeBudget{
+    fn new(limits:RangeLimits)->Self{Self{limits,rows:0,bytes:0}}
+    fn start(&self,n:usize,low:u64,high:u64)->Result<()>{
+        if low>high||n>=self.limits.max_ranges{return Err(Error::Invalid("range transaction bounds or descriptor budget"));}
+        Ok(())
+    }
+    fn row(&mut self,size:usize)->Result<()>{
+        let rows=self.rows.checked_add(1).filter(|r|*r<=self.limits.max_rows).ok_or(Error::Invalid("range transaction cumulative row budget"))?;
+        let bytes=self.bytes.checked_add(size).filter(|b|*b<=self.limits.max_read_bytes).ok_or(Error::Invalid("range transaction cumulative read byte budget"))?;
+        self.rows=rows;self.bytes=bytes;Ok(())
+    }
+}
+type RawRows=BTreeMap<u64,Zeroizing<Vec<u8>>>;
+// Materialize a complete bounded read. The storage batch is independently
+// bounded by 256 rows/16 MiB; no callback runs under owner lock.
+fn materialize_range(low:u64,high:u64,budget:&mut RangeBudget,mut read:impl FnMut(u64,u64)->Result<Vec<(u64,Vec<u8>)>>)->Result<RawRows>{
+    let mut result=BTreeMap::new();let mut next=Some(low);
+    while let Some(start)=next{
+        if start>high{break;}
+        let rows=read(start,high)?;
+        if rows.is_empty(){break;}
+        next=rows.last().and_then(|(k,_)|k.checked_add(1));
+        for (key,value) in rows{
+            let value=Zeroizing::new(value);budget.row(value.len())?;
+            if result.insert(key,value).is_some(){return Err(Error::Corrupt("range duplicate key"));}
+        }
+    }
+    Ok(result)
+}
+/// Exact comparison under the commit lock. If equal, the next page begins at
+/// the same key; if unequal, reject before writing (including gaps/phantoms).
+/// At most the already-bounded snapshot interval plus one native batch.
+fn same_range(db:&mut Db,before:Meta,after:Meta,low:u64,high:u64)->Result<bool>{
+    let mut next=Some(low);
+    while let Some(start)=next{
+        if start>high{break;}
+        let a=batch(db,before,start,high)?;
+        let b=batch(db,after,start,high)?;
+        if a!=b{return Ok(false);}
+        if a.is_empty(){break;}
+        next=a.last().and_then(|(k,_)|k.checked_add(1));
+    }
+    Ok(true)
+}
+
 /// Aggregate reservation profile shared by every clone of one database owner.
-/// Reserve the requested per-transaction write budget on begin, not after
-/// allocation. It does not include regular snapshots or engine page/cache RAM.
+/// Reserve the requested per-transaction write budget, plus the optional
+/// range read-byte budget, on begin, not after allocation. It does not include regular snapshots or engine page/cache RAM.
 #[derive(Clone,Copy,Debug)]
 pub struct PointOwnerLimits { pub max_transactions:usize, pub max_reserved_write_bytes:usize }
 impl Default for PointOwnerLimits {
@@ -85,12 +147,20 @@ fn check_ops(n:usize,limit:usize)->Result<()>{
 pub struct RawPointTransaction{
     base:RawSnapshot, _lease:PointPermit, limits:PointLimits, observed:BTreeSet<u64>,
     writes:BTreeMap<u64,Option<Zeroizing<Vec<u8>>>>,used:usize,ops:usize,failed:bool,
+    range_budget:Option<RangeBudget>,ranges:Vec<(u64,u64)>,
 }
 impl SharedDb {
     pub fn begin_points(&self,limits:PointLimits)->Result<RawPointTransaction>{
+        self.begin_raw_with_ranges(limits,None)
+    }
+    pub fn begin_ranges(&self,points:PointLimits,ranges:RangeLimits)->Result<RawPointTransaction>{
+        self.begin_raw_with_ranges(points,Some(ranges.validate()?))
+    }
+    fn begin_raw_with_ranges(&self,limits:PointLimits,ranges:Option<RangeLimits>)->Result<RawPointTransaction>{
         let limits=limits.validate()?;
-        let permit=self.points.reserve(limits.max_write_bytes)?;
-        Ok(RawPointTransaction{base:self.snapshot()?,_lease:permit,limits,observed:BTreeSet::new(),writes:BTreeMap::new(),used:0,ops:0,failed:false})
+        let bytes=limits.max_write_bytes.checked_add(ranges.map_or(0,|r|r.max_read_bytes)).ok_or(Error::Invalid("range reservation overflow"))?;
+        let permit=self.points.reserve(bytes)?;
+        Ok(RawPointTransaction{base:self.snapshot()?,_lease:permit,limits,observed:BTreeSet::new(),writes:BTreeMap::new(),used:0,ops:0,failed:false,range_budget:ranges.map(RangeBudget::new),ranges:Vec::new()})
     }
 }
 impl RawPointTransaction {
@@ -110,6 +180,25 @@ impl RawPointTransaction {
     }
     pub fn get(&mut self,key:u64)->Result<Option<Vec<u8>>>{
         let result=self.get_inner(key);if result.is_err(){self.failed=true;}result
+    }
+    /// Complete ordered inclusive primary-key range with read-your-writes.
+    /// No partial result is returned on error; the transaction then fails.
+    pub fn read_range(&mut self,low:u64,high:u64)->Result<Vec<(u64,Vec<u8>)>>{
+        let result=(||{
+            ensure(self.failed)?;
+            let budget=self.range_budget.as_mut().ok_or(Error::Invalid("begin_ranges required"))?;
+            budget.start(self.ranges.len(),low,high)?;
+            let mut rows=materialize_range(low,high,budget,|a,b|{
+                locked(&self.base.owner,|db|batch(db,self.base.m,a,b))
+            })?;
+            for (key,value) in self.writes.range(low..=high){
+                budget.row(value.as_ref().map_or(0,|v|v.len()))?;
+                match value{Some(v)=>{rows.insert(*key,Zeroizing::new(v.to_vec()));},None=>{rows.remove(key);}}
+            }
+            self.ranges.push((low,high));
+            Ok(rows.into_iter().map(|(k,mut v)|(k,std::mem::take(&mut *v))).collect())
+        })();
+        if result.is_err(){self.failed=true;}result
     }
     fn stage(&mut self,key:u64,value:Option<&[u8]>)->Result<()>{
         self.observe(key)?;
@@ -136,6 +225,9 @@ impl RawPointTransaction {
             if current.generation!=self.base.m.generation{
                 for key in self.observed{
                     if db.get_at(self.base.m,key)?!=db.get_at(current,key)?{return Ok(PointCommit::Conflict);}
+                }
+                for (low,high) in self.ranges{
+                    if !same_range(db,self.base.m,current,low,high)?{return Ok(PointCommit::Conflict);}
                 }
             }
             if !self.writes.is_empty(){
@@ -167,16 +259,25 @@ type Point=(String,u64);
 
 /// Relational explicit-primary-ID point transactions. Stages a bounded ordered
 /// log to preserve FK and uniqueness ordering rather than collapsing DML.
-/// No predicate reads, generated IDs, DDL or unconstrained raw SQL are exposed.
+/// Only explicit primary-key intervals are supported; no arbitrary SQL
+/// predicates, generated IDs or schema DDL are exposed.
 pub struct RelPointTransaction{
     base:RelSnapshot,_lease:PointPermit,limits:PointLimits,observed:BTreeSet<Point>,
     latest:BTreeMap<Point,usize>,ops:Vec<Op>,used:usize,failed:bool,
+    range_budget:Option<RangeBudget>,ranges:Vec<(String,u64,u64)>,
 }
 impl SharedRelDb {
     pub fn begin_points(&self,limits:PointLimits)->Result<RelPointTransaction>{
+        self.begin_rel_with_ranges(limits,None)
+    }
+    pub fn begin_ranges(&self,points:PointLimits,ranges:RangeLimits)->Result<RelPointTransaction>{
+        self.begin_rel_with_ranges(points,Some(ranges.validate()?))
+    }
+    fn begin_rel_with_ranges(&self,limits:PointLimits,ranges:Option<RangeLimits>)->Result<RelPointTransaction>{
         let limits=limits.validate()?;
-        let permit=self.points.reserve(limits.max_write_bytes)?;
-        Ok(RelPointTransaction{base:self.snapshot()?,_lease:permit,limits,observed:BTreeSet::new(),latest:BTreeMap::new(),ops:Vec::new(),used:0,failed:false})
+        let bytes=limits.max_write_bytes.checked_add(ranges.map_or(0,|r|r.max_read_bytes)).ok_or(Error::Invalid("range reservation overflow"))?;
+        let permit=self.points.reserve(bytes)?;
+        Ok(RelPointTransaction{base:self.snapshot()?,_lease:permit,limits,observed:BTreeSet::new(),latest:BTreeMap::new(),ops:Vec::new(),used:0,failed:false,range_budget:ranges.map(RangeBudget::new),ranges:Vec::new()})
     }
 }
 impl RelPointTransaction{
@@ -206,6 +307,36 @@ impl RelPointTransaction{
     }
     pub fn get(&mut self,name:&str,id:u64)->Result<Option<Row>>{
         let result=self.get_inner(name,id);if result.is_err(){self.failed=true;}result
+    }
+    /// Complete ordered inclusive primary-key interval on the captured
+    /// table, including all staged inserts/updates/deletes.
+    pub fn read_range(&mut self,name:&str,low:u64,high:u64)->Result<Vec<Row>>{
+        let result=(||{
+            ensure(self.failed)?;
+            let budget=self.range_budget.as_mut().ok_or(Error::Invalid("begin_ranges required"))?;
+            budget.start(self.ranges.len(),low,high)?;
+            let table=self.base.table(name)?;
+            let meta=relational::table_meta(self.base.m,&table);
+            let encoded=materialize_range(low,high,budget,|a,b|{
+                locked(&self.base.owner,|db|batch(&mut db.db,meta,a,b))
+            })?;
+            // Base rows must retain the existing snapshot corruption checks
+            // (CHECK constraints and the captured AUTOINCREMENT high-water).
+            // Staged explicit IDs may legitimately advance that watermark.
+            let mut rows=BTreeMap::new();
+            for (id,v) in encoded{
+                rows.insert(id,relational::decode_checked_row(&table,id,&v)?);
+            }
+            for ((_,id),idx) in self.latest.range((table.name.clone(),low)..=(table.name.clone(),high)){
+                let op=&self.ops[*idx];
+                budget.row(op.bytes.len())?;
+                if matches!(op.kind,Kind::Delete){rows.remove(id);}
+                else{rows.insert(*id,relational::decode_row(&table.schema,*id,&op.bytes)?);}
+            }
+            self.ranges.push((table.name,low,high));
+            Ok(rows.into_values().collect())
+        })();
+        if result.is_err(){self.failed=true;}result
     }
     fn stage(&mut self,table:TableInfo,id:u64,kind:Kind,row:Option<Row>)->Result<()>{
         check_ops(self.ops.len(),self.limits.max_operations)?;
@@ -250,6 +381,16 @@ impl RelPointTransaction{
                     let old=db.db.get_at(relational::table_meta(self.base.m,before),id)?;
                     let new=db.db.get_at(relational::table_meta(current,after),id)?;
                     if old!=new{return Ok(PointCommit::Conflict);}
+                }
+                for (name,low,high) in self.ranges{
+                    let before=relational::lookup(&mut db.db,self.base.m,&name)?;
+                    let after=match relational::lookup(&mut db.db,current,&name){
+                        Ok(t)=>t,Err(Error::NotFound)=>return Ok(PointCommit::Conflict),Err(e)=>return Err(e),
+                    };
+                    if !same_schema(&before,&after){return Ok(PointCommit::Conflict);}
+                    if !same_range(&mut db.db,relational::table_meta(self.base.m,&before),relational::table_meta(current,&after),low,high)?{
+                        return Ok(PointCommit::Conflict);
+                    }
                 }
             }
             if !self.ops.is_empty(){

@@ -106,3 +106,5 @@ See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality
 Experimental signed static raw partition ownership: [SIGNED_STATIC_TOPOLOGY.md](SIGNED_STATIC_TOPOLOGY.md) and [QA report](SIGNED_STATIC_TOPOLOGY_TEST_REPORT.md).
 
 Authenticated recorded-time archive selection and recovery: [RECORDED_TIME_PITR.md](RECORDED_TIME_PITR.md).
+
+Bounded primary-key range MVCC and phantom validation: [MVCC_RANGE_TRANSACTIONS.md](MVCC_RANGE_TRANSACTIONS.md).

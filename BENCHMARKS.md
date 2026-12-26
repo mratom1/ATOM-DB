@@ -168,3 +168,13 @@ values, 4KiB pages, encrypted journal and archive), selection 0.988166 s,
 historical restore 8.583761 s, current restore 7.943447 s, peak RSS
 75,288 KiB. See [RECORDED_TIME_PITR_TEST_REPORT.md](RECORDED_TIME_PITR_TEST_REPORT.md)
 for actual host, workload and caveats. 100M/1B recorded-time restore unexecuted.
+
+## Exact primary-key range MVCC benchmark
+
+Real encrypted 100k, 1M and 10M datasets, 800 synchronized disjoint
+range/write attempts per mode. Range validation committed 800/800 with
+zero conflict versus 100/800 whole-generation, 12,800 vs 1,600
+actual updates; exact data reopened and checked in both modes. At 10M
+range update stage 1.258735s, baseline 0.278746s; full range verification
+4.916507s, peak child RSS 74,796 KiB. This is conflict reduction, not
+8x throughput. See [MVCC_RANGE_TRANSACTIONS_TEST_REPORT.md](MVCC_RANGE_TRANSACTIONS_TEST_REPORT.md).

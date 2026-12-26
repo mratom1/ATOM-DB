@@ -9,7 +9,7 @@ Tracking the user's 21-section ATOM DB master specification. Mark features only 
 | 2 | Real CRUD/slotted pages/overflow, bounded traversal and bulk load, persistent open; page cache, sorted bulk, logical streaming IO and transaction-local staging implemented; offline raw plaintext and encrypted raw/relational copy-compaction implemented; add online free-space tracking and migration | Partial implemented |
 | 3 | Persistent B+ tree, secondary, hash, unique/composite/covering/range/partial/full-text indexes; cost and integrity tests | Persistent B+ and numeric, text/UUID/Decimal/JSON hash equality, composite exact tuple, scoped covering/partial and full-text indexes implemented; ordered composite/text and cost optimizer pending |
 | 4 | SQL tokenizer/parser, AST, semantics, catalog, typed rows incl JSON, query optimizer, external sort/hash spills, prepared queries, streaming cancellation | Typed catalog, constraints, schema evolution, prepared queries, bounded join, aggregate, encrypted sort, OFFSET, EXPLAIN ANALYZE and explicit remote atomic batch implemented; generalized SQL and cost planner incomplete |
-| 5 | WAL, MVCC, ACID, savepoints, isolation, multi-reader/writer, deadlock/timeouts, checkpoints, crash and power fault matrix | COW atomic scripts, savepoints, authenticated Unix raw/relational intent journal, immutable snapshots, optimistic generation validation and exact point-level read/write-set validation, generation- and recorded-time-addressed authenticated physical page archive; full logical WAL/continuous PITR, version GC, advanced predicate isolation, portable recovery pending |
+| 5 | WAL, MVCC, ACID, savepoints, isolation, multi-reader/writer, deadlock/timeouts, checkpoints, crash and power fault matrix | COW atomic scripts, savepoints, authenticated Unix raw/relational intent journal, immutable snapshots, optimistic generation validation and exact point-level read/write-set and primary-key range phantom validation, generation- and recorded-time-addressed authenticated physical page archive; full logical WAL/continuous PITR, version GC, advanced predicate isolation, portable recovery pending |
 | 6 | Audited AEAD, KDF, keys/password/key files, encrypted logs and backup; RBAC/rate limits/TLS/audit; malformed-file fuzzing | AEAD live/backup, encrypted intents, KEK rewrap and verified fresh-DEK copy; TLS/RBAC, ML-DSA account keys, staged key lifecycle, strict ML-DSA TLS certificate profile, managed quiesced DEK cutover and authenticated journal recovery, durable live account activation, coverage fuzz; nonblocking live DEK rotation, HSM, independent audit pending |
 | 7 | C ABI + Dart FFI/JNI/other SDKs (Rust, Kotlin/Java, C/C++, Python, JS/TS, .NET, Go, optional WASM) | Rust/C, Dart/JNI, Python/Go/Node/.NET scoped wrappers and Linux installables; broader typed/async, all-platform packages pending |
 | 8 | Independent multiclient server, authenticated bounded protocol, cursor/cancel, pool, resource profiles, backup/restore/monitoring | Opt-in Rust raw/relational TLS, table-ID ACL, prepared single/batch, bounded requests; trusted local live AUTH3 reload and durable activation verified; pooling, remote role/account administration and operational admin pending |
@@ -109,3 +109,11 @@ archives remain generation-only and writable without conversion. See
 [RECORDED_TIME_PITR.md](RECORDED_TIME_PITR.md) for API, CLI and limitations.
 This is still physical COW redo, not a complete logical WAL or independently
 trusted timing service.
+
+## Exact bounded primary-key range MVCC
+
+Native Rust `begin_ranges/read_range` validates original inclusive raw and
+relational primary-key intervals, including empty gaps, exact row bytes,
+read-your-writes, and stable table descriptors before staged publication.
+See [MVCC_RANGE_TRANSACTIONS.md](MVCC_RANGE_TRANSACTIONS.md). General SQL
+predicate MVCC, old-version GC and distributed transactions remain open.

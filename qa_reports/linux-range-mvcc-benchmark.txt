@@ -1,0 +1,9 @@
+{"mode":"whole-generation","records":100000,"workers":8,"waves":100,"range_rows":32,"attempts":800,"committed":100,"conflicts":700,"changed_rows":1600,"bulk_s":0.030580,"update_stage_s":0.213535,"exact_reopen_check_s":0.162151,"physical_bytes":10397864,"exact":true}
+{"mode":"exact-range","records":100000,"workers":8,"waves":100,"range_rows":32,"attempts":800,"committed":800,"conflicts":0,"changed_rows":12800,"bulk_s":0.030727,"update_stage_s":1.520282,"exact_reopen_check_s":0.215843,"physical_bytes":19985112,"exact":true}
+records=100000 peak_child_rss_kib=74220 elapsed_s=2.420603
+{"mode":"whole-generation","records":1000000,"workers":8,"waves":100,"range_rows":32,"attempts":800,"committed":100,"conflicts":700,"changed_rows":1600,"bulk_s":0.299309,"update_stage_s":0.276466,"exact_reopen_check_s":0.615523,"physical_bytes":91633040,"exact":true}
+{"mode":"exact-range","records":1000000,"workers":8,"waves":100,"range_rows":32,"attempts":800,"committed":800,"conflicts":0,"changed_rows":12800,"bulk_s":0.292564,"update_stage_s":1.207345,"exact_reopen_check_s":0.559180,"physical_bytes":101228560,"exact":true}
+records=1000000 peak_child_rss_kib=74976 elapsed_s=3.523799
+{"mode":"whole-generation","records":10000000,"workers":8,"waves":100,"range_rows":32,"attempts":800,"committed":100,"conflicts":700,"changed_rows":1600,"bulk_s":3.577592,"update_stage_s":0.278746,"exact_reopen_check_s":4.815494,"physical_bytes":904497664,"exact":true}
+{"mode":"exact-range","records":10000000,"workers":8,"waves":100,"range_rows":32,"attempts":800,"committed":800,"conflicts":0,"changed_rows":12800,"bulk_s":5.303973,"update_stage_s":1.258735,"exact_reopen_check_s":4.916507,"physical_bytes":916942888,"exact":true}
+records=10000000 peak_child_rss_kib=74796 elapsed_s=20.521793

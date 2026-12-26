@@ -277,4 +277,4 @@ impl RelSnapshot{
 
 #[path="mvcc_points.rs"]
 mod mvcc_points;
-pub use mvcc_points::{PointLimits,PointOwnerLimits,PointCommit,RawPointTransaction,RelPointTransaction};
+pub use mvcc_points::{PointLimits,RangeLimits,PointOwnerLimits,PointCommit,RawPointTransaction,RelPointTransaction};

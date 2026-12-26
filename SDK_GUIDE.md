@@ -107,3 +107,11 @@ archives remain generation-only and writable without conversion. See
 [RECORDED_TIME_PITR.md](RECORDED_TIME_PITR.md) for API, CLI and limitations.
 This is still physical COW redo, not a complete logical WAL or independently
 trusted timing service.
+
+## Exact bounded primary-key range MVCC
+
+Native Rust `begin_ranges/read_range` validates original inclusive raw and
+relational primary-key intervals, including empty gaps, exact row bytes,
+read-your-writes, and stable table descriptors before staged publication.
+See [MVCC_RANGE_TRANSACTIONS.md](MVCC_RANGE_TRANSACTIONS.md). General SQL
+predicate MVCC, old-version GC and distributed transactions remain open.
