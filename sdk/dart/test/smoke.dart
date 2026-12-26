@@ -121,6 +121,14 @@ void main(List<String> args) {
     final decimalEvents=<AtomEvent>[];
     expect(db.sql('SELECT money FROM terms',visit:(e){decimalEvents.add(e);return true;}),'decimal query');
     expect(decimalEvents.singleWhere((e)=>e.kind==AtomEventKind.row).values.single==decimal,'decimal bytes');
+    final day=AtomDate(-1),clock=AtomTime(86399999999),stamp=AtomTimestamp(-1);
+    expect(db.sql('ALTER TABLE terms ADD COLUMN day DATE; ALTER TABLE terms ADD COLUMN clock TIME; ALTER TABLE terms ADD COLUMN stamp TIMESTAMP'),'temporal columns');
+    expect(db.sql('UPDATE terms SET day=?,clock=?,stamp=? WHERE id=?',params:[day,clock,stamp,AtomUnsigned(max)]),'temporal bindings');
+    final temporalEvents=<AtomEvent>[];
+    expect(db.sql('SELECT day,clock,stamp FROM terms',visit:(e){temporalEvents.add(e);return true;}),'temporal query');
+    final temporal=temporalEvents.singleWhere((e)=>e.kind==AtomEventKind.row).values;
+    expect(temporal[0]==day&&temporal[1]==clock&&temporal[2]==stamp,'exact temporal values');
+
 
 
     expect(

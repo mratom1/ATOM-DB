@@ -305,3 +305,17 @@ fn actual_tls_decimal_exact_value_and_hash_route(){
  denied(&mut reader,"SELECT money FROM private_data",&[]);
  drop(reader);drop(writer);f.shutdown();
 }
+
+#[test]
+fn actual_tls_temporal_typed_roundtrip_negative_epoch(){
+ use atomdb::relational::{Date,Time,Timestamp};
+ let mut f=Fixture::new();
+ f.db.sql("ALTER TABLE public_data ADD COLUMN day DATE; ALTER TABLE public_data ADD COLUMN clock TIME; ALTER TABLE public_data ADD COLUMN stamp TIMESTAMP; CREATE INDEX ix_stamp ON public_data(stamp);",|_|Ok(())).unwrap();
+ let mut writer=f.client("writer",WRITE);let mut reader=f.client("reader",READ);
+ let values=vec![Value::Date(Date::new(-1).unwrap()),Value::Time(Time::new(86_399_999_999).unwrap()),Value::Timestamp(Timestamp::new(-1).unwrap())];
+ assert_eq!(execute(&mut writer,"UPDATE public_data SET day=?,clock=?,stamp=? WHERE id=0",&values).0,server::OK);
+ let (status,events)=execute(&mut reader,"SELECT day,clock,stamp FROM public_data WHERE stamp=?",&[values[2].clone()]);
+ assert_eq!(status,server::OK);assert_eq!(events.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,values);
+ invalid(&mut writer,"UPDATE public_data SET stamp=? WHERE id=0",&[Value::Integer(-1)]);
+ denied(&mut reader,"SELECT stamp FROM private_data",&[]);drop(reader);drop(writer);f.shutdown();
+}

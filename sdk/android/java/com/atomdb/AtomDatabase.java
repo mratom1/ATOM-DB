@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets;
 
 /** Synchronous native ATOM DB embedded binding. Close explicitly. */
 public final class AtomDatabase implements AutoCloseable {
-    public static final int NULL=0, INTEGER=1, UNSIGNED=2, REAL=3, BOOLEAN=4, TEXT=5, BLOB=6, UUID=7, DECIMAL=8;
+    public static final int NULL=0, INTEGER=1, UNSIGNED=2, REAL=3, BOOLEAN=4, TEXT=5, BLOB=6, UUID=7, DECIMAL=8, DATE=9, TIME=10, TIMESTAMP=11;
     public static final int COLUMNS=1, ROW=2, AFFECTED=3, TRANSACTION=4;
     private static final BigInteger U64_MAX=BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
     static {
@@ -54,6 +54,12 @@ public final class AtomDatabase implements AutoCloseable {
             for(int i=0;i<big.length;i++)little[i]=big[big.length-1-i];
             little[16]=(byte)d.scale();return new Value(DECIMAL,0,0,little);
         }
+        public static Value dateDays(int days){if(days< -719162||days>2932896)throw new IllegalArgumentException("DATE outside 0001..9999");return new Value(DATE,days,0,null);}
+        public static Value timeMicros(long micros){if(micros<0||micros>=86400000000L)throw new IllegalArgumentException("TIME outside day");return new Value(TIME,micros,0,null);}
+        public static Value timestampMicros(long micros){if(micros< -62135596800000000L||micros>253402300799999999L)throw new IllegalArgumentException("TIMESTAMP outside 0001..9999");return new Value(TIMESTAMP,micros,0,null);}
+        public int asDateDays(){if(tag!=DATE)throw new IllegalStateException("not DATE");return Math.toIntExact(bits);}
+        public long asTimeMicros(){if(tag!=TIME)throw new IllegalStateException("not TIME");return bits;}
+        public long asTimestampMicros(){if(tag!=TIMESTAMP)throw new IllegalStateException("not TIMESTAMP");return bits;}
         public BigDecimal asDecimal(){
             if(tag!=DECIMAL||bytes==null||bytes.length!=17||Byte.toUnsignedInt(bytes[16])>38)throw new IllegalStateException("not DECIMAL");
             byte[] big=new byte[16];for(int i=0;i<16;i++)big[i]=bytes[15-i];

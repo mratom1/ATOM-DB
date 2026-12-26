@@ -44,7 +44,7 @@ impl TableConstraints{
             normalize(v);
             if matches!(v,Value::Null){return Err(Error::Invalid("CHECK constant must be nonnull"));}
             let c=schema.columns.get(*col as usize).ok_or(Error::Invalid("CHECK column"))?;
-            if *op!=CheckOp::Eq&&!matches!(c.data_type,Type::Integer|Type::Unsigned|Type::Real|Type::Decimal){return Err(Error::Invalid("CHECK range requires numeric column"));}
+            if *op!=CheckOp::Eq&&!matches!(c.data_type,Type::Integer|Type::Unsigned|Type::Real|Type::Decimal|Type::Date|Type::Time|Type::Timestamp){return Err(Error::Invalid("CHECK range requires numeric column"));}
             packed.push((*col,*op,scalar(schema,*col,v)?,v.clone()));
         }
         packed.sort_by(|a,b|(&a.0,&a.1,&a.2).cmp(&(&b.0,&b.1,&b.2)));
@@ -62,7 +62,7 @@ impl TableConstraints{
             let v=values.get(*col as usize).ok_or(Error::Invalid("CHECK column missing"))?;
             if matches!(v,Value::Null){continue;} // SQL CHECK UNKNOWN passes; NOT NULL separate.
             let passed=if *op==CheckOp::Eq{v==expected}else{
-                let ord=match (v,expected){(Value::Integer(a),Value::Integer(b))=>Some(a.cmp(b)),(Value::Unsigned(a),Value::Unsigned(b))=>Some(a.cmp(b)),(Value::Real(a),Value::Real(b))=>a.partial_cmp(b),(Value::Decimal(a),Value::Decimal(b))=>Some(a.cmp(b)),_=>None}.ok_or(Error::Invalid("CHECK numeric type mismatch"))?;
+                let ord=match (v,expected){(Value::Integer(a),Value::Integer(b))=>Some(a.cmp(b)),(Value::Unsigned(a),Value::Unsigned(b))=>Some(a.cmp(b)),(Value::Real(a),Value::Real(b))=>a.partial_cmp(b),(Value::Decimal(a),Value::Decimal(b))=>Some(a.cmp(b)),(Value::Date(a),Value::Date(b))=>Some(a.cmp(b)),(Value::Time(a),Value::Time(b))=>Some(a.cmp(b)),(Value::Timestamp(a),Value::Timestamp(b))=>Some(a.cmp(b)),_=>None}.ok_or(Error::Invalid("CHECK numeric type mismatch"))?;
                 match op{CheckOp::Lt=>ord.is_lt(),CheckOp::Le=>ord.is_le(),CheckOp::Gt=>ord.is_gt(),CheckOp::Ge=>ord.is_ge(),CheckOp::Eq=>unreachable!()}
             };
             if !passed{return Err(Error::Invalid("CHECK constraint violation"));}

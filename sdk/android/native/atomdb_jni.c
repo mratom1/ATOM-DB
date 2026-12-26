@@ -122,7 +122,7 @@ static int32_t sql_callback(void *u,const atomdb_event *event){
         const atomdb_value *v=&event->values[i];
         jbyteArray b=NULL;
         if(v->tag==ATOMDB_TEXT||v->tag==ATOMDB_BLOB||v->tag==ATOMDB_UUID||v->tag==ATOMDB_DECIMAL){b=output(e,v->bytes,v->len);if(!b)goto done;}
-        jlong bits=(v->tag==ATOMDB_INTEGER)?(jlong)v->integer:(jlong)v->unsigned_value;
+        jlong bits=(v->tag==ATOMDB_INTEGER||v->tag==ATOMDB_DATE||v->tag==ATOMDB_TIMESTAMP)?(jlong)v->integer:(jlong)v->unsigned_value;
         jobject val=(*e)->NewObject(e,ctx->value_cls,ctx->value_ctor,(jint)v->tag,bits,(jdouble)v->real,b);
         if(!val)goto done;
         (*e)->SetObjectArrayElement(e,values,(jsize)i,val);
@@ -176,7 +176,7 @@ JNIEXPORT jboolean JNICALL Java_com_atomdb_AtomDatabase_nativeSql(JNIEnv *e,jcla
         ctx.visit=(*e)->GetMethodID(e,vc,"visit","(L" CLASS "$Event;)Z");if(!ctx.visit)goto done;
     }
     {
-        int32_t rc=atomdb_sql_with_types((uint64_t)h,query.p,query.n,params,(size_t)n,ATOMDB_DECIMAL_TYPES,visitor?sql_callback:NULL,&ctx);
+        int32_t rc=atomdb_sql_with_types((uint64_t)h,query.p,query.n,params,(size_t)n,ATOMDB_TEMPORAL_TYPES,visitor?sql_callback:NULL,&ctx);
         if(rc!=ATOMDB_CANCELLED)error(e,rc);
         complete=(rc==ATOMDB_OK)?JNI_TRUE:JNI_FALSE;
     }

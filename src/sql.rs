@@ -126,6 +126,9 @@ impl Literal {
             (Self::Text(s), Type::Text) => Ok(Value::Text(s.clone())),
             (Self::Text(s), Type::Uuid) => Ok(Value::Uuid(crate::relational::parse_uuid(s)?)),
             (Self::Num(s)|Self::Text(s), Type::Decimal) => Ok(Value::Decimal(crate::relational::Decimal::parse(s)?)),
+            (Self::Text(s),Type::Date)=>Ok(Value::Date(crate::relational::Date::parse(s)?)),
+            (Self::Text(s),Type::Time)=>Ok(Value::Time(crate::relational::Time::parse(s)?)),
+            (Self::Text(s),Type::Timestamp)=>Ok(Value::Timestamp(crate::relational::Timestamp::parse(s)?)),
             (Self::Bool(b), Type::Boolean) => Ok(Value::Boolean(*b)),
             (Self::Blob(b), Type::Blob) => Ok(Value::Blob(b.clone())),
             (Self::Bound(Value::Null), _) => Ok(Value::Null),
@@ -137,6 +140,9 @@ impl Literal {
             (Self::Bound(Value::Blob(v)), Type::Blob) => Ok(Value::Blob(v.clone())),
             (Self::Bound(Value::Uuid(v)), Type::Uuid) => Ok(Value::Uuid(*v)),
             (Self::Bound(Value::Decimal(v)), Type::Decimal)=>Ok(Value::Decimal(*v)),
+            (Self::Bound(Value::Date(v)),Type::Date)=>Ok(Value::Date(*v)),
+            (Self::Bound(Value::Time(v)),Type::Time)=>Ok(Value::Time(*v)),
+            (Self::Bound(Value::Timestamp(v)),Type::Timestamp)=>Ok(Value::Timestamp(*v)),
             _ => Err(Error::Invalid("SQL literal type mismatch")),
         }
     }
@@ -364,7 +370,7 @@ impl Parser {
                 self.kw("column");let name=self.ident()?;
                 let ty=match self.ident()?.as_str(){
                     "int"|"integer"=>Type::Integer,"unsigned"=>Type::Unsigned,"real"=>Type::Real,
-                    "bool"|"boolean"=>Type::Boolean,"text"=>Type::Text,"blob"=>Type::Blob,"uuid"=>Type::Uuid,"decimal"=>Type::Decimal,
+                    "bool"|"boolean"=>Type::Boolean,"text"=>Type::Text,"blob"=>Type::Blob,"uuid"=>Type::Uuid,"decimal"=>Type::Decimal,"date"=>Type::Date,"time"=>Type::Time,"timestamp"=>Type::Timestamp,
                     _=>return Err(Error::Invalid("unsupported column type")),
                 };
                 let mut nullable=true;let mut seen_null=false;let mut default=None;let mut checks=Vec::new();
@@ -451,6 +457,9 @@ impl Parser {
                     "blob" => Type::Blob,
                     "uuid" => Type::Uuid,
                     "decimal" => Type::Decimal,
+                    "date" => Type::Date,
+                    "time" => Type::Time,
+                    "timestamp" => Type::Timestamp,
                     _ => return Err(Error::Invalid("unsupported column type")),
                 };
                 if columns.len()>=256{return Err(Error::Invalid("column count limit"));}
@@ -656,7 +665,7 @@ fn validate_filter_ref(schema:&Schema,f:Option<&Filter>)->Result<()>{
         Some(Filter::Range(c,l,_))=>{
             if c=="id"{l.id()?;}else{
                 let i=schema.column_index(c)?;let ty=schema.columns[i].data_type;
-                if !matches!(ty,Type::Integer|Type::Unsigned|Type::Decimal){return Err(Error::Invalid("range requires INTEGER/UNSIGNED/DECIMAL"));}
+                if !ty.is_ordered_key()&&ty!=Type::Decimal{return Err(Error::Invalid("range requires ordered numeric, decimal or temporal type"));}
                 l.typed(ty)?;
             }
             Ok(())
@@ -734,6 +743,24 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
             }
             if let Some((_,name,values))=best{return Ok(Plan::CompositeEq(name,values));}
             if let Some(p)=choose_partial(t,filters)?{return Ok(p);}
+            // Intersect multiple predicates on the same ordered index instead
+            // of traversing an unnecessarily wide range; residuals still apply.
+            if !order_by_id||count{
+                for i in t.indexes.iter().filter(|i|i.key_kind==crate::relational::IndexKeyKind::Numeric&&i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1){
+                    let col=&t.schema.columns[i.column as usize];let mut bounds=Some((0u64,u64::MAX));let mut found=0usize;
+                    for f in filters{
+                        let Filter::Range(c,l,op)=f else{continue;};
+                        if c!=&col.name{continue;}found+=1;
+                        let value=l.typed(col.data_type)?;
+                        let span=if matches!(value,Value::Null){None}else{
+                            let k=crate::relational::encode_index_bound(&value,col.data_type)?;
+                            match op{Comparison::Lt=>k.checked_sub(1).map(|hi|(0,hi)),Comparison::Le=>Some((0,k)),Comparison::Gt=>k.checked_add(1).map(|lo|(lo,u64::MAX)),Comparison::Ge=>Some((k,u64::MAX))}
+                        };
+                        bounds=bounds.zip(span).and_then(|((a,b),(c,d))|{let lo=a.max(c);let hi=b.min(d);(lo<=hi).then_some((lo,hi))});
+                    }
+                    if found>=2{return Ok(if i.unique{Plan::UniqueRange(i.name.clone(),col.name.clone(),bounds)}else{Plan::PostingRange(i.name.clone(),col.name.clone(),bounds)});}
+                }
+            }
             // Fall back to one safe existing indexed predicate, retaining all residual tests.
             for f in filters{let plan=choose_plan(t,&Some(f.clone()),false,order_by_id)?;if !matches!(plan,Plan::Scan){return Ok(plan);}}
             Ok(Plan::Scan)

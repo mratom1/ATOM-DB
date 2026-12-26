@@ -74,8 +74,12 @@ pub enum Type {
     Blob,
     Uuid,
     Decimal,
+    Date,
+    Time,
+    Timestamp,
 }
 impl Type {
+    pub(crate) fn is_ordered_key(self)->bool{matches!(self,Self::Integer|Self::Unsigned|Self::Date|Self::Time|Self::Timestamp)}
     fn tag(self) -> u8 {
         match self {
             Self::Integer => 1,
@@ -86,6 +90,9 @@ impl Type {
             Self::Blob => 6,
             Self::Uuid => 7,
             Self::Decimal => 8,
+            Self::Date => 9,
+            Self::Time => 10,
+            Self::Timestamp => 11,
         }
     }
     fn from_tag(t: u8) -> Result<Self> {
@@ -98,6 +105,9 @@ impl Type {
             6 => Ok(Self::Blob),
             7 => Ok(Self::Uuid),
             8 => Ok(Self::Decimal),
+            9 => Ok(Self::Date),
+            10 => Ok(Self::Time),
+            11 => Ok(Self::Timestamp),
             _ => Err(Error::Corrupt("unknown column type")),
         }
     }
@@ -113,12 +123,17 @@ pub enum Value {
     Blob(Vec<u8>),
     Uuid([u8;16]),
     Decimal(Decimal),
+    Date(Date),
+    Time(Time),
+    Timestamp(Timestamp),
 }
 #[path="uuid_type.rs"] mod uuid_type;
 pub use uuid_type::{parse_uuid,format_uuid};
 #[path="decimal_type.rs"] mod decimal_type;
 pub use decimal_type::Decimal;
 pub(crate) use decimal_type::DecimalAccumulator;
+#[path="temporal_type.rs"] mod temporal_type;
+pub use temporal_type::{Date,Time,Timestamp};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Column {
     pub name: String,
@@ -450,7 +465,7 @@ fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Resu
             }else{vec![column]};
             let valid_parts=parts.first()==Some(&column)&&parts.iter().all(|c|(*c as usize)<columns.len())&&parts.iter().copied().collect::<BTreeSet<_>>().len()==parts.len()&&
                 match key_kind{
-                    IndexKeyKind::Numeric=>parts.len()==1&&columns.get(column as usize).is_some_and(|c|matches!(c.data_type,Type::Integer|Type::Unsigned)),
+                    IndexKeyKind::Numeric=>parts.len()==1&&columns.get(column as usize).is_some_and(|c|c.data_type.is_ordered_key()),
                     IndexKeyKind::TextHash=>parts.len()==1&&columns.get(column as usize).is_some_and(|c|c.data_type==Type::Text),
                     IndexKeyKind::CompositeHash=>parts.len()>=2||(parts.len()==1&&columns.get(column as usize).is_some_and(|c|matches!(c.data_type,Type::Uuid|Type::Decimal))),
                     IndexKeyKind::FullTextHash=>parts.len()==1&&!unique&&columns.get(column as usize).is_some_and(|c|c.data_type==Type::Text),
@@ -549,6 +564,9 @@ fn encode_row(schema: &Schema, values: &[Value]) -> Result<Vec<u8>> {
             }
             (Type::Uuid, Value::Uuid(bytes)) => b.extend_from_slice(bytes),
             (Type::Decimal,Value::Decimal(value))=>b.extend_from_slice(value.as_bytes()),
+            (Type::Date,Value::Date(value))=>b.extend_from_slice(value.as_bytes()),
+            (Type::Time,Value::Time(value))=>b.extend_from_slice(value.as_bytes()),
+            (Type::Timestamp,Value::Timestamp(value))=>b.extend_from_slice(value.as_bytes()),
             (Type::Blob, Value::Blob(s)) => {
                 if s.len() > MAX_VALUE
                     || b.len()
@@ -595,6 +613,9 @@ pub(crate) fn decode_row(schema: &Schema, id: u64, mut b: &[u8]) -> Result<Row> 
                 },
                 Type::Uuid=>Value::Uuid(take(&mut b,16)?.try_into().unwrap()),
                 Type::Decimal=>Value::Decimal(Decimal::from_bytes(take(&mut b,17)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid stored decimal"))?),
+                Type::Date=>Value::Date(Date::from_bytes(take(&mut b,4)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid stored date"))?),
+                Type::Time=>Value::Time(Time::from_bytes(take(&mut b,8)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid stored time"))?),
+                Type::Timestamp=>Value::Timestamp(Timestamp::from_bytes(take(&mut b,8)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid stored timestamp"))?),
                 Type::Text | Type::Blob => {
                     let n = get_u32(&mut b)? as usize;
                     if n > MAX_VALUE {
@@ -1522,6 +1543,9 @@ fn numeric_key(value:&Value,ty:Type)->Result<Option<u64>>{
         (Value::Null,_)=>Ok(None),
         (Value::Integer(x),Type::Integer)=>Ok(Some((*x as u64)^(1u64<<63))),
         (Value::Unsigned(x),Type::Unsigned)=>Ok(Some(*x)),
+        (Value::Date(x),Type::Date)=>Ok(Some((i64::from(x.days())as u64)^(1u64<<63))),
+        (Value::Time(x),Type::Time)=>Ok(Some(x.micros())),
+        (Value::Timestamp(x),Type::Timestamp)=>Ok(Some((x.micros()as u64)^(1u64<<63))),
         _=>Err(Error::Invalid("unique numeric index value type")),
     }
 }
@@ -1832,21 +1856,34 @@ impl RelTx<'_>{
     fn build_unique(&mut self,t:&TableInfo,i:&mut UniqueIndex)->Result<()>{
         let cat=self.tx.m;
         i.root=0;i.entries=0;i.distinct_values=0;
-        self.tx.m=index_meta(cat,i);
+        // Stable source snapshot and bounded authenticated external sorting.
+        // Pack sorted distinct keys once rather than repeatedly updating pages.
+        let mut sorter=crate::sql::IndexPairSorter::new();
         let mut next=Some(0);
         while let Some(start)=next{
-            let (keys,following)=row_key_batch(self.tx.db,cat,t,i,start)?;
-            for (k,id) in keys {
-                if i.included.is_empty(){self.tx.insert(k,&id.to_le_bytes())?;}
-                else{
-                    let raw=self.tx.db.get_at(table_meta(cat,t),id)?.ok_or(Error::Corrupt("covering build row missing"))?;
-                    let row=decode_checked_row(&t,id,&raw)?;self.tx.insert(k,&cover_payload(t,i,&row)?)?;
-                }
-            }
+            let(keys,following)=row_key_batch(self.tx.db,cat,t,i,start)?;
+            for(key,id)in keys{sorter.push(key,id)?;}
             next=following;
         }
+        self.tx.m=index_meta(cat,i);
+        let mut builder=crate::PackedBuilder::new();
+        let mut last=None;
+        sorter.finish(|key,id|{
+            if last==Some(key){return Err(Error::Exists);}
+            if last.is_some_and(|k|k>key){return Err(Error::Corrupt("unordered unique index build"));}
+            last=Some(key);
+            if i.included.is_empty(){
+                builder.push(&mut self.tx,key,&id.to_le_bytes())?;
+            }else{
+                let raw=self.tx.db.get_at(table_meta(cat,t),id)?.ok_or(Error::Corrupt("covering build row missing"))?;
+                let row=decode_checked_row(t,id,&raw)?;
+                builder.push(&mut self.tx,key,&cover_payload(t,i,&row)?)?;
+            }
+            Ok(())
+        })?;
+        i.entries=builder.finish(&mut self.tx)?;
         self.tx.flush_staged()?;
-        i.root=self.tx.m.root;i.entries=self.tx.m.count;i.distinct_values=i.entries;
+        i.root=self.tx.m.root;i.distinct_values=i.entries;
         self.tx.m=Meta{pages:self.tx.m.pages,..cat};
         Ok(())
     }
@@ -1862,7 +1899,7 @@ impl RelTx<'_>{
             let name=ident(name)?;
             let mut t=self.find(table)?;
             let col=t.schema.column_index(column)?;
-            let key_kind=match t.schema.columns[col].data_type{Type::Integer|Type::Unsigned=>IndexKeyKind::Numeric,Type::Text=>IndexKeyKind::TextHash,Type::Uuid|Type::Decimal=>IndexKeyKind::CompositeHash,_=>return Err(Error::Invalid("indexes currently require INTEGER/UNSIGNED/TEXT/UUID/DECIMAL"))};
+            let key_kind=match t.schema.columns[col].data_type{ty if ty.is_ordered_key()=>IndexKeyKind::Numeric,Type::Text=>IndexKeyKind::TextHash,Type::Uuid|Type::Decimal=>IndexKeyKind::CompositeHash,_=>return Err(Error::Invalid("indexes currently require INTEGER/UNSIGNED/TEXT/UUID/DECIMAL/DATE/TIME/TIMESTAMP"))};
             if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.key_kind!=IndexKeyKind::FullTextHash&&i.predicate.is_none()&&i.included.is_empty()&&i.columns==[col as u16])||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
             let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate:None,included:vec![],entries:0,distinct_values:0,unique,key_kind,root:0};
             if key_kind!=IndexKeyKind::Numeric{self.build_text(&t,&mut i)?;}
@@ -1890,7 +1927,7 @@ impl RelTx<'_>{
         let result=(||{
             let name=ident(name)?;let mut t=self.find(table)?;
             let col=t.schema.column_index(column)?;
-            if !matches!(t.schema.columns[col].data_type,Type::Integer|Type::Unsigned){return Err(Error::Invalid("partial index currently requires numeric indexed column"));}
+            if !t.schema.columns[col].data_type.is_ordered_key(){return Err(Error::Invalid("partial index currently requires numeric indexed column"));}
             let filter=t.schema.column_index(filter_column)?;let predicate=Some(make_predicate(&t.schema.columns,filter as u16,value)?);
             if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.columns==[col as u16]&&i.predicate==predicate)||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
             let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate,included:vec![],entries:0,distinct_values:0,unique,key_kind:IndexKeyKind::Numeric,root:0};
@@ -1903,7 +1940,7 @@ impl RelTx<'_>{
         let result=(||{
             let name=ident(name)?;let mut t=self.find(table)?;
             let col=t.schema.column_index(column)?;
-            if !matches!(t.schema.columns[col].data_type,Type::Integer|Type::Unsigned){return Err(Error::Invalid("covering index currently requires numeric UNIQUE key"));}
+            if !t.schema.columns[col].data_type.is_ordered_key(){return Err(Error::Invalid("covering index currently requires numeric UNIQUE key"));}
             if !(1..=MAX_INCLUDE).contains(&included.len()){return Err(Error::Invalid("covering index needs 1..8 included columns"));}
             let mut includes=included.iter().map(|n|t.schema.column_index(n).map(|c|c as u16)).collect::<Result<Vec<_>>>()?;
             includes.sort_unstable();
@@ -2341,7 +2378,7 @@ fn scan_text_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,value:&Value,visi
     scan_hash_index(db,m,t,i,&[value],visit)
 }
 fn typed_component(v:&Value,ty:Type)->bool{
-    matches!((v,ty),(Value::Null,_)|(Value::Integer(_),Type::Integer)|(Value::Unsigned(_),Type::Unsigned)|(Value::Real(_),Type::Real)|(Value::Boolean(_),Type::Boolean)|(Value::Text(_),Type::Text)|(Value::Blob(_),Type::Blob)|(Value::Uuid(_),Type::Uuid)|(Value::Decimal(_),Type::Decimal))
+    matches!((v,ty),(Value::Null,_)|(Value::Integer(_),Type::Integer)|(Value::Unsigned(_),Type::Unsigned)|(Value::Real(_),Type::Real)|(Value::Boolean(_),Type::Boolean)|(Value::Text(_),Type::Text)|(Value::Blob(_),Type::Blob)|(Value::Uuid(_),Type::Uuid)|(Value::Decimal(_),Type::Decimal)|(Value::Date(_),Type::Date)|(Value::Time(_),Type::Time)|(Value::Timestamp(_),Type::Timestamp))
 }
 fn tuple_hash<'a>(values:impl Iterator<Item=&'a Value>)->Result<Option<u64>>{
     use blake2::{Blake2b512,Digest};
@@ -2360,6 +2397,9 @@ fn tuple_hash<'a>(values:impl Iterator<Item=&'a Value>)->Result<Option<u64>>{
             Value::Blob(x)=>{h.update([6]);h.update((x.len()as u64).to_le_bytes());h.update(x);},
             Value::Uuid(x)=>{h.update([7]);h.update(x);},
             Value::Decimal(x)=>{h.update([8]);h.update(x.as_bytes());},
+            Value::Date(x)=>{h.update([9]);h.update(x.as_bytes());},
+            Value::Time(x)=>{h.update([10]);h.update(x.as_bytes());},
+            Value::Timestamp(x)=>{h.update([11]);h.update(x.as_bytes());},
         }
     }
     h.update([n]);let digest=h.finalize();let full=u64::from_le_bytes(digest[..8].try_into().unwrap());

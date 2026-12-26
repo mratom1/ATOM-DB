@@ -71,6 +71,12 @@ public final class Smoke {
                 List<Event> decimals=new ArrayList<>();
                 expect(db.sql("SELECT money FROM words",null,e->{decimals.add(e);return true;}),"decimal select");
                 expect(decimals.stream().filter(e->e.kind==ROW).findFirst().orElseThrow().values[0].asDecimal().compareTo(money)==0,"decimal exact");
+                expect(db.sql("ALTER TABLE words ADD COLUMN day DATE; ALTER TABLE words ADD COLUMN clock TIME; ALTER TABLE words ADD COLUMN stamp TIMESTAMP",null,null),"temporal columns");
+                expect(db.sql("UPDATE words SET day=?,clock=?,stamp=? WHERE id=?",new Value[]{Value.dateDays(-1),Value.timeMicros(86399999999L),Value.timestampMicros(-1),Value.unsigned(max)},null),"temporal bind");
+                List<Event> temporal=new ArrayList<>();expect(db.sql("SELECT day,clock,stamp FROM words",null,e->{temporal.add(e);return true;}),"temporal select");
+                Value[] tv=temporal.stream().filter(e->e.kind==ROW).findFirst().orElseThrow().values;
+                expect(tv[0].asDateDays()==-1&&tv[1].asTimeMicros()==86399999999L&&tv[2].asTimestampMicros()==-1,"signed temporal exact");
+
 
 
             }

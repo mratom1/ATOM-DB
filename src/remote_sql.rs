@@ -36,6 +36,9 @@ fn value_encode(out:&mut Vec<u8>,v:&Value,max:usize)->Result<()>{
         Value::Blob(b)=>{append(out,&[6],max)?;field(out,b,max)},
         Value::Uuid(b)=>{append(out,&[7],max)?;append(out,b,max)},
         Value::Decimal(b)=>{append(out,&[8],max)?;append(out,b.as_bytes(),max)},
+        Value::Date(b)=>{append(out,&[9],max)?;append(out,b.as_bytes(),max)},
+        Value::Time(b)=>{append(out,&[10],max)?;append(out,b.as_bytes(),max)},
+        Value::Timestamp(b)=>{append(out,&[11],max)?;append(out,b.as_bytes(),max)},
     }
 }
 fn field(out:&mut Vec<u8>,b:&[u8],max:usize)->Result<()>{
@@ -64,6 +67,9 @@ fn value_decode(b:&mut &[u8],max:usize)->Result<Value>{
         },
         7=>Ok(Value::Uuid(take(b,16)?.try_into().unwrap())),
         8=>Ok(Value::Decimal(crate::relational::Decimal::from_bytes(take(b,17)?.try_into().unwrap())?)),
+        9=>Ok(Value::Date(crate::relational::Date::from_bytes(take(b,4)?.try_into().unwrap())?)),
+        10=>Ok(Value::Time(crate::relational::Time::from_bytes(take(b,8)?.try_into().unwrap())?)),
+        11=>Ok(Value::Timestamp(crate::relational::Timestamp::from_bytes(take(b,8)?.try_into().unwrap())?)),
         _=>Err(Error::Invalid("remote SQL type tag")),
     }
 }
@@ -124,7 +130,7 @@ mod tests{
     use crate::fuzz_regression::{Rng,mutate};
     #[test]
     fn bounded_typed_frame_mutation_and_exact_roundtrip(){
-        let values=vec![Value::Null,Value::Integer(-8),Value::Unsigned(u64::MAX),Value::Real(3.25),Value::Boolean(true),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1]),Value::Uuid([0xff;16]),Value::Decimal(crate::relational::Decimal::parse("-12345678901234567890.12345").unwrap())];
+        let values=vec![Value::Null,Value::Integer(-8),Value::Unsigned(u64::MAX),Value::Real(3.25),Value::Boolean(true),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1]),Value::Uuid([0xff;16]),Value::Decimal(crate::relational::Decimal::parse("-12345678901234567890.12345").unwrap()),Value::Date(crate::relational::Date::new(-1).unwrap()),Value::Time(crate::relational::Time::new(86399999999).unwrap()),Value::Timestamp(crate::relational::Timestamp::new(-1).unwrap())];
         let q=encode_query("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?, ?)",&values,5,4096).unwrap();
         let decoded=decode_query(&q,4096).unwrap();assert_eq!(decoded.params,values);
         let event=encode_event(&Event::Row(values.clone()),4096).unwrap().unwrap();assert_eq!(decode_event(&event).unwrap().values,values);

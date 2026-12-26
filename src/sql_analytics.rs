@@ -68,7 +68,7 @@ fn check(a:&Analytics,schema:&Schema)->Result<Checked>{
     }else{None};
     Ok(Checked{group,specs,outputs,names,having,descending:a.order.as_ref().is_some_and(|x|x.1)})
 }
-fn tag(v:&Value)->u8{match v{Value::Null=>0,Value::Integer(_)=>1,Value::Unsigned(_)=>2,Value::Real(_)=>3,Value::Boolean(_)=>4,Value::Text(_)=>5,Value::Blob(_)=>6,Value::Uuid(_)=>7,Value::Decimal(_)=>8}}
+fn tag(v:&Value)->u8{match v{Value::Null=>0,Value::Integer(_)=>1,Value::Unsigned(_)=>2,Value::Real(_)=>3,Value::Boolean(_)=>4,Value::Text(_)=>5,Value::Blob(_)=>6,Value::Uuid(_)=>7,Value::Decimal(_)=>8,Value::Date(_)=>9,Value::Time(_)=>10,Value::Timestamp(_)=>11}}
 pub(super) fn cmp(a:&Value,b:&Value)->Ordering{
     match (a,b){
         (Value::Integer(a),Value::Integer(b))=>a.cmp(b),
@@ -79,6 +79,9 @@ pub(super) fn cmp(a:&Value,b:&Value)->Ordering{
         (Value::Blob(a),Value::Blob(b))=>a.cmp(b),
         (Value::Uuid(a),Value::Uuid(b))=>a.cmp(b),
         (Value::Decimal(a),Value::Decimal(b))=>a.cmp(b),
+        (Value::Date(a),Value::Date(b))=>a.cmp(b),
+        (Value::Time(a),Value::Time(b))=>a.cmp(b),
+        (Value::Timestamp(a),Value::Timestamp(b))=>a.cmp(b),
         _=>tag(a).cmp(&tag(b)),
     }
 }

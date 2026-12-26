@@ -143,3 +143,29 @@ fn decimal_type_capabilities_and_legacy_abi_stays_fail_closed(){
  assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),&param,1,1<<63,None,ptr::null_mut())},INVALID);
  let(mut tables,mut records)=(0,0);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!((tables,records),(1,1));assert_eq!(atomdb_close(h),OK);
 }
+
+#[test]
+fn temporal_capabilities_negative_epoch_and_bounds(){
+ unsafe extern "C" fn capture(user:*mut c_void,event:*const AtomEvent)->i32{
+  let e=unsafe{&*event};if e.kind==ROW{
+   let vs=unsafe{slice::from_raw_parts(e.values,e.count)};
+   assert_eq!(vs.len(),3);assert_eq!(vs[0].tag,DATE);assert_eq!(vs[1].tag,TIME);assert_eq!(vs[2].tag,TIMESTAMP);
+   let out=unsafe{&mut *(user as *mut Vec<(i64,u64,i64)>)};out.push((vs[0].integer,vs[1].unsigned,vs[2].integer));
+  }0
+ }
+ let d=tempfile::tempdir().unwrap();let p=d.path().join("temporal.atomdb");
+ let(rc,h)=open(p.to_str().unwrap(),CREATE|RELATIONAL,b"",b"");assert_eq!(rc,OK);
+ assert_eq!(sql(h,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,d DATE,t TIME,s TIMESTAMP)",&[],None,ptr::null_mut()),OK);
+ let mut params=[val(DATE),val(TIME),val(TIMESTAMP)];params[0].integer=-1;params[1].unsigned=86_399_999_999;params[2].integer=-1;let q="INSERT INTO t VALUES(1,?,?,?)";
+ assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),params.as_ptr(),3,DECIMAL_TYPES,None,ptr::null_mut())},INVALID);
+ assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),params.as_ptr(),3,SUPPORTED_TYPES,None,ptr::null_mut())},OK);
+ let mut seen:Vec<(i64,u64,i64)>=vec![];let user=&mut seen as *mut _ as *mut c_void;let q="SELECT d,t,s FROM t";
+ assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),ptr::null(),0,DECIMAL_TYPES,Some(capture),user)},INVALID);
+ assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),ptr::null(),0,SUPPORTED_TYPES,Some(capture),user)},OK);
+ assert_eq!(seen,vec![(-1,86_399_999_999,-1)]);
+ let q="INSERT INTO t VALUES(2,?,?,?)";params[0].integer=i64::MAX;
+ assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),params.as_ptr(),3,SUPPORTED_TYPES,None,ptr::null_mut())},INVALID);params[0].integer=-1;params[1].unsigned=86_400_000_000;
+ assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),params.as_ptr(),3,SUPPORTED_TYPES,None,ptr::null_mut())},INVALID);params[1].unsigned=0;params[2].integer=i64::MAX;
+ assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),params.as_ptr(),3,SUPPORTED_TYPES,None,ptr::null_mut())},INVALID);
+ let(mut t,mut r)=(0,0);assert_eq!(unsafe{atomdb_check(h,&mut t,&mut r)},OK);assert_eq!((t,r),(1,1));assert_eq!(atomdb_close(h),OK);
+}

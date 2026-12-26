@@ -76,6 +76,9 @@ fn pack(row:&SortRow)->Result<Zeroizing<Vec<u8>>>{
             Value::Blob(s)=>{b.push(6);field(&mut b,s)?;},
             Value::Uuid(s)=>{b.push(7);b.extend_from_slice(s);},
             Value::Decimal(s)=>{b.push(8);b.extend_from_slice(s.as_bytes());},
+            Value::Date(s)=>{b.push(9);b.extend_from_slice(s.as_bytes());},
+            Value::Time(s)=>{b.push(10);b.extend_from_slice(s.as_bytes());},
+            Value::Timestamp(s)=>{b.push(11);b.extend_from_slice(s.as_bytes());},
         }
     }
     if b.len()>ROW_BYTES{return Err(Error::Invalid("encoded sort row too large"));}
@@ -104,6 +107,9 @@ fn unpack(mut b:&[u8])->Result<SortRow>{
             },
             7=>Value::Uuid(take(&mut b,16)?.try_into().unwrap()),
             8=>Value::Decimal(crate::relational::Decimal::from_bytes(take(&mut b,17)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid sort decimal"))?),
+            9=>Value::Date(crate::relational::Date::from_bytes(take(&mut b,4)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid sort date"))?),
+            10=>Value::Time(crate::relational::Time::from_bytes(take(&mut b,8)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid sort time"))?),
+            11=>Value::Timestamp(crate::relational::Timestamp::from_bytes(take(&mut b,8)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid sort timestamp"))?),
             _=>return Err(Error::Corrupt("sort value type")),
         };values.push(v);
     }
@@ -386,7 +392,7 @@ mod tests{
     }
     #[test]
     fn typed_sort_codec_exact_and_mutated_frames_bounded(){
-        let row=SortRow{id:u64::MAX,values:vec![Value::Null,Value::Integer(-99),Value::Unsigned(u64::MAX),Value::Real(2.5),Value::Boolean(true),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255]),Value::Uuid([0xfe;16]),Value::Decimal(crate::relational::Decimal::parse("123456789.0123456789").unwrap())]};
+        let row=SortRow{id:u64::MAX,values:vec![Value::Null,Value::Integer(-99),Value::Unsigned(u64::MAX),Value::Real(2.5),Value::Boolean(true),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255]),Value::Uuid([0xfe;16]),Value::Decimal(crate::relational::Decimal::parse("123456789.0123456789").unwrap()),Value::Date(crate::relational::Date::new(-1).unwrap()),Value::Time(crate::relational::Time::new(86399999999).unwrap()),Value::Timestamp(crate::relational::Timestamp::new(-1).unwrap())]};
         let packed=pack(&row).unwrap();assert_eq!(unpack(&packed).unwrap(),row);
         use crate::fuzz_regression::{Rng,mutate};
         let mut rng=Rng(0x12edb192fcad1234);let mut valid=0;

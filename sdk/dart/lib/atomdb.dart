@@ -17,7 +17,10 @@ const int _null = 0,
     _text = 5,
     _blob = 6,
     _uuid = 7,
-    _decimal = 8;
+    _decimal = 8,
+    _date = 9,
+    _time = 10,
+    _timestamp = 11;
 
 final class AtomUuid {
   final Uint8List _value;
@@ -87,6 +90,31 @@ final class AtomDecimal {
   bool operator ==(Object other)=>other is AtomDecimal && coefficient==other.coefficient && scale==other.scale;
   @override
   int get hashCode=>Object.hash(coefficient,scale);
+}
+
+/// Proleptic Gregorian date in days from 1970-01-01 (not local timezone).
+final class AtomDate {
+  final int days;
+  AtomDate(this.days){if(days< -719162||days>2932896)throw RangeError('DATE outside 0001..9999');}
+  DateTime toUtcDate()=>DateTime.utc(1970).add(Duration(days:days));
+  @override bool operator ==(Object other)=>other is AtomDate&&days==other.days;
+  @override int get hashCode=>days.hashCode;
+}
+/// Time of day in microseconds, no date, timezone, or leap second.
+final class AtomTime {
+  final int micros;
+  AtomTime(this.micros){if(micros<0||micros>=86400000000)throw RangeError('TIME outside day');}
+  @override bool operator ==(Object other)=>other is AtomTime&&micros==other.micros;
+  @override int get hashCode=>micros.hashCode;
+}
+/// UTC instant in epoch microseconds; no implicit local interpretation.
+final class AtomTimestamp {
+  final int micros;
+  AtomTimestamp(this.micros){if(micros< -62135596800000000||micros>253402300799999999)throw RangeError('UTC TIMESTAMP outside 0001..9999');}
+  factory AtomTimestamp.fromDateTime(DateTime value)=>AtomTimestamp(value.microsecondsSinceEpoch);
+  DateTime toUtcDateTime()=>DateTime.fromMicrosecondsSinceEpoch(micros,isUtc:true);
+  @override bool operator ==(Object other)=>other is AtomTimestamp&&micros==other.micros;
+  @override int get hashCode=>micros.hashCode;
 }
 
 final BigInt _two64 = BigInt.one << 64;
@@ -571,6 +599,12 @@ final class AtomDatabase {
         } else if (value is String) {
           a.tag = _text;
           data = utf8.encode(value);
+        } else if (value is AtomDate) {
+          a.tag = _date; a.integer = value.days;
+        } else if (value is AtomTime) {
+          a.tag = _time; a.unsigned = value.micros;
+        } else if (value is AtomTimestamp) {
+          a.tag = _timestamp; a.integer = value.micros;
         } else if (value is AtomDecimal) {
           a.tag = _decimal;
           data = value.bytes;
@@ -614,6 +648,9 @@ final class AtomDatabase {
                 _blob => _bytes(v.bytes, v.len),
                 _uuid => AtomUuid(_bytes(v.bytes, v.len)),
                 _decimal => AtomDecimal.fromWire(_bytes(v.bytes, v.len)),
+                _date => AtomDate(v.integer),
+                _time => AtomTime(v.unsigned),
+                _timestamp => AtomTimestamp(v.integer),
                 _ => throw StateError('unknown native value tag'),
               });
             }
@@ -639,7 +676,7 @@ final class AtomDatabase {
         text.length,
         args,
         params.length,
-        0x1ff,
+        0xfff,
         cb?.nativeFunction ?? nullptr,
         nullptr,
       );

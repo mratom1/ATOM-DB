@@ -37,9 +37,13 @@ pub const TEXT:u32=5;
 pub const BLOB:u32=6;
 pub const UUID:u32=7;
 pub const DECIMAL:u32=8;
+pub const DATE:u32=9;
+pub const TIME:u32=10;
+pub const TIMESTAMP:u32=11;
 pub const BASE_TYPES:u64=0x7f;
 pub const UUID_TYPES:u64=0xff;
-pub const SUPPORTED_TYPES:u64=0x1ff;
+pub const DECIMAL_TYPES:u64=0x1ff;
+pub const SUPPORTED_TYPES:u64=0xfff;
 fn allowed(mask:u64,tag:u32)->bool{1u64.checked_shl(tag).is_some_and(|bit|mask&bit!=0)}
 pub const COLUMNS:u32=1;
 pub const ROW:u32=2;
@@ -77,6 +81,9 @@ impl AtomValue{
             Value::Blob(b)=>Self::bytes(BLOB,b),
             Value::Uuid(b)=>Self::bytes(UUID,b),
             Value::Decimal(d)=>Self::bytes(DECIMAL,d.as_bytes()),
+            Value::Date(d)=>{let mut x=Self::new(DATE);x.integer=i64::from(d.days());x},
+            Value::Time(d)=>{let mut x=Self::new(TIME);x.unsigned=d.micros();x},
+            Value::Timestamp(d)=>{let mut x=Self::new(TIMESTAMP);x.integer=d.micros();x},
         }
     }
 }
@@ -280,6 +287,9 @@ unsafe fn convert_params(params:*const AtomValue,count:usize,mask:u64)->FResult<
             BLOB=>Value::Blob(unsafe{read_bytes(v.bytes,v.len,MAX_VALUE)?}.to_vec()),
             UUID if v.len==16=>Value::Uuid(unsafe{read_bytes(v.bytes,v.len,16)?}.try_into().unwrap()),
             DECIMAL if v.len==17=>Value::Decimal(crate::relational::Decimal::from_bytes(unsafe{read_bytes(v.bytes,v.len,17)?}.try_into().unwrap())?),
+            DATE=>Value::Date(crate::relational::Date::new(i32::try_from(v.integer).map_err(|_|failure(INVALID,"DATE day count overflow"))?)?),
+            TIME=>Value::Time(crate::relational::Time::new(v.unsigned)?),
+            TIMESTAMP=>Value::Timestamp(crate::relational::Timestamp::new(v.integer)?),
             _=>return Err(failure(INVALID,"invalid SQL value tag or scalar")),
         });
     }

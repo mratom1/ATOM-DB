@@ -28,6 +28,12 @@ static int32_t decimal_cb(void *u,const atomdb_event *e){
  if(e->kind==ATOMDB_ROW){assert(e->count==1&&e->values[0].tag==ATOMDB_DECIMAL&&e->values[0].len==17);assert(memcmp(e->values[0].bytes,decimal_fixture,17)==0);decimal_rows++;}
  return 0;
 }
+static unsigned temporal_rows;
+static int32_t temporal_cb(void *u,const atomdb_event *e){
+ (void)u;
+ if(e->kind==ATOMDB_ROW){assert(e->count==3&&e->values[0].tag==ATOMDB_DATE&&e->values[0].integer==-1&&e->values[1].tag==ATOMDB_TIME&&e->values[1].unsigned_value==UINT64_C(86399999999)&&e->values[2].tag==ATOMDB_TIMESTAMP&&e->values[2].integer==-1);temporal_rows++;}
+ return 0;
+}
 static int32_t cancel(void *u,const atomdb_event *e){(void)u;return e->kind==ATOMDB_AFFECTED;}
 static void ok(int32_t rc){if(rc){uint8_t buf[512];atomdb_last_error(buf,sizeof(buf));fprintf(stderr,"%d: %s\n",rc,buf);assert(!rc);}}
 int main(int argc,char **argv){
@@ -57,6 +63,11 @@ int main(int argc,char **argv){
  ok(atomdb_sql_with_types(h,B("UPDATE words SET money=? WHERE id=18446744073709551615"),&dv,1,ATOMDB_DECIMAL_TYPES,NULL,NULL));
  assert(atomdb_sql_v2(h,B("SELECT money FROM words"),NULL,0,decimal_cb,NULL)==ATOMDB_INVALID);
  ok(atomdb_sql_with_types(h,B("SELECT money FROM words"),NULL,0,ATOMDB_DECIMAL_TYPES,decimal_cb,NULL));assert(decimal_rows==1);
+ ok(atomdb_sql_with_types(h,B("ALTER TABLE words ADD COLUMN day DATE; ALTER TABLE words ADD COLUMN clock TIME; ALTER TABLE words ADD COLUMN stamp TIMESTAMP"),NULL,0,ATOMDB_TEMPORAL_TYPES,NULL,NULL));
+ atomdb_value tv[3]={{.tag=ATOMDB_DATE,.integer=-1},{.tag=ATOMDB_TIME,.unsigned_value=UINT64_C(86399999999)},{.tag=ATOMDB_TIMESTAMP,.integer=-1}};
+ assert(atomdb_sql_with_types(h,B("UPDATE words SET day=?,clock=?,stamp=? WHERE id=18446744073709551615"),tv,3,ATOMDB_DECIMAL_TYPES,NULL,NULL)==ATOMDB_INVALID);
+ ok(atomdb_sql_with_types(h,B("UPDATE words SET day=?,clock=?,stamp=? WHERE id=18446744073709551615"),tv,3,ATOMDB_TEMPORAL_TYPES,NULL,NULL));
+ ok(atomdb_sql_with_types(h,B("SELECT day,clock,stamp FROM words"),NULL,0,ATOMDB_TEMPORAL_TYPES,temporal_cb,NULL));assert(temporal_rows==1);
  ok(atomdb_check(h,&t,&r)); assert(t==1&&r==1);ok(atomdb_close(h));
  puts("C ABI smoke passed");return 0;
 }
