@@ -129,7 +129,7 @@ pub fn relational(source:impl AsRef<Path>,destination:impl AsRef<Path>,generatio
     ->Result<RecoveryReport>{
     crate::backup::require_new(destination.as_ref())?;
     let (db,inspection,possible_later_commit_loss)=selected(source.as_ref(),DatabaseMode::Relational,source_password,source_key,generation)?;
-    let mut rel=crate::relational::RelDb{db};
+    let mut rel=crate::relational::RelDb::from_db(db)?;
     let copy=crate::compact::recover_relational_snapshot(&mut rel,destination.as_ref(),dest_password,dest_key)?;
     Ok(RecoveryReport{selected_generation:generation,inspection,possible_later_commit_loss,copy})
 }

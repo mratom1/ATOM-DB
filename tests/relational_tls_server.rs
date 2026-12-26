@@ -259,3 +259,19 @@ fn local_schema_rename_preserves_live_acl_and_blocks_retired_name_rebinding(){
  let mut users=Users::new().unwrap();users.add_relational("reader",Role::ReadOnly,READ,&["public_data".into()]).unwrap();
  assert!(Server::bind_relational("127.0.0.1:0".parse().unwrap(),f.db.clone(),users,server::tls_config_relational(&crt,&key).unwrap(),f._dir.path().join("rename-restart-audit"),Options::default()).is_err());
 }
+
+#[test]
+fn local_drop_cannot_rebind_live_or_restarted_acl(){
+ let mut f=Fixture::new();let mut admin=f.client("admin",ADMIN);let mut writer=f.client("writer",WRITE);let mut reader=f.client("reader",READ);
+ denied(&mut admin,"DROP TABLE public_data",&[]);denied(&mut writer,"DROP TABLE public_data",&[]);
+ let before=f.db.snapshot().unwrap();let old_id=before.table("public_data").unwrap().id;
+ f.db.sql("DROP TABLE public_data RESTRICT; CREATE TABLE replacement(id UNSIGNED PRIMARY KEY, secret TEXT); INSERT INTO replacement VALUES(1,'new private data');",|_|Ok(())).unwrap();
+ let snap=f.db.snapshot().unwrap();assert!(snap.table("replacement").unwrap().id>old_id);assert_eq!(before.table_count(),2);assert_eq!(snap.table_count(),2);
+ assert_eq!(execute(&mut admin,"SELECT secret FROM replacement WHERE id=1",&[]).0,server::OK);
+ denied(&mut writer,"SELECT secret FROM replacement",&[]);denied(&mut reader,"SELECT secret FROM replacement",&[]);
+ assert!(f.db.sql("CREATE TABLE public_data(id UNSIGNED PRIMARY KEY,secret TEXT)",|_|Ok(())).is_err());
+ drop(admin);drop(writer);drop(reader);f.shutdown();
+ let restart=tempfile::tempdir().unwrap();let (_ca,crt,key)=certs(restart.path());
+ let mut users=Users::new().unwrap();users.add_relational("reader",Role::ReadOnly,READ,&["public_data".into()]).unwrap();
+ assert!(Server::bind_relational("127.0.0.1:0".parse().unwrap(),f.db.clone(),users,server::tls_config_relational(&crt,&key).unwrap(),restart.path().join("drop-restart-audit"),Options::default()).is_err());
+}

@@ -212,7 +212,7 @@ fn encrypted_relational_impl(source:&mut crate::relational::RelDb,dest:&Path,pas
     crate::backup::require_new(dest)?;
     let expected=source.check()?;
     let (path,db)=new_staging(dest,stats,password,key,rotatable)?;
-    let mut target=crate::relational::RelDb{db};
+    let mut target=crate::relational::RelDb::from_db(db)?;
     let actual=crate::relational::build_packed(source,&mut target)?;
     if actual!=expected{return Err(Error::Corrupt("compacted relational count mismatch"));}
     drop(target);

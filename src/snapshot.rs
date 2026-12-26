@@ -122,12 +122,12 @@ impl RawSnapshot{
 #[derive(Clone)]
 pub struct SharedRelDb{owner:Arc<Mutex<RelDb>>}
 #[derive(Clone)]
-pub struct RelSnapshot{owner:Arc<Mutex<RelDb>>,m:Meta}
+pub struct RelSnapshot{owner:Arc<Mutex<RelDb>>,m:Meta,logical_count:u64}
 impl SharedRelDb{
     pub fn new(db:RelDb)->Result<Self>{healthy(&db.db)?;Ok(Self{owner:Arc::new(Mutex::new(db))})}
     pub fn snapshot(&self)->Result<RelSnapshot>{
-        let m=locked(&self.owner,|db|{healthy(&db.db)?;Ok(db.db.m)})?;
-        Ok(RelSnapshot{owner:Arc::clone(&self.owner),m})
+        let (m,logical_count)=locked(&self.owner,|db|{healthy(&db.db)?;Ok((db.db.m,db.stats()?.record_count))})?;
+        Ok(RelSnapshot{owner:Arc::clone(&self.owner),m,logical_count})
     }
     pub fn write<T>(&self,op:impl FnOnce(&mut RelTx<'_>)->Result<T>)->Result<T>{
         locked(&self.owner,|db|{
@@ -170,7 +170,7 @@ impl SharedRelDb{
 }
 impl RelSnapshot{
     pub fn generation(&self)->u64{self.m.generation}
-    pub fn table_count(&self)->u64{self.m.count}
+    pub fn table_count(&self)->u64{self.logical_count}
     pub fn table(&self,name:&str)->Result<TableInfo>{
         locked(&self.owner,|db|{valid_snapshot(&db.db,self.m)?;relational::lookup(&mut db.db,self.m,name)})
     }

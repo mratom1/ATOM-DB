@@ -34,7 +34,7 @@ pub fn recover_raw(source:impl AsRef<Path>,destination:impl AsRef<Path>,slot:u8,
 pub fn recover_relational(source:impl AsRef<Path>,destination:impl AsRef<Path>,slot:u8,credential_generation:u64,data_generation:u64,password:&[u8],key:Option<&[u8;32]>,dest_password:&[u8],dest_key:Option<&[u8;32]>)->Result<CredentialRecoveryReport>{
     crate::backup::require_new(destination.as_ref())?;
     let db=selected(source.as_ref(),crate::recovery::DatabaseMode::Relational,slot,credential_generation,data_generation,password,key)?;
-    let mut rel=crate::relational::RelDb{db};
+    let mut rel=crate::relational::RelDb::from_db(db)?;
     let copy=crate::compact::recover_relational_snapshot_rotatable(&mut rel,destination.as_ref(),dest_password,dest_key)?;
     Ok(CredentialRecoveryReport{selected_slot:slot,selected_credential_generation:credential_generation,selected_data_generation:data_generation,possible_later_loss:true,copy})
 }

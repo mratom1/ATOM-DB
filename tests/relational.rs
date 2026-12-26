@@ -229,7 +229,11 @@ fn sql_real_crud_and_atomic_script() {
         )
         .is_err()
     );
-    assert!(execute_script(&mut db, "DROP TABLE words;", |_| Ok(())).is_err());
+    assert!(execute_script(&mut db, "DROP TABLE words CASCADE;", |_| Ok(())).is_err());
+    assert_eq!(db.check().unwrap(),(2,2));
+    execute_script(&mut db, "DROP TABLE words RESTRICT;", |_| Ok(())).unwrap();
+    assert!(db.table("words").is_err());
+    assert_eq!(db.stats().unwrap().record_count,1);
 }
 #[test]
 #[ignore = "child abort helper"]

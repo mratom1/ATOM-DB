@@ -8,6 +8,41 @@ const MAX_TABLES: u64 = 65536;
 const MAX_RETIRED_NAMES: usize = 64;
 const MAX_CATALOG_RETIRED: usize = 65536;
 const RENAME_MAGIC:&[u8;8]=b"ATCAT012";
+const HISTORY_MAGIC:&[u8;8]=b"ATHIST01";
+#[derive(Default,Debug,Clone,PartialEq,Eq)]
+struct CatalogHistory{retired_max_id:u64,names:Vec<String>}
+impl CatalogHistory{
+ fn encode(&self)->Result<Vec<u8>>{
+  if self.retired_max_id==0||self.names.is_empty()||self.names.len()>MAX_CATALOG_RETIRED||self.names.windows(2).any(|x|x[0]>=x[1]){
+   return Err(Error::Invalid("invalid catalog history"));
+  }
+  let mut out=HISTORY_MAGIC.to_vec();out.extend_from_slice(&self.retired_max_id.to_le_bytes());out.extend_from_slice(&(self.names.len() as u32).to_le_bytes());
+  for name in &self.names{
+   if ident(name)?!=*name{return Err(Error::Invalid("invalid retired catalog name"));}
+   out.extend_from_slice(&(name.len() as u16).to_le_bytes());out.extend_from_slice(name.as_bytes());
+  }
+  if out.len()>crate::MAX_VALUE{return Err(Error::Invalid("catalog history size"));}
+  Ok(out)
+ }
+ fn decode(mut b:&[u8])->Result<Self>{
+  if take(&mut b,8)?!=HISTORY_MAGIC{return Err(Error::Corrupt("catalog history magic"));}
+  let retired_max_id=get_u64(&mut b)?;let n=get_u32(&mut b)? as usize;
+  if retired_max_id==0||n==0||n>MAX_CATALOG_RETIRED{return Err(Error::Corrupt("catalog history count/floor"));}
+  let mut names=Vec::with_capacity(n);
+  for _ in 0..n{
+   let len=get_u16(&mut b)? as usize;if len==0||len>MAX_NAME{return Err(Error::Corrupt("catalog history name length"));}
+   let name=std::str::from_utf8(take(&mut b,len)?).map_err(|_|Error::Corrupt("catalog history UTF8"))?;
+   if ident(name).ok().as_deref()!=Some(name)||names.last().is_some_and(|p:&String|p.as_str()>=name){return Err(Error::Corrupt("catalog history name/order"));}
+   names.push(name.to_owned());
+  }
+  if !b.is_empty(){return Err(Error::Corrupt("catalog history trailing bytes"));}
+  Ok(Self{retired_max_id,names})
+ }
+}
+fn read_history(db:&mut Db,m:Meta)->Result<Option<CatalogHistory>>{
+ db.get_at(m,0)?.map(|b|CatalogHistory::decode(&b)).transpose()
+}
+
 const CAT_MAGIC: &[u8; 8] = b"ATCAT002";
 const INDEX_CAT_MAGIC: &[u8; 8] = b"ATCAT003";
 const POSTING_CAT_MAGIC: &[u8;8]=b"ATCAT004";
@@ -573,7 +608,7 @@ pub(crate) fn lookup(db: &mut Db, m: Meta, name: &str) -> Result<TableInfo> {
     let name = ident(name)?;
     let mut result = None;
     if m.root != 0 {
-        db.walk(m.root, m.pages, 0, 0, u64::MAX, &mut |k, v| {
+        db.walk(m.root, m.pages, 0, 1, u64::MAX, &mut |k, v| {
             let t = cat_decode(k, v, m.root, m.pages)?;
             if t.name == name {
                 result = Some(t);
@@ -593,32 +628,31 @@ pub(crate) fn table_meta(m: Meta, t: &TableInfo) -> Meta {
 }
 pub struct RelDb {
     pub(crate) db: Db,
+    history_present:bool,
 }
 impl RelDb {
     pub fn create(path: impl AsRef<Path>, ps: u32) -> Result<Self> {
-        Ok(Self {
-            db: Db::create_mode(path, ps, REL_VERSION)?,
-        })
+        Self::from_db(Db::create_mode(path, ps, REL_VERSION)?)
     }
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let db = Db::open_mode(path, REL_VERSION)?;
-        if db.m.count > MAX_TABLES {
-            return Err(Error::Corrupt("catalog size"));
-        }
-        Ok(Self { db })
+        Self::from_db(Db::open_mode(path, REL_VERSION)?)
+    }
+    pub(crate) fn from_db(mut db:Db)->Result<Self>{
+        let m=db.m;let history_present=read_history(&mut db,m)?.is_some();
+        let logical=m.count.checked_sub(u64::from(history_present)).ok_or(Error::Corrupt("catalog count"))?;
+        if logical>MAX_TABLES{return Err(Error::Corrupt("catalog size"));}
+        Ok(Self{db,history_present})
     }
     pub fn create_encrypted(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
-        Ok(Self{db:Db::create_encrypted_mode(path,ps,REL_VERSION,password,key)?})
+        Self::from_db(Db::create_encrypted_mode(path,ps,REL_VERSION,password,key)?)
     }
     pub fn create_encrypted_rotatable(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
-        Ok(Self{db:Db::create_rotatable_mode(path,ps,REL_VERSION,password,key)?})
+        Self::from_db(Db::create_rotatable_mode(path,ps,REL_VERSION,password,key)?)
     }
     pub fn credential_status(&self)->Result<Option<crate::rotation::CredentialStatus>>{self.db.credential_status()}
     pub fn rotate_credentials(&mut self,password:&[u8],key:Option<&[u8;32]>)->Result<crate::rotation::CredentialStatus>{self.db.rotate_credentials(password,key)}
     pub fn open_encrypted(path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
-        let db=Db::open_encrypted_mode(path,REL_VERSION,password,key)?;
-        if db.m.count>MAX_TABLES{return Err(Error::Corrupt("catalog size"));}
-        Ok(Self{db})
+        Self::from_db(Db::open_encrypted_mode(path,REL_VERSION,password,key)?)
     }
     pub fn open_encrypted_anchored(path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>,anchor:&crate::rollback_anchor::RollbackAnchor)->Result<Self>{
         let mut db=Self::open_encrypted(path,password,key)?;
@@ -636,7 +670,9 @@ impl RelDb {
         Ok(())
     }
     pub fn stats(&self) -> Result<crate::Stats> {
-        self.db.stats()
+        let mut stats=self.db.stats()?;
+        stats.record_count=stats.record_count.checked_sub(u64::from(self.history_present)).ok_or(Error::Corrupt("catalog count"))?;
+        Ok(stats)
     }
     pub fn configure_buffers(&mut self, read: usize, dirty: usize) -> Result<()> {
         self.db.configure_buffers(read, dirty)
@@ -652,7 +688,7 @@ impl RelDb {
         self.db.usable()?;
         let m = self.db.m;
         if m.root != 0 {
-            self.db.walk(m.root, m.pages, 0, 0, u64::MAX, &mut |k, v| {
+            self.db.walk(m.root, m.pages, 0, 1, u64::MAX, &mut |k, v| {
                 f(&cat_decode(k, v, m.root, m.pages)?)
             })?;
         }
@@ -683,26 +719,33 @@ impl RelDb {
         Ok(())
     }
     pub fn transaction(&mut self) -> Result<RelTx<'_>> {
+        let pending_history=self.history_present;
         Ok(RelTx {
             tx: self.db.transaction()?,
             failed: false,
+            history_present:&mut self.history_present,
+            pending_history,
         })
     }
     pub fn check(&mut self) -> Result<(u64, u64)> {
         self.db.usable()?;
         let m = self.db.m;
-        if m.count > MAX_TABLES {
-            return Err(Error::Corrupt("catalog size"));
-        }
+        let history=read_history(&mut self.db,m)?;
+        if history.is_some()!=self.history_present{return Err(Error::Corrupt("catalog history state"));}
+        let logical=m.count.checked_sub(u64::from(history.is_some())).ok_or(Error::Corrupt("catalog count"))?;
+        if logical>MAX_TABLES{return Err(Error::Corrupt("catalog size"));}
         // Validate the catalog tree first, then load descriptors one at a time.
         // In particular, do not retain all tables' DEFAULT/CHECK metadata.
-        let n = self.db.verify_each(|id, b| {cat_decode(id,b,m.root,m.pages)?;Ok(())})?;
-        let mut names = BTreeSet::new();
-        let mut retired_count=0usize;
+        let n = self.db.verify_each(|id, b| {if id==0{CatalogHistory::decode(b)?;}else{cat_decode(id,b,m.root,m.pages)?;}Ok(())})?;
+        if n!=m.count{return Err(Error::Corrupt("catalog count mismatch"));}
+        let history=history.unwrap_or_default();
+        let mut retired_count=history.names.len();
+        let mut names=history.names.into_iter().collect::<BTreeSet<_>>();
+
         let mut index_names=BTreeSet::new();
         let mut roots = BTreeSet::new();
         let mut total = 0u64;
-        let mut next=if m.root==0{None}else{Some(0u64)};
+        let mut next=if m.root==0{None}else{Some(1u64)};
         while let Some(lo)=next{
             let mut ids=Vec::with_capacity(INDEX_BATCH);
             self.db.walk(m.root,m.pages,0,lo,u64::MAX,&mut|id,_|{ids.push(id);Ok(ids.len()<INDEX_BATCH)})?;
@@ -741,12 +784,14 @@ impl RelDb {
                 .ok_or(Error::Corrupt("total row overflow"))?;
             }
         }
-        Ok((n, total))
+        Ok((logical, total))
     }
 }
 pub struct RelTx<'a> {
     tx: Tx<'a>,
     failed: bool,
+    history_present:&'a mut bool,
+    pending_history:bool,
 }
 impl RelTx<'_> {
     fn ensure(&self) -> Result<()> {
@@ -788,14 +833,17 @@ impl RelTx<'_> {
             }
             self.tx.flush_staged()?;
             let m = self.tx.m;
-            if m.count >= MAX_TABLES {
-                return Err(Error::Invalid("active table limit 65536"));
-            }
-            let mut max = 0u64;
+            let history=read_history(self.tx.db,m)?;
+            if history.is_some()!=self.pending_history{return Err(Error::Corrupt("catalog history state"));}
+            let active=m.count.checked_sub(u64::from(history.is_some())).ok_or(Error::Corrupt("catalog count"))?;
+            if active>=MAX_TABLES{return Err(Error::Invalid("active table limit 65536"));}
+            let history=history.unwrap_or_default();
+            if history.names.binary_search(&name).is_ok(){return Err(Error::Exists);}
+            let mut max=history.retired_max_id;
             if m.root != 0 {
                 self.tx
                     .db
-                    .walk(m.root, m.pages, 0, 0, u64::MAX, &mut |id, b| {
+                    .walk(m.root, m.pages, 0, 1, u64::MAX, &mut |id, b| {
                         let t = cat_decode(id, b, m.root, m.pages)?;
                         if t.name == name || t.retired_names.binary_search(&name).is_ok() {
                             return Err(Error::Exists);
@@ -963,11 +1011,32 @@ impl RelTx<'_> {
     }
     pub fn commit(self) -> Result<()> {
         self.ensure()?;
-        self.tx.commit()
+        self.tx.commit()?;
+        *self.history_present=self.pending_history;
+        Ok(())
     }
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn catalog_history_encoding_corruption_and_retired_cap_fail_closed(){
+        let hist=CatalogHistory{retired_max_id:9,names:vec!["a".into(),"old".into()]};
+        let bytes=hist.encode().unwrap();assert_eq!(CatalogHistory::decode(&bytes).unwrap(),hist);
+        for i in 0..bytes.len(){assert!(CatalogHistory::decode(&bytes[..i]).is_err());}
+        let mut bad=hist.clone();bad.names=vec!["x".into(),"x".into()];assert!(bad.encode().is_err());
+        bad.names=vec!["UPPER".into()];assert!(bad.encode().is_err());
+        bad=hist.clone();bad.retired_max_id=0;assert!(bad.encode().is_err());
+        let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("hist.atomdb"),4096).unwrap();
+        let schema=Schema{columns:vec![Column{name:"v".into(),data_type:Type::Text,nullable:true}]};
+        let mut tx=db.transaction().unwrap();tx.create_table("active",schema).unwrap();tx.commit().unwrap();
+        let history=CatalogHistory{retired_max_id:100_000,names:(0..MAX_CATALOG_RETIRED).map(|i|format!("old_{i:06}")).collect()};
+        let mut tx=db.db.transaction().unwrap();tx.put(0,&history.encode().unwrap()).unwrap();tx.commit().unwrap();db.history_present=true;
+        assert_eq!(db.check().unwrap(),(1,0));let generation=db.stats().unwrap().generation;
+        let mut tx=db.transaction().unwrap();assert!(tx.drop_table("active").is_err());assert!(tx.commit().is_err());assert_eq!(db.stats().unwrap().generation,generation);assert_eq!(db.check().unwrap(),(1,0));
+        let mut corrupt=hist;corrupt.names=vec!["active".into()];
+        let mut tx=db.db.transaction().unwrap();tx.put(0,&corrupt.encode().unwrap()).unwrap();tx.commit().unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+    }
     #[test]
     fn retired_name_descriptor_and_global_collision_fail_closed(){
         let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("retired.atomdb"),4096).unwrap();
@@ -1314,6 +1383,7 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
     let mut mappings = roots.into_iter();
     let rows = source.db.cursor()?.map(|row| {
         let (id, bytes) = row?;
+        if id==0{CatalogHistory::decode(&bytes)?;return Ok((id,bytes));}
         let (expected_id, root, count,index_roots) = mappings.next().ok_or(Error::Corrupt("missing compacted table root"))?;
         if id != expected_id { return Err(Error::Corrupt("compacted catalog order mismatch")); }
         let mut table = cat_decode(id, &bytes, source_meta.root, source_meta.pages)?;
@@ -1331,7 +1401,9 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
         return Err(Error::Corrupt("compacted catalog length mismatch"));
     }
     tx.commit()?;
-    Ok((tables,total))
+    destination.history_present=source.history_present;
+    let logical=tables.checked_sub(u64::from(source.history_present)).ok_or(Error::Corrupt("catalog count"))?;
+    Ok((logical,total))
 }
 
 /// Compare exactly the visible logical catalog and every raw encoded row.
@@ -1339,7 +1411,7 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
 pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Result<()> {
     let source_meta = source.db.m;
     let dest_meta = destination.db.m;
-    if source_meta.count != dest_meta.count { return Err(Error::Corrupt("compacted table count mismatch")); }
+    if source_meta.count != dest_meta.count || source.db.get_at(source_meta,0)?!=destination.db.get_at(dest_meta,0)? { return Err(Error::Corrupt("compacted catalog history/count mismatch")); }
     let mut ids = Vec::new();
     source.list_tables(|table| { ids.push(table.id); Ok(true) })?;
     let mut dest_ids = Vec::new();
@@ -1505,7 +1577,7 @@ fn verify_index(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex)->Result<()>{
 fn find_index_owner(db:&mut Db,m:Meta,name:&str)->Result<Option<TableInfo>>{
     let name=ident(name)?;
     let mut found=None;
-    if m.root!=0{db.walk(m.root,m.pages,0,0,u64::MAX,&mut|id,b|{
+    if m.root!=0{db.walk(m.root,m.pages,0,1,u64::MAX,&mut|id,b|{
         let t=cat_decode(id,b,m.root,m.pages)?;
         if t.indexes.iter().any(|i|i.name==name){found=Some(t);Ok(false)}else{Ok(true)}
     })?;}
@@ -1563,6 +1635,50 @@ impl RelDb{
 #[derive(Clone,Copy)]
 enum Change{Insert,Update,Delete}
 impl RelTx<'_>{
+    /// Explicit logical DROP, with RESTRICT and permanent ID/name history.
+    pub fn drop_table(&mut self,name:&str)->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            let t=self.find(name)?;let m=self.tx.m;
+            if !t.referenced_by.is_empty(){return Err(Error::Invalid("table is referenced by a foreign key"));}
+            let history=read_history(self.tx.db,m)?;
+            if history.is_some()!=self.pending_history{return Err(Error::Corrupt("catalog history state"));}
+            let mut history=history.unwrap_or_default();
+            let mut retired=history.names.len();
+            let mut seen=history.names.iter().cloned().collect::<BTreeSet<_>>();
+            self.tx.db.walk(m.root,m.pages,0,1,u64::MAX,&mut|id,b|{
+                let other=cat_decode(id,b,m.root,m.pages)?;
+                retired=retired.checked_add(other.retired_names.len()).ok_or(Error::Corrupt("retired name count overflow"))?;
+                if retired>MAX_CATALOG_RETIRED||!seen.insert(other.name.clone()){return Err(Error::Corrupt("catalog retired name limit or duplicate"));}
+                for alias in &other.retired_names{if !seen.insert(alias.clone()){return Err(Error::Corrupt("duplicate active/retired name"));}}
+                if other.foreign_keys.iter().any(|f|f.parent_table==t.id){return Err(Error::Corrupt("missing reverse foreign key"));}
+                Ok(true)
+            })?;
+            if retired>=MAX_CATALOG_RETIRED{return Err(Error::Invalid("catalog retired name limit"));}
+            foreign_keys::targets(self.tx.db,m,&t)?;
+            let mut names=t.retired_names.clone();names.push(t.name.clone());
+            for n in names{
+                match history.names.binary_search(&n){Ok(_)=>return Err(Error::Corrupt("active/retired name overlap")),Err(pos)=>history.names.insert(pos,n)}
+            }
+            history.retired_max_id=history.retired_max_id.max(t.id);
+            let encoded=history.encode()?;
+            let parents=t.foreign_keys.iter().map(|f|f.parent_table).collect::<BTreeSet<_>>();
+            for parent in parents{
+                let cat=self.tx.m;
+                let b=self.tx.db.get_at(cat,parent)?.ok_or(Error::Corrupt("missing parent catalog"))?;
+                let mut p=cat_decode(parent,&b,cat.root,cat.pages)?;
+                let pos=p.referenced_by.binary_search(&t.id).map_err(|_|Error::Corrupt("missing reverse foreign key"))?;
+                p.referenced_by.remove(pos);
+                self.save_table(&p)?;
+            }
+            self.tx.put(0,&encoded)?;
+            if !self.tx.delete(t.id)?{return Err(Error::Corrupt("dropped table absent"));}
+            self.tx.flush_staged()?;
+            self.pending_history=true;
+            Ok(())
+        })();
+        self.fail(result)
+    }
     /// Atomic metadata-only rename, preserving persistent table ID and roots.
     pub fn rename_table(&mut self,old:&str,new:&str)->Result<()>{
         self.ensure()?;
@@ -1571,8 +1687,12 @@ impl RelTx<'_>{
             let name=ident(new)?;
             if t.name==name{return Err(Error::Exists);}
             let m=self.tx.m;
-            let mut retired=0usize;
-            self.tx.db.walk(m.root,m.pages,0,0,u64::MAX,&mut|id,b|{
+            let history=read_history(self.tx.db,m)?;
+            if history.is_some()!=self.pending_history{return Err(Error::Corrupt("catalog history state"));}
+            let history=history.unwrap_or_default();
+            if history.names.binary_search(&name).is_ok(){return Err(Error::Exists);}
+            let mut retired=history.names.len();
+            self.tx.db.walk(m.root,m.pages,0,1,u64::MAX,&mut|id,b|{
                 let other=cat_decode(id,b,m.root,m.pages)?;
                 retired=retired.checked_add(other.retired_names.len()).ok_or(Error::Corrupt("retired name count overflow"))?;
                 if other.id!=t.id&&(other.name==name||other.retired_names.binary_search(&name).is_ok()){

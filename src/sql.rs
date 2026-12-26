@@ -164,6 +164,7 @@ enum Stmt {
     RenameColumn(String,String,String),
     AddColumn(String,Column,Option<Value>,Vec<(CheckOp,Value)>),
     DropIndex(String),
+    DropTable(String),
     RebuildIndex(String),
     Explain(Box<Stmt>),
     Insert(String, Option<Vec<String>>, Vec<Vec<Literal>>),
@@ -383,7 +384,10 @@ impl Parser {
             }
             self.need("to")?;return Ok(Stmt::RenameTable(table,self.ident()?));
         }
-        if self.kw("drop"){self.need("index")?;return Ok(Stmt::DropIndex(self.ident()?));}
+        if self.kw("drop"){
+            if self.kw("table"){let name=self.ident()?;self.kw("restrict");return Ok(Stmt::DropTable(name));}
+            self.need("index")?;return Ok(Stmt::DropIndex(self.ident()?));
+        }
         if self.kw("reindex"){return Ok(Stmt::RebuildIndex(self.ident()?));}
         if self.kw("create") {
             if self.kw("fulltext"){
@@ -778,6 +782,7 @@ fn execute(
         Stmt::RenameColumn(table,old,new)=>{tx.rename_column(&table,&old,&new)?;out(Event::Affected(0))}
         Stmt::AddColumn(table,col,default,checks)=>{tx.add_column(&table,col,default,checks)?;out(Event::Affected(0))}
         Stmt::DropIndex(name)=>{tx.drop_index(&name)?;out(Event::Affected(0))}
+        Stmt::DropTable(name)=>{tx.drop_table(&name)?;out(Event::Affected(0))}
         Stmt::RebuildIndex(name)=>{tx.rebuild_index(&name)?;out(Event::Affected(0))}
         Stmt::Analytics(a)=>analytics::execute(tx,a,out),
         Stmt::Join(j)=>join::execute(tx,j,out),
