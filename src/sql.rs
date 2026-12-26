@@ -165,6 +165,9 @@ enum Stmt {
     Begin,
     Commit,
     Rollback,
+    Savepoint(String),
+    RollbackTo(String),
+    ReleaseSavepoint(String),
     Create(String, Schema, TableConstraints,Vec<(u16,String)>,bool),
     CreateUnique(String,String,String),
     CreateIndex(String,String,String),
@@ -373,8 +376,11 @@ impl Parser {
             return Ok(Stmt::Commit);
         }
         if self.kw("rollback") {
+            if self.kw("to"){self.kw("savepoint");return Ok(Stmt::RollbackTo(self.ident()?));}
             return Ok(Stmt::Rollback);
         }
+        if self.kw("savepoint"){return Ok(Stmt::Savepoint(self.ident()?));}
+        if self.kw("release"){self.kw("savepoint");return Ok(Stmt::ReleaseSavepoint(self.ident()?));}
         if self.kw("show"){
             if self.kw("tables"){let(l,o)=self.pagination()?;return Ok(Stmt::ShowTables(l,o));}
             if self.kw("indexes"){self.need("from")?;return Ok(Stmt::ShowIndexes(self.ident()?));}
@@ -1179,9 +1185,17 @@ pub fn execute_script_controlled(
             "only one explicit transaction wrapper supported",
         ));
     }
+    if !begin&&stmts.iter().any(|s|matches!(s,Stmt::Savepoint(_)|Stmt::RollbackTo(_)|Stmt::ReleaseSavepoint(_))){
+        return Err(Error::Invalid("savepoints require BEGIN ... COMMIT/ROLLBACK script"));
+    }
     let mut tx = db.transaction()?;
     for s in stmts {
-        execute(&mut tx,s,control,&mut out)?;
+        match s{
+            Stmt::Savepoint(name)=>tx.savepoint(&name)?,
+            Stmt::RollbackTo(name)=>tx.rollback_to_savepoint(&name)?,
+            Stmt::ReleaseSavepoint(name)=>tx.release_savepoint(&name)?,
+            other=>execute(&mut tx,other,control,&mut out)?,
+        }
         control.check()?;
     }
     if rollback {
@@ -1253,7 +1267,7 @@ impl PreparedStatement {
         }).collect::<Result<Vec<_>>>()?;
         let mut p = Parser { tokens, i: 0 };
         let stmt = p.statement()?;
-        if p.peek().is_some() || matches!(stmt, Stmt::Begin | Stmt::Commit | Stmt::Rollback) {
+        if p.peek().is_some() || matches!(stmt, Stmt::Begin | Stmt::Commit | Stmt::Rollback | Stmt::Savepoint(_) | Stmt::RollbackTo(_) | Stmt::ReleaseSavepoint(_)) {
             return Err(Error::Invalid("prepare requires one non-transaction statement"));
         }
         Ok(stmt)

@@ -426,7 +426,7 @@ mod relational_tests{
     fn relational_crash_child(){
         let path=std::env::var_os("ATOMDB_REL_JOURNAL_TEST_PATH").unwrap();
         let mut db=RelDb::open_encrypted_journaled(&path,PW,None).unwrap();
-        sql::execute_script(&mut db,"UPDATE words SET word='မြန်မာ SECRET fixture', n=9 WHERE id=1; INSERT INTO words VALUES(2,'new row',2);",|_|Ok(())).unwrap();
+        sql::execute_script(&mut db,"BEGIN; SAVEPOINT discard; UPDATE words SET word='discarded row', n=8 WHERE id=1; INSERT INTO words VALUES(3,'discarded',3); ROLLBACK TO discard; UPDATE words SET word='မြန်မာ SECRET fixture', n=9 WHERE id=1; INSERT INTO words VALUES(2,'new row',2); COMMIT;",|_|Ok(())).unwrap();
         panic!("crash hook not triggered");
     }
     #[test]

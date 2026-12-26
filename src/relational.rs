@@ -823,6 +823,7 @@ impl RelDb {
             history_present:&mut self.history_present,
             pending_history,
             journal_path:self.journal_path.as_deref(),
+            savepoints:Vec::new(),
         })
     }
     pub fn check(&mut self) -> Result<(u64, u64)> {
@@ -891,6 +892,7 @@ pub struct RelTx<'a> {
     history_present:&'a mut bool,
     pending_history:bool,
     journal_path:Option<&'a Path>,
+    savepoints:Vec<(String,Meta,bool)>,
 }
 impl RelTx<'_> {
     fn ensure(&self) -> Result<()> {
@@ -1148,6 +1150,32 @@ impl RelTx<'_> {
             })?;
         }
         Ok(())
+    }
+    /// A bounded named savepoint inside this transaction. Materialize staged
+    /// COW pages so the saved catalog and all referenced roots are immutable.
+    /// No committed header is updated. Duplicate names shadow earlier ones.
+    pub fn savepoint(&mut self,name:&str)->Result<()>{
+        self.ensure()?;let name=ident(name)?;
+        if self.savepoints.len()>=64{return Err(Error::Invalid("savepoint count exceeds 64"));}
+        if let Err(e)=self.tx.flush_staged(){self.failed=true;return Err(e);}
+        self.savepoints.push((name,self.tx.m,self.pending_history));Ok(())
+    }
+    /// Restore the named checkpoint, retaining it and discarding younger
+    /// checkpoints. Never rewrites committed pages; a later append may reuse
+    /// uncommitted page IDs with fresh AEAD nonces. After any engine error a
+    /// full rollback is required, rather than attempting to revive the tx.
+    pub fn rollback_to_savepoint(&mut self,name:&str)->Result<()>{
+        self.ensure()?;let name=ident(name)?;
+        let index=self.savepoints.iter().rposition(|s|s.0==name).ok_or(Error::Invalid("unknown savepoint"))?;
+        let (_,meta,history)=&self.savepoints[index];
+        self.tx.m=*meta;self.tx.staged.clear();self.tx.next_virtual=crate::VIRTUAL_ID;
+        self.pending_history=*history;self.savepoints.truncate(index+1);Ok(())
+    }
+    /// Release the named checkpoint and all nested checkpoints.
+    pub fn release_savepoint(&mut self,name:&str)->Result<()>{
+        self.ensure()?;let name=ident(name)?;
+        let index=self.savepoints.iter().rposition(|s|s.0==name).ok_or(Error::Invalid("unknown savepoint"))?;
+        self.savepoints.truncate(index);Ok(())
     }
     pub fn rollback(self) {
         self.tx.rollback()

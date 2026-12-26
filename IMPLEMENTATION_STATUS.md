@@ -146,3 +146,7 @@ Verified database-pinned AUTH3 login requiring independently enrolled ML-DSA-65 
 ## Relational transaction journal checkpoint
 
 Encrypted relational authenticated COW intent journal enabled through Rust, CLI, Unix C ABI/Python and dedicated server flag. Real subprocess crashes before intent, after intent and after header verified; exact schema/rows/index recovery to new file, wrong generation/mode/tamper denied, source unchanged. 224 full Linux server-pq tests passed, zero failed, seven crash-child helpers ignored. 1M encrypted records journaled insertion 10.649780s, equal file size to COW, exact values, indexes and reopen. See RELATIONAL_JOURNAL.md and RELATIONAL_JOURNAL_TEST_REPORT.md. Not full logical WAL or general MVCC.
+
+## Local savepoint checkpoint
+
+Relational SQL/Rust transactions support bounded nested named savepoints with deliberate partial rollback, catalog/history, rows/indexes, uncommitted auto-ID state and overflow pages preserved. Atomic script failure still rolls back the entire transaction. Journaled process-crash recovery verified after a deliberate savepoint rollback. Full Linux server-pq release 228 tests passed, zero failed, seven crash-child helpers ignored; classical feature check and five Python migration tests passed. See SAVEPOINTS.md and SAVEPOINT_TEST_REPORT.md. Remote session savepoints, general logical undo/WAL, full multiwriter MVCC and key lifecycle remain incomplete.
