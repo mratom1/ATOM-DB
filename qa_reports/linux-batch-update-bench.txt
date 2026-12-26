@@ -1,0 +1,17 @@
+available logical CPUs 9
+model name	: AMD EPYC 7763 64-Core Processor
+               total        used        free      shared  buff/cache   available
+Mem:            9967         818        8192           0        1238        9148
+Swap:              0           0           0
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vdb         20G  1.1G   18G   6% <checkout-parent>
+{"update_mode":"row","rows":100000,"updated":1000,"bytes_per_value":32,"bootstrap_bytes":6984528,"delta_bytes":16384744,"bulk_s":0.624927,"bootstrap_pull_import_s":1.190984,"update_s":0.779018,"delta_pull_import_s":2.443992,"restore_s":1.156303,"exact_check_s":0.842468,"all_exact":true}
+records=100000 update_mode=row elapsed=8.292909s peak_rss_kib=74604 exit=0
+{"update_mode":"batch","rows":100000,"updated":1000,"bytes_per_value":32,"bootstrap_bytes":6984528,"delta_bytes":82424,"bulk_s":0.230015,"bootstrap_pull_import_s":0.844734,"update_s":0.057557,"delta_pull_import_s":0.616682,"restore_s":1.295984,"exact_check_s":0.727317,"all_exact":true}
+records=100000 update_mode=batch elapsed=5.137093s peak_rss_kib=74904 exit=0
+{"update_mode":"row","rows":1000000,"updated":10000,"bytes_per_value":32,"bootstrap_bytes":69715728,"delta_bytes":163843000,"bulk_s":2.705661,"bootstrap_pull_import_s":3.128754,"update_s":7.996698,"delta_pull_import_s":10.064315,"restore_s":6.878813,"exact_check_s":2.072768,"all_exact":true}
+records=1000000 update_mode=row elapsed=35.180714s peak_rss_kib=73336 exit=0
+{"update_mode":"batch","rows":1000000,"updated":10000,"bytes_per_value":32,"bootstrap_bytes":69715728,"delta_bytes":709112,"bulk_s":5.553011,"bootstrap_pull_import_s":3.710336,"update_s":0.185076,"delta_pull_import_s":2.468384,"restore_s":2.971029,"exact_check_s":1.772656,"all_exact":true}
+records=1000000 update_mode=batch elapsed=18.808966s peak_rss_kib=76292 exit=0
+{"update_mode":"batch","rows":10000000,"updated":100000,"bytes_per_value":32,"bootstrap_bytes":696999024,"delta_bytes":6984280,"bulk_s":74.203072,"bootstrap_pull_import_s":41.190683,"update_s":3.755543,"delta_pull_import_s":45.660171,"restore_s":64.679411,"exact_check_s":125.255204,"all_exact":true}
+records=10000000 update_mode=batch elapsed=397.333899s peak_rss_kib=91836 exit=0

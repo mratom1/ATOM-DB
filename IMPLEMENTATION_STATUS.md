@@ -2,7 +2,7 @@
 
 **Engineering checkpoint: 2026-12-26. Unreleased, not production-ready.** This is the short current status; [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) is the detailed requirement-by-requirement ledger. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/IMPLEMENTATION_STATUS.md) preserves earlier chronological checkpoints.
 
-Latest tested engine: strict-PQ authenticated remote replica pull. **295 passed, 0 failed, 14 intentionally ignored subprocess helpers** on Linux x86_64 release with `server-pq`. No-default and classical server compile checks passed. [Actual full test log](qa_reports/linux-replica-pull-full.txt), [latest test report](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md).
+Latest tested engine: bounded native/SQL relational batch update. **302 passed, 0 failed, 14 intentionally ignored subprocess helpers** on Linux x86_64 release with `server-pq`. No-default and classical server compile checks, prior/current binary exchange and strict remote prepared batch passed. [Actual full test log](qa_reports/linux-batch-update-full.txt), [latest test report](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md).
 
 | Area | Working, tested scope | Outstanding |
 |---|---|---|
@@ -17,7 +17,8 @@ Latest tested engine: strict-PQ authenticated remote replica pull. **295 passed,
 
 ## Latest measurable work
 
-- Actual strict-PQ primary-to-follower CLI pull, explicit full-admin grant, exact pin/bootstrap/suffix/revocation/cleanup tests. Loopback network pull and independent restored relational rows verified at 10,000,000 rows. 10M measured 696,999,024-byte bootstrap, 2,048,031,752-byte physical update suffix, 82,100 KiB peak RSS and 521.691 s total. See the [executed benchmark](qa_reports/linux-replica-pull-bench.txt); per-row relational updates show COW write amplification, not guaranteed smaller deltas.
+- Batch update now coalesces unindexed native and consecutive same-table point SQL writes. 1M exact matched workload: 163,843,000 → 709,112 byte delta, 7.997 → 0.185 s update. 10M all rows exact: previous 2,048,031,752 → 6,984,280 byte delta (99.66% lower), 3.756 s update and 45.660 s pull/import. [Measured benchmark](qa_reports/linux-batch-update-bench.txt). Indexed updates still use per-row maintenance; no arbitrary-predicate or universal latency claim.
+- Strict-PQ network replica pull, revocation, independent pinning and exact restore remain verified; [prior per-row baseline](qa_reports/linux-replica-pull-bench.txt) and the optimized comparison above use the same record workload.
 - Replica recovery: actual Linux 10 million records, 100,000 updates; initial encrypted bundle 571,147,488 bytes and update bundle 5,722,696 bytes. Both historic and current restores checked every value. File transfer was operator-driven, not automatic consensus or WAN replication.
 - Prior range MVCC: 800/800 disjoint transactions committed at 10M, exact reopened data; not arbitrary SQL predicate MVCC.
 - Prior measured 100M raw authenticated journal benchmark and 20M typed rows; different workloads cannot be compared as one performance guarantee.
@@ -25,4 +26,4 @@ Latest tested engine: strict-PQ authenticated remote replica pull. **295 passed,
 
 ## Current work and release gate
 
-Next native engineering: reduce verified relational update amplification, automate trusted replica checkpoint/control, and complete transaction/version lifecycle and consensus. Continue SQL/SDK/platform and benchmark work after dependency gates. No production release until durability, security, deployment, SDK and real application tests are satisfied. See [ROADMAP](ROADMAP.md) and [KNOWN_LIMITATIONS](KNOWN_LIMITATIONS.md).
+Next native engineering: automate trusted replica checkpoint/control, and complete transaction/version lifecycle and consensus. Broader indexed updates, reclamation and SQL workloads remain separate. Continue SQL/SDK/platform and benchmark work after dependency gates. No production release until durability, security, deployment, SDK and real application tests are satisfied. See [ROADMAP](ROADMAP.md) and [KNOWN_LIMITATIONS](KNOWN_LIMITATIONS.md).

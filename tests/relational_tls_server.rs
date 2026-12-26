@@ -452,3 +452,30 @@ fn explicit_remote_batch_atomic_prepared_acl_and_budget(){
     assert!(events.is_empty());
     w.quit().unwrap();r.quit().unwrap();drop(w);drop(r);f.db.check().unwrap();f.shutdown();
 }
+
+#[test]
+fn remote_unindexed_update_run_preserves_acl_events_and_work_rollback(){
+    let mut f=Fixture::setup_with_work(false,false,Some(4));
+    let mut admin=f.client("admin",ADMIN);
+    let mut writer=f.client("writer",WRITE);
+    let mut reader=f.client("other",OTHER);
+    let script="UPDATE private_data SET word=? WHERE id=?; UPDATE private_data SET word=? WHERE id=?";
+    let params=[Value::Text("မြန်မာ".into()),Value::Unsigned(1),Value::Text("final".into()),Value::Unsigned(1)];
+    for c in [&mut writer,&mut reader]{
+        let mut n=0;
+        assert_eq!(c.execute_batch(script,&params,10,8192,|_|{n+=1;Ok(true)}).unwrap(),server::DENIED);
+        assert_eq!(n,0);
+    }
+    let mut events=vec![];
+    assert_eq!(admin.execute_batch(script,&params,10,8192,|e|{events.push(e);Ok(true)}).unwrap(),server::OK);
+    assert_eq!(events.iter().filter(|e|e.kind==remote_sql::AFFECTED&&e.affected==1).count(),2);
+    assert_eq!(f.db.get("private_data",1).unwrap().unwrap().values,vec![Value::Text("final".into())]);
+    events.clear();
+    assert_eq!(admin.execute_batch("UPDATE private_data SET word='one' WHERE id=1; UPDATE private_data SET word='two' WHERE id=1; UPDATE private_data SET word='three' WHERE id=1",&[],10,8192,|e|{events.push(e);Ok(true)}).unwrap(),remote_sql::LIMIT_REPLY);
+    assert_eq!(events.iter().filter(|e|e.kind==remote_sql::AFFECTED&&e.affected==1).count(),2);
+    assert_eq!(f.db.get("private_data",1).unwrap().unwrap().values,vec![Value::Text("final".into())]);
+    assert_ne!(admin.execute_batch("UPDATE private_data SET word='bad' WHERE id=1; UPDATE private_data SET word='missing' WHERE id=99",&[],10,8192,|_|Ok(true)).unwrap(),server::OK);
+    assert_eq!(f.db.get("private_data",1).unwrap().unwrap().values,vec![Value::Text("final".into())]);
+    admin.quit().unwrap();writer.quit().unwrap();reader.quit().unwrap();drop(admin);drop(writer);drop(reader);
+    f.db.check().unwrap();f.shutdown();
+}

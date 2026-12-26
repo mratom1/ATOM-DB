@@ -8,7 +8,9 @@ fn main()->std::result::Result<(),Box<dyn std::error::Error>>{
     const PW:&[u8]=b"replica pull benchmark disposable DB password";
     const KEY:&[u8;32]=&[0x77;32];const MAX:u64=16*1024*1024*1024;
     let a:Vec<String>=std::env::args().collect();
-    if a.len()!=6{return Err("RECORDS TEMP_PARENT ROOT_PEM LEAF_PEM LEAF_KEY".into());}
+    if !(6..=7).contains(&a.len()){return Err("RECORDS TEMP_PARENT ROOT_PEM LEAF_PEM LEAF_KEY [batch|row]".into());}
+    let mode=a.get(6).map(String::as_str).unwrap_or("batch");
+    if !matches!(mode,"batch"|"row"){return Err("update mode must be batch or row".into());}
     let n=a[1].parse::<u64>()?;if !(100..=100_000_000).contains(&n){return Err("record count outside benchmark bounds".into());}
     let ca=Path::new(&a[3]);let cert=Path::new(&a[4]);let tlskey=Path::new(&a[5]);
     let mut reader=std::io::BufReader::new(fs::File::open(cert)?);
@@ -38,7 +40,11 @@ fn main()->std::result::Result<(),Box<dyn std::error::Error>>{
     let operation=(||->atomdb::Result<_>{
         let connect=||ReplicaClient::connect(addr,"localhost",ca,Duration::from_secs(60),pin,"replica",PW,base.database_identity,&signer);
         let start=Instant::now();let initial=connect()?.pull(&replica,KEY,None,base,MAX)?;let bootstrap_s=start.elapsed().as_secs_f64();
-        let updates=n/100;let start=Instant::now();db.write(|tx|{for k in 0..updates{tx.update("data",row(k,true))?;}Ok(())})?;let update_s=start.elapsed().as_secs_f64();
+        let updates=n/100;let start=Instant::now();db.write(|tx|{
+            if mode=="batch"{assert_eq!(tx.update_many("data",(0..updates).map(|k|Ok(row(k,true))))?,updates);}
+            else{for k in 0..updates{tx.update("data",row(k,true))?;}}
+            Ok(())
+        })?;let update_s=start.elapsed().as_secs_f64();
         let head=db.pitr_checkpoint()?;let start=Instant::now();let delta=connect()?.pull(&replica,KEY,Some(base),head,MAX)?;let delta_s=start.elapsed().as_secs_f64();
         Ok((initial,delta,head,updates,bootstrap_s,update_s,delta_s))
     })();
@@ -49,7 +55,7 @@ fn main()->std::result::Result<(),Box<dyn std::error::Error>>{
     let restore_s=start.elapsed().as_secs_f64();let start=Instant::now();let mut out=RelDb::open_encrypted(out,PW,None)?;
     let mut seen=0;out.scan("data",0,u64::MAX,|r|{if r!=row(seen,seen<updates){return Err(atomdb::Error::Corrupt("replica pull exact mismatch"));}seen+=1;Ok(true)})?;
     assert_eq!(seen,n);assert_eq!(out.check()?,(1,n));let exact_s=start.elapsed().as_secs_f64();
-    println!("{{\"rows\":{n},\"updated\":{updates},\"bytes_per_value\":32,\"bootstrap_bytes\":{},\"delta_bytes\":{},\"bulk_s\":{bulk_s:.6},\"bootstrap_pull_import_s\":{bootstrap_s:.6},\"update_s\":{update_s:.6},\"delta_pull_import_s\":{delta_s:.6},\"restore_s\":{restore_s:.6},\"exact_check_s\":{exact_s:.6},\"all_exact\":true}}",initial.bundle_bytes,delta.bundle_bytes);
+    println!("{{\"update_mode\":\"{mode}\",\"rows\":{n},\"updated\":{updates},\"bytes_per_value\":32,\"bootstrap_bytes\":{},\"delta_bytes\":{},\"bulk_s\":{bulk_s:.6},\"bootstrap_pull_import_s\":{bootstrap_s:.6},\"update_s\":{update_s:.6},\"delta_pull_import_s\":{delta_s:.6},\"restore_s\":{restore_s:.6},\"exact_check_s\":{exact_s:.6},\"all_exact\":true}}",initial.bundle_bytes,delta.bundle_bytes);
     Ok(())
 }
 #[cfg(not(all(unix,feature="server-pq")))]

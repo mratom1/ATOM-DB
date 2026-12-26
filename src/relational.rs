@@ -1124,6 +1124,77 @@ impl RelTx<'_> {
             self.with_table(name, |tx,schema,cat|{let b=encode_checked_row(schema,&row.values)?;let targets=foreign_keys::targets(tx.db,cat,schema)?;foreign_keys::enforce(tx.db,&targets,&row.values)?;tx.update(row.id,&b)})
         }else{self.indexed_change(name,row.id,Some(row),Change::Update).map(|_|())}
     }
+    /// Stream fully specified replacements in input order inside this transaction.
+    /// Missing IDs, invalid values, index conflicts and iterator errors poison
+    /// the transaction; repeated IDs have normal sequential update semantics.
+    /// Unindexed tables keep the row root staged across the batch, subject to
+    /// the existing dirty-page budget, then publish one catalog descriptor.
+    /// Indexed tables deliberately retain ordinary per-row index maintenance.
+    pub fn update_many(
+        &mut self,
+        name: &str,
+        rows: impl IntoIterator<Item = Result<Row>>,
+    ) -> Result<u64> {
+        let indexed = self.is_indexed(name)?;
+        let mut rows = rows.into_iter().peekable();
+        if rows.peek().is_none() { return Ok(0); }
+        if indexed {
+            let result=(|| {
+                let mut n=0u64;
+                for row in rows {
+                    self.update(name,row?)?;
+                    n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
+                }
+                Ok(n)
+            })();
+            return self.fail(result);
+        }
+        self.with_table(name, |tx, schema, cat| {
+            // Foreign targets are other immutable table roots. No parent
+            // mutation occurs inside this operation, and self-FKs are denied.
+            let targets=foreign_keys::targets(tx.db,cat,schema)?;
+            let mut memo=foreign_keys::ReferenceMemo::new();
+            let mut n=0u64;
+            for row in rows {
+                let r=row?;
+                let b=encode_checked_row(schema,&r.values)?;
+                memo.enforce(tx.db,&targets,&r.values)?;
+                tx.update(r.id,&b)?;
+                n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
+            }
+            Ok(n)
+        })
+    }
+    /// Consecutive point SQL UPDATE statements on the same unindexed table.
+    /// The input iterator charges query work before each read; transform and
+    /// per-statement affected event preserve ordered read-your-writes.
+    /// Every intermediate row is checked and every output remains provisional.
+    pub(crate) fn update_many_mapped<T>(
+        &mut self,
+        name: &str,
+        entries: impl IntoIterator<Item = Result<(u64,T)>>,
+        mut transform: impl FnMut(&Schema,&mut Row,T)->Result<()>,
+        mut affected: impl FnMut()->Result<()>,
+    )->Result<()> {
+        self.with_table(name, |tx,schema,cat| {
+            let targets=foreign_keys::targets(tx.db,cat,schema)?;
+            let mut memo=foreign_keys::ReferenceMemo::new();
+            for entry in entries {
+                let (id,change)=entry?;
+                // Use the private staged root, not the committed catalog or
+                // an old snapshot: multiple updates to one row are sequential.
+                let old=tx.get(id)?.ok_or(Error::NotFound)?;
+                let mut row=decode_checked_row(schema,id,&old)?;
+                transform(&schema.schema,&mut row,change)?;
+                if row.id!=id { return Err(Error::Invalid("primary ID cannot be updated")); }
+                let bytes=encode_checked_row(schema,&row.values)?;
+                memo.enforce(tx.db,&targets,&row.values)?;
+                tx.put(id,&bytes)?;
+                affected()?;
+            }
+            Ok(())
+        })
+    }
     pub fn delete(&mut self, name: &str, id: u64) -> Result<bool> {
         let result=(||{let t=self.find(name)?;let m=self.tx.m;
         if !self.tx.db.contains_at(table_meta(m,&t),id)?{return Ok(false);}

@@ -189,3 +189,5 @@ peak child RSS 75,340 KiB; both restored versions fully verified.
 Not WAN throughput or consensus. See [REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md).
 
 Strict-PQ remote relational replica pull: actual 100k, 1M and 10,000,000 exact recovered rows; see [replica transport test report](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md) and [measured benchmark log](qa_reports/linux-replica-pull-bench.txt). Per-row relational update COW amplification is measured explicitly; no WAN or billion-record claim.
+
+Unindexed native/SQL point update coalescing: 1M exact same-host physical suffix 163,843,000 → 709,112 bytes; 10M historical row baseline 2,048,031,752 → 6,984,280 bytes. See [executed comparison](qa_reports/linux-batch-update-bench.txt) and [existing replica report](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md). Times scoped to observed workloads; not WAN or all-indexed throughput.

@@ -110,3 +110,34 @@ e4b8c108bc48330e51165859599f6dfb3c2b4d47de6a78a09419b781efb03ba8  target/release
 ```
 
 No autonomous continuous replication, quorum/leader election, failover or production certification. Explicit network pull does not eliminate independent pin management or bounded export's synchronous primary lock.
+
+## Coalesced relational updates — executed continuation
+
+Verified actual source `src/relational.rs::RelTx::update_many` and `src/sql.rs::execute_update_run`; existing native page format unchanged. Native full-row replacements stream through one table/catalog staging; SQL consecutive same-table unindexed point updates (both local script and explicit remote prepared batch) use the private staged root and per-statement work charges/events. Existing buffer budgets, FK/CHECK/typed constraints, rollback/savepoints, indexed fallback, and remote pre-authorization remain enforced.
+- Focused `cargo test --offline --locked --features server-pq --release --test batch_update -- --test-threads=1 --nocapture`: 6 passed; native/SQL exact physical growth for 20k rows/2k updates: row-by-row 24,576,000 bytes vs native and SQL batch each 94,208 bytes. Duplicate/missing IDs, iterator/constraint errors, indexed uniqueness, savepoints/overflow, encryption/PITR and snapshots checked.
+- Focused `cargo test --offline --locked --features server-pq --release --test relational_tls_server remote_unindexed_update_run_preserves_acl_events_and_work_rollback -- --test-threads=1`: 1 passed, remote pre-authorization/reader/writer denial, ordered affected events and exact budget rollback.
+- Prior exact source CLI rebuilt without default features; `tools/qa/batch_update_compat.py` actual prior/current plain and encrypted journaled database read/write and exact Unicode exchange passed. No-default and classical server release compile checks passed.
+- Final full release `cargo test --offline --locked --release --features server-pq -- --test-threads=2`: **302 passed, 0 failed, 14 intentional child-helper ignores**. Logs under `qa_reports/linux-batch-update-*.txt`.
+
+Same-VM loopback benchmark uses the existing `examples/replica_pull_bench.rs RECORDS TEMP_PARENT ROOT LEAF KEY [row|batch]`. AMD EPYC 7763 reported, 9 available logical CPUs, 9.7 GiB RAM, 20 GB virtual disk; Rust 1.90.0 release, no LTO, eight codegen units; encrypted relational 4 KiB pages, 32-byte BLOB, 1% sequential point updates. Actual 100k/1M paired row/batch runs; 10M batched run concurrent full-regression build and previous historical 10M row baseline. Observed times not controlled hardware throughput guarantees. Every restored row and value checked with source offline.
+
+| Rows | Mode | Bootstrap bytes | Delta bytes | Initial pull/import s | Update s | Delta pull/import s | Restore s | Exact check s |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | row | 6,984,528 | 16,384,744 | 1.190984 | 0.779018 | 2.443992 | 1.156303 | 0.842468 |
+| 100,000 | batch | 6,984,528 | 82,424 | 0.844734 | 0.057557 | 0.616682 | 1.295984 | 0.727317 |
+| 1,000,000 | row | 69,715,728 | 163,843,000 | 3.128754 | 7.996698 | 10.064315 | 6.878813 | 2.072768 |
+| 1,000,000 | batch | 69,715,728 | 709,112 | 3.710336 | 0.185076 | 2.468384 | 2.971029 | 1.772656 |
+| 10,000,000 | batch | 696,999,024 | 6,984,280 | 41.190683 | 3.755543 | 45.660171 | 64.679411 | 125.255204 |
+
+At 10M, prior row delta 2,048,031,752 bytes → actual batch 6,984,280 bytes (99.659% reduction); no change in record count/value size/initial packed bootstrap. Source page format, authenticated archive and follower binding remain unchanged. Indexed tables still use per-row fallback. Large BLOB rewrites, generic page reclamation, logical WAL and continuous replication/consensus are not solved by this coalescing.
+
+Release artifact SHA-256 (actual build):
+
+```
+e1f2ee8900333f2a780206743dc56b5dc7f0504736aad6b8aad67dc1e6c0e18a  target/release/atomdb
+35811da63c2eea5366a8fc4996151847087bf64be83b35fb56f41b0919de4b3a  target/release/atomdb-server
+407a90a6879ebad1826d75d6957128f10ee1aa30b5222d44b833a146295b2438  target/release/libatomdb.so
+8ec680f6a5a5f23cbb46dc19842ebaa6a52f0d5f5e36a27a396dd95c70461ab6  target/release/examples/replica_pull_bench
+```
+
+No production certification, no WAN or billion-record claim.

@@ -1,0 +1,24 @@
+    Blocking waiting for file lock on build directory
+   Compiling atomdb v0.4.0 (<checkout>/ATOM-DB)
+    Finished `release` profile [optimized] target(s) in 9.11s
+     Running tests/batch_update.rs (target/release/deps/batch_update-8cf6dda83962ce5a)
+
+running 6 tests
+test atomic_failures_foreign_checks_index_fallback_and_iterator ... ok
+test encrypted_archive_batch_recovery_and_failed_update_keeps_checkpoint ... ok
+test exact_bounded_batch_duplicates_empty_and_snapshot ... ok
+test native_and_sql_batches_reduce_real_file_growth_equivalent_to_row_updates ... verified physical growth: row=24576000, native_batch=94208, SQL_batch=94208
+ok
+test savepoint_overflow_and_native_batch_rollback ... ok
+test sql_group_boundaries_order_work_and_callback_failure ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.14s
+
+   Compiling atomdb v0.4.0 (<checkout>/ATOM-DB)
+    Finished `release` profile [optimized] target(s) in 6.88s
+     Running tests/relational_tls_server.rs (target/release/deps/relational_tls_server-827514f303ca5630)
+
+running 1 test
+test remote_unindexed_update_run_preserves_acl_events_and_work_rollback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 5.44s

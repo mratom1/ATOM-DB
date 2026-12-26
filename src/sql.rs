@@ -1027,14 +1027,7 @@ fn execute(
         }
         Stmt::Update(n, assign, id) => {
             control.charge()?;
-            let t = tx.table(&n)?;
-            let mut row = tx.get(&n, id)?.ok_or(Error::NotFound)?;
-            for (c, v) in assign {
-                let i = t.schema.column_index(&c)?;
-                row.values[i] = v.typed(t.schema.columns[i].data_type)?;
-            }
-            tx.update(&n, row)?;
-            out(Event::Affected(1))
+            execute_point_update(tx,&n,assign,id,out)
         }
         Stmt::Delete(n, id) => {
             control.charge()?;
@@ -1136,6 +1129,60 @@ fn execute(
 }
 /// Execute bounded input as a single atomic script. Optional BEGIN ... COMMIT/ROLLBACK wrapper.
 /// Streamed events are provisional until final transaction event. An error rolls back all writes.
+fn execute_point_update(
+    tx:&mut RelTx<'_>,table:&str,assign:Vec<(String,Literal)>,id:u64,
+    out:&mut dyn FnMut(Event)->Result<()>,
+)->Result<()>{
+    let t=tx.table(table)?;
+    let mut row=tx.get(table,id)?.ok_or(Error::NotFound)?;
+    for(c,v)in assign{
+        let i=t.schema.column_index(&c)?;
+        row.values[i]=v.typed(t.schema.columns[i].data_type)?;
+    }
+    tx.update(table,row)?;
+    out(Event::Affected(1))
+}
+
+/// Batch only adjacent, same-table point replacements with no intervening
+/// statement or savepoint and no secondary indexes. The parser already
+/// bounds script memory. The original authorization pass stays unchanged.
+fn execute_update_run(
+    tx:&mut RelTx<'_>, first:Stmt,
+    rest:&mut std::iter::Peekable<std::vec::IntoIter<Stmt>>,
+    control:&mut QueryControl,out:&mut dyn FnMut(Event)->Result<()>,
+    remote:bool,
+)->Result<()>{
+    control.check()?;
+    let Stmt::Update(table,assign,id)=first else{unreachable!()};
+    if matches!(rest.peek(),Some(Stmt::Update(next,_,_)) if next==&table){
+        // Charge the first statement before its metadata or row access, as
+        // the original executor did. Indexed tables still execute individually.
+        if remote {control.charge()?;}
+        control.charge()?;
+        if !tx.table(&table)?.indexes.is_empty(){
+            return execute_point_update(tx,&table,assign,id,out);
+        }
+        let grouped=std::iter::once(Ok((id,assign))).chain(std::iter::from_fn(|| {
+            if !matches!(rest.peek(),Some(Stmt::Update(next,_,_)) if next==&table){return None;}
+            match rest.next(){Some(Stmt::Update(_,assign,id))=>Some((id,assign)),_=>unreachable!()}
+        }).map(|entry|{
+            if remote {control.charge()?;} // remote batch's outer statement charge
+            control.charge()?;              // original point update charge
+            Ok(entry)
+        }));
+        tx.update_many_mapped(&table,grouped,|schema,row,assign|{
+            for (col,value) in assign{
+                let i=schema.column_index(&col)?;
+                row.values[i]=value.typed(schema.columns[i].data_type)?;
+            }
+            Ok(())
+        },||out(Event::Affected(1)))?;
+        control.check()
+    }else{
+        if remote {control.charge()?;}
+        execute(tx,Stmt::Update(table,assign,id),control,out)
+    }
+}
 pub fn execute_script(
     db: &mut RelDb,
     sql: &str,
@@ -1189,11 +1236,13 @@ pub fn execute_script_controlled(
         return Err(Error::Invalid("savepoints require BEGIN ... COMMIT/ROLLBACK script"));
     }
     let mut tx = db.transaction()?;
-    for s in stmts {
+    let mut stmts=stmts.into_iter().peekable();
+    while let Some(s)=stmts.next() {
         match s{
             Stmt::Savepoint(name)=>tx.savepoint(&name)?,
             Stmt::RollbackTo(name)=>tx.rollback_to_savepoint(&name)?,
             Stmt::ReleaseSavepoint(name)=>tx.release_savepoint(&name)?,
+            update@Stmt::Update(..)=>execute_update_run(&mut tx,update,&mut stmts,control,&mut out,false)?,
             other=>execute(&mut tx,other,control,&mut out)?,
         }
         control.check()?;
@@ -1408,9 +1457,12 @@ pub(crate) fn execute_remote_batch(
         control.check()?;
         authorize_remote_statement(&mut tx,stmt,&mut authorize,true)?;
     }
-    for stmt in stmts{
-        control.charge()?;
-        execute(&mut tx,stmt,control,&mut out)?;
+    let mut stmts=stmts.into_iter().peekable();
+    while let Some(stmt)=stmts.next(){
+        match stmt{
+            update@Stmt::Update(..)=>execute_update_run(&mut tx,update,&mut stmts,control,&mut out,true)?,
+            other=>{control.charge()?;execute(&mut tx,other,control,&mut out)?;}
+        }
     }
     control.check()?;
     tx.commit()?;
