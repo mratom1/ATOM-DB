@@ -1,0 +1,15 @@
+    Checking atomdb v0.4.0 (<checkout>)
+    Finished `release` profile [optimized] target(s) in 41.19s
+    Checking atomdb v0.4.0 (<checkout>)
+warning: variable does not need to be mutable
+   --> src/bin/atomdb-server.rs:604:17
+    |
+604 |             let mut manager=if let Some(key)=managed_key{
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` on by default
+
+warning: `atomdb` (bin "atomdb-server") generated 1 warning (run `cargo fix --bin "atomdb-server"` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 14.40s

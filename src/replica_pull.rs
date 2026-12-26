@@ -129,7 +129,7 @@ impl State{
 
 /// A follower client is always strict PQ TLS, independently leaf-pinned
 /// before AUTH3 password and nonce proof. Archive key never leaves follower.
-pub struct ReplicaClient{client:Client,database:[u8;16]}
+pub struct ReplicaClient{client:Client,database:[u8;16],login_public:[u8;crate::pq_identity::PUBLIC_KEY_BYTES]}
 impl ReplicaClient{
     #[allow(clippy::too_many_arguments)]
     pub fn connect(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration,leaf_pin:[u8;64],
@@ -141,12 +141,20 @@ impl ReplicaClient{
         if client.authenticate_with_key(username,password,database,signer)?.status!=OK{
             return Err(Error::Invalid("replica AUTH3 authentication failed"));
         }
-        Ok(Self{client,database})
+        Ok(Self{client,database,login_public:signer.public_key()?})
+    }
+    pub(super) fn verify_independent_authority(&self,authority:&[u8])->Result<()>{
+        if self.login_public.as_slice()==authority{return Err(Error::Invalid("replica authority must differ from AUTH3 login key"));}
+        Ok(())
     }
     /// Pull one exact pinned bundle and authenticate all segments via native
     /// import before authoritative archive publication. No destination
     /// overwrite; durable prefix recovery semantics are unchanged.
-    pub fn pull(mut self,replica:impl AsRef<Path>,key:&[u8;32],after:Option<PitrCheckpoint>,target:PitrCheckpoint,max:u64)->Result<ReplicaBundleReport>{
+    pub fn pull(self,replica:impl AsRef<Path>,key:&[u8;32],after:Option<PitrCheckpoint>,target:PitrCheckpoint,max:u64)->Result<ReplicaBundleReport>{
+        self.pull_pinned(replica,key,after,target,max,&[])
+    }
+    pub(super) fn pull_pinned(mut self,replica:impl AsRef<Path>,key:&[u8;32],after:Option<PitrCheckpoint>,target:PitrCheckpoint,max:u64,
+        incoming_pins:&[PitrCheckpoint])->Result<ReplicaBundleReport>{
         let replica=replica.as_ref();
         if target.database_identity!=self.database||!(MIN_BYTES..=MAX_BUNDLE_BYTES).contains(&max){
             return Err(Error::Invalid("replica trusted target database or budget mismatch"));
@@ -172,7 +180,7 @@ impl ReplicaClient{
             offset+=expected as u64;
         }
         output.sync_all()?;drop(output);
-        crate::pitr::import_archive_bundle(replica,&path,key,after,target,max)
+        crate::pitr::import_archive_bundle_pins(replica,&path,key,after,target,max,incoming_pins)
     }
 }
 

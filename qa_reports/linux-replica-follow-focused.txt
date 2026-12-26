@@ -1,0 +1,13 @@
+   Compiling atomdb v0.4.0 (<checkout>)
+    Finished `release` profile [optimized] target(s) in 3.75s
+     Running tests/replica_follow.rs (target/release/deps/replica_follow-e01264b8722105e1)
+
+running 6 tests
+test dedicated_authority_signature_domain_identity_floor_and_immutable_publication ... ok
+test directory_scan_is_bounded_even_for_unpublished_staging ... ok
+test enrolled_replica_only_idle_bridge_and_manifest_name_guards ... ok
+test equivocation_and_historical_pin_forks_fail_closed_before_network ... ok
+test publication_staging_and_hardlink_are_retryable_but_never_read ... ok
+test unlocked_primary_archive_is_not_an_enrolled_follower ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.21s

@@ -141,3 +141,37 @@ e1f2ee8900333f2a780206743dc56b5dc7f0504736aad6b8aad67dc1e6c0e18a  target/release
 ```
 
 No production certification, no WAN or billion-record claim.
+
+## Independently signed automatic replica follower (2026-12-26)
+
+Source paths: `src/pq_identity.rs`, `src/pitr.rs`,
+`src/pitr_replica.rs`, `src/replica_pull.rs`, `src/replica_follow.rs`,
+`src/bin/atomdb-server.rs`, `tests/replica_follow.rs` and
+`tools/qa/replica_follow_e2e.py`.
+
+Linux x86_64 release with the locked `server-pq` feature:
+- `cargo build --offline --locked --release --features server-pq --lib --bins`: passed. [Build log](qa_reports/linux-replica-follow-build.txt).
+- `cargo test --offline --locked --release --features server-pq --test replica_follow`: 6 passed, 0 failed. Dedicated signature identity/domain, immutable publication, enrolled role and bounded directory/watch, missing bridge, equivocation, historical conflict and temporary staging/hardlink retry. [Focused log](qa_reports/linux-replica-follow-focused.txt).
+- `python tools/qa/replica_follow_e2e.py`: passed. Real separate strict-PQ server and CLI processes, independent ML-DSA-65 authority, conflicting signed intermediate rejected before publication, idle without network authentication, two live published targets, offline retry and server restart, revoked account denied subsequent target and exact source-offline recovery of four Unicode rows. Earlier fixture held an idle writer beyond the server's I/O timeout; the final test creates the third checkpoint before the first watch and publishes its independently signed target only later. No mutation retry or timeout bypass. [Process test log](qa_reports/linux-replica-follow-e2e.txt).
+
+The 10M benchmark above measures native batch archive/pull and exact
+recovery, not signed continuous follower throughput. No new 10M benchmark
+was executed for this control-plane change. Independent authority input
+and delivery are operator-controlled; no consensus, automatic promotion,
+full distributed transaction guarantee or new non-Linux runtime claim.
+
+Release regression evidence (same compiled source, unchanged tests and
+timeouts):
+- `cargo test --offline --locked --release --features server-pq -- --test-threads=2` stopped at relational TLS: 223 passed, 4 failed, 12 ignored. Four transport failures were BrokenPipe (temporal, local DROP) and WouldBlock (UUID, explicit batch). [Original failure log](qa_reports/linux-replica-follow-full-first-attempt.txt).
+- `cargo test --offline --locked --release --features server-pq --test relational_tls_server -- --test-threads=1`: 17/17 passed, including all four initially failing tests, with no code, fixture or timeout change. [Serial recheck](qa_reports/linux-replica-follow-tls-serial-recheck.txt). This establishes a passing serial recheck, not proof that concurrent TLS timing failure cannot recur.
+- Remaining integration test targets following relational_tls_server (replica_follow through uuid_type), same release flags, two test threads: 81 passed, 0 failed, 2 ignored. [Continuation log](qa_reports/linux-replica-follow-remaining.txt).
+- Distinct passing tests: 210 (earlier suites) + 17 (TLS recheck) + 81 (remaining) = **308**, 14 intentional subprocess helpers ignored; no unresolved failing test in this sequence, but initial timing failures retained, not a single clean full run.
+- `cargo check --offline --locked --release --no-default-features --lib --bins` and the same with `--features server`: passed. [Platform compile log](qa_reports/linux-replica-follow-platform.txt).
+
+Artifact SHA-256 for this Linux build:
+
+```text
+15d484e01bbaa8e419d35d694632b327cb2c38a352a6959e352e1e233383e032  target/release/atomdb
+82a035e337287cbc89111448b3e26ba9d9cb3d9b901e0de20c9adb605e6086ef  target/release/atomdb-server
+69ecb2edd4f2b81be466dfd4f2afbcc5cf36335391f693c8ce8a9380db604316  target/release/libatomdb.so
+```

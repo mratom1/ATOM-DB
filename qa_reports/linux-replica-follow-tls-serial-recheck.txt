@@ -1,0 +1,24 @@
+    Blocking waiting for file lock on build directory
+    Finished `release` profile [optimized] target(s) in 8.04s
+     Running tests/relational_tls_server.rs (target/release/deps/relational_tls_server-827514f303ca5630)
+
+running 17 tests
+test actual_relational_tls_ast_table_acl_and_typed_injection_no_bypass ... ok
+test actual_remote_auto_ids_preserve_atomicity_and_acl ... ok
+test actual_remote_result_budget_cancellation_and_mutation_rollback ... ok
+test actual_tls_decimal_exact_value_and_hash_route ... ok
+test actual_tls_exact_json_typed_validation_and_acl ... ok
+test actual_tls_primary_keyset_offset_and_analyze_denial ... ok
+test actual_tls_temporal_typed_roundtrip_negative_epoch ... ok
+test actual_tls_uuid_typed_bind_roundtrip_and_acl ... ok
+test actual_tls_work_budget_before_first_row_and_atomic_dml ... ok
+test concurrent_relational_clients_serialized_dml_and_exact_acl ... ok
+test covering_index_only_remote_same_table_acl_and_ddl_denial ... ok
+test explicit_remote_batch_atomic_prepared_acl_and_budget ... ok
+test foreign_key_remote_acl_blocks_existence_oracles ... ok
+test local_drop_cannot_rebind_live_or_restarted_acl ... ok
+test local_schema_rename_preserves_live_acl_and_blocks_retired_name_rebinding ... ok
+test pq_key_bound_relational_acl_and_read_only_enforced ... ok
+test remote_unindexed_update_run_preserves_acl_events_and_work_rollback ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 110.44s

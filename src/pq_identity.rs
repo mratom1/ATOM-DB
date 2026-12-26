@@ -45,6 +45,20 @@ impl OwnerSigningKey{
         if n!=SIGNATURE_BYTES{return Err(Error::Invalid("unexpected login signature size"));}
         Ok(sig)
     }
+    /// Sign only an exact checkpoint selected by the independently trusted
+    /// replication authority. This is a separate domain from login/topology
+    /// and generic snapshot signatures; it neither grants database access
+    /// nor independently certifies that the caller's checkpoint is correct.
+    #[cfg(unix)]
+    pub fn sign_replica_target(&self,policy:[u8;16],checkpoint:crate::pitr::PitrCheckpoint)->Result<[u8;REPLICA_TARGET_BYTES]>{
+        let mut artifact=[0;REPLICA_TARGET_BYTES];
+        let body=replica_target_body(policy,checkpoint)?;
+        artifact[..REPLICA_TARGET_BODY_BYTES].copy_from_slice(&body);
+        let n=self.0.sign(&replica_target_message(&body),&mut artifact[REPLICA_TARGET_BODY_BYTES..])
+            .map_err(|_|Error::Invalid("replica checkpoint signing failed"))?;
+        if n!=SIGNATURE_BYTES{return Err(Error::Invalid("unexpected replica checkpoint signature size"));}
+        Ok(artifact)
+    }
     /// Sign a canonical bounded topology body under a separate domain.
     pub(crate) fn sign_topology_body(&self,body:&[u8])->Result<[u8;SIGNATURE_BYTES]>{
         let msg=topology_message(body)?;
@@ -152,4 +166,49 @@ pub(crate) fn verify_topology_body(public:&[u8],body:&[u8],signature:&[u8])->Res
     if public.len()!=PUBLIC_KEY_BYTES||signature.len()!=SIGNATURE_BYTES{return Err(Error::Invalid("topology key/signature length"));}
     UnparsedPublicKey::new(&ML_DSA_65,public).verify(&topology_message(body)?,signature)
         .map_err(|_|Error::Invalid("topology signature not authenticated"))
+}
+
+
+#[cfg(unix)]
+const REPLICA_TARGET_MAGIC:&[u8;8]=b"ATPRPIN1";
+#[cfg(unix)]
+const REPLICA_TARGET_BODY_BYTES:usize=8+16+crate::pitr::PITR_CHECKPOINT_BYTES;
+#[cfg(unix)]
+pub const REPLICA_TARGET_BYTES:usize=REPLICA_TARGET_BODY_BYTES+SIGNATURE_BYTES;
+#[cfg(unix)]
+fn replica_target_body(policy:[u8;16],checkpoint:crate::pitr::PitrCheckpoint)->Result<[u8;REPLICA_TARGET_BODY_BYTES]>{
+    if policy==[0;16]{return Err(Error::Invalid("replica policy identity must be nonzero"));}
+    let cp=checkpoint.to_bytes();crate::pitr::PitrCheckpoint::from_bytes(&cp)?;
+    let mut body=[0;REPLICA_TARGET_BODY_BYTES];
+    body[..8].copy_from_slice(REPLICA_TARGET_MAGIC);
+    body[8..24].copy_from_slice(&policy);
+    body[24..].copy_from_slice(&cp);
+    Ok(body)
+}
+#[cfg(unix)]
+fn replica_target_message(body:&[u8])->Vec<u8>{
+    let mut msg=b"ATOMDB-MLDSA65-REPLICA-CHECKPOINT-V1\0".to_vec();
+    msg.extend_from_slice(body);msg
+}
+/// Reject untrusted policy, wrong archive/DB, a checkpoint below the
+/// independently retained minimum, equal-generation fork or bad signature.
+/// Signature verification does not authenticate data until native import.
+#[cfg(unix)]
+pub fn verify_replica_target(artifact:&[u8],trusted_public_key:&[u8],policy:[u8;16],
+    floor:crate::pitr::PitrCheckpoint)->Result<crate::pitr::PitrCheckpoint>{
+    if artifact.len()!=REPLICA_TARGET_BYTES||trusted_public_key.len()!=PUBLIC_KEY_BYTES||
+        &artifact[..8]!=REPLICA_TARGET_MAGIC||artifact[8..24]!=policy||policy==[0;16]{
+        return Err(Error::Invalid("replica checkpoint policy or artifact format"));
+    }
+    crate::pitr::PitrCheckpoint::from_bytes(&floor.to_bytes())?;
+    let body=&artifact[..REPLICA_TARGET_BODY_BYTES];
+    let cp=crate::pitr::PitrCheckpoint::from_bytes(&body[24..])?;
+    if cp.archive_identity!=floor.archive_identity||cp.database_identity!=floor.database_identity||
+        cp.generation<floor.generation||(cp.generation==floor.generation&&cp!=floor){
+        return Err(Error::Invalid("replica checkpoint identity, rollback or fork"));
+    }
+    UnparsedPublicKey::new(&ML_DSA_65,trusted_public_key)
+        .verify(&replica_target_message(body),&artifact[REPLICA_TARGET_BODY_BYTES..])
+        .map_err(|_|Error::Invalid("replica checkpoint authority signature not authenticated"))?;
+    Ok(cp)
 }

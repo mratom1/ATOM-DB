@@ -22,6 +22,10 @@ fn read_replica_marker(dir:&Path,key:&[u8;32],base:PitrCheckpoint)->Result<()>{
 pub(super) fn verify_marker_if_present(dir:&Path,key:&[u8;32],base:PitrCheckpoint)->Result<()>{
     if marker_present(dir)?{read_replica_marker(dir,key,base)?;}Ok(())
 }
+pub(super) fn verify_marker_required(dir:&Path,key:&[u8;32],base:PitrCheckpoint)->Result<()>{
+    if !marker_present(dir)?{return Err(Error::Invalid("automatic follower requires an enrolled replica archive"));}
+    read_replica_marker(dir,key,base)
+}
 fn ensure_replica_marker(dir:&Path,key:&[u8;32],base:PitrCheckpoint)->Result<()>{
     if marker_present(dir)?{read_replica_marker(dir,key,base)?;dirsync(dir)?;return Ok(());}
     let mut b=[0u8;MARKER_BYTES];b[..8].copy_from_slice(MARKER_MAGIC);random(&mut b[8..32])?;
@@ -215,10 +219,25 @@ fn stage_capacity(dir:&Path,count:u64,bootstrap:bool)->Result<()>{
 /// inspect that prefix and export the remaining suffix with its exact pin.
 pub fn import_archive_bundle(replica:impl AsRef<Path>,bundle:impl AsRef<Path>,key:&[u8;32],
     expected_previous:Option<PitrCheckpoint>,expected_target:PitrCheckpoint,max_bytes:u64)->Result<ReplicaBundleReport>{
+    import_archive_bundle_pins(replica,bundle,key,expected_previous,expected_target,max_bytes,&[])
+}
+/// Verify every independently signed intermediate target while staging, not
+/// after publication. A valid final pin cannot excuse a conflicting signed
+/// intermediate pin. All existing native imports continue through this path.
+pub(crate) fn import_archive_bundle_pins(replica:impl AsRef<Path>,bundle:impl AsRef<Path>,key:&[u8;32],
+    expected_previous:Option<PitrCheckpoint>,expected_target:PitrCheckpoint,max_bytes:u64,
+    incoming_pins:&[PitrCheckpoint])->Result<ReplicaBundleReport>{
     key_check(key)?;let path=replica.as_ref();let bundle=bundle.as_ref();
     let mut input=private_file(bundle,false,true)?;let file_len=input.metadata()?.len();byte_budget(max_bytes,file_len)?;
     let mut b=[0u8;BUNDLE_HEADER];input.read_exact(&mut b)?;let header=BundleHeader::decode(&b)?;
     if header.previous!=expected_previous||header.target!=expected_target{return Err(Error::Invalid("replica bundle independently trusted pins differ"));}
+    if incoming_pins.len()>header.count as usize||
+        incoming_pins.windows(2).any(|w|w[0].generation>=w[1].generation)||
+        incoming_pins.iter().any(|p|p.generation<header.first||p.generation>expected_target.generation||
+            p.archive_identity!=expected_target.archive_identity||p.database_identity!=expected_target.database_identity||
+            p.generation==expected_target.generation&&*p!=expected_target){
+        return Err(Error::Invalid("replica incoming independently signed pin range or order"));
+    }
     // Require the transport package outside the archive. New archive
     // creation is only allowed at an explicit bootstrap with no predecessor.
     let bundle_path=fs::canonicalize(bundle)?;
@@ -232,9 +251,12 @@ pub fn import_archive_bundle(replica:impl AsRef<Path>,bundle:impl AsRef<Path>,ke
         Err(e)=>return Err(e.into()),
     };
     if bundle_path.starts_with(&lock.dir){return Err(Error::Invalid("bundle inside replica archive"));}
+    let mut existing_base=None;
     let mut previous=if let Some(cp)=expected_previous{
         if !marker_present(&lock.dir)?{return Err(Error::Invalid("destination is not an enrolled replica archive"));}
         let chain=scan(&lock.dir,key,Some(cp),None,None,|_,_,_|Ok(()))?;
+        verify_marker_required(&lock.dir,key,chain.base_checkpoint)?;
+        existing_base=Some(chain.base_checkpoint);
         if chain.inspection.head!=cp{return Err(Error::Invalid("replica current head differs from trusted predecessor"));}
         if chain.inspection.segments.checked_add(header.count).is_none_or(|n|n>MAX_SEGMENTS){
             return Err(Error::Invalid("replica archive segment limit"));
@@ -262,6 +284,9 @@ pub fn import_archive_bundle(replica:impl AsRef<Path>,bundle:impl AsRef<Path>,ke
         let (h,cp,verified_len)=read_segment(stage.as_file_mut(),key,if base{Kind::Base}else{Kind::Delta},|_,_,_|Ok(()))?;
         if verified_len!=len{return Err(Error::Corrupt("replica segment length mismatch"));}
         transition(previous,h,cp,g,base)?;
+        if let Ok(i)=incoming_pins.binary_search_by_key(&g,|p|p.generation){
+            if incoming_pins[i]!=cp{return Err(Error::Invalid("replica intermediate independently signed pin mismatch"));}
+        }
         if base{imported_base=Some(cp);}
         if i+1==header.count&&cp!=expected_target{return Err(Error::Invalid("replica terminal independently trusted pin mismatch"));}
         previous=Some((h,cp));staged.push((target,stage));
@@ -271,6 +296,7 @@ pub fn import_archive_bundle(replica:impl AsRef<Path>,bundle:impl AsRef<Path>,ke
     // Each fsynced no-clobber segment leaves a recoverable prefix.
     #[cfg(test)] replica_crash("before_publish");
     if expected_previous.is_none(){ensure_replica_marker(&lock.dir,key,imported_base.ok_or(Error::Corrupt("missing replica base"))?)?;}
+    else{verify_marker_required(&lock.dir,key,existing_base.ok_or(Error::Corrupt("missing replica predecessor base"))?)?;}
     #[cfg(test)] replica_crash("after_marker");
     for (target,stage) in staged{
         stage.persist_noclobber(target).map_err(|e|Error::Io(e.error))?;

@@ -2,9 +2,7 @@
 
 ATOM DB can now ship immutable encrypted native PITR archive segments
 from a live or closed primary and restore a separate replica without the
-primary database file/password. This is **operator-driven asynchronous
-physical archive replication**, including an explicit authenticated network pull. It is not a continuously streaming replication
-daemon, leader election, quorum acknowledgement, read replica query
+primary database file/password. This is **asynchronous physical archive replication**, including an explicit authenticated network pull and automatic independently signed-target follower. It is not autonomous continuous primary-side publication, leader election, quorum acknowledgement, read replica query
 server, automatic failover, multi-primary or distributed consensus.
 
 ## Usage and trust
@@ -139,6 +137,95 @@ Working separate-process example: `tools/qa/replica_pull_e2e.py`.
 Reproducible loopback benchmark: `examples/replica_pull_bench.rs`
 (RECORDS TEMP_PARENT ROOT_PEM LEAF_PEM LEAF_KEY).
 
+## Independently signed automatic follower (Unix, strict PQ)
+
+This extends the explicit remote pull above with a local bounded watch of
+immutable, independently signed checkpoint manifests. It is asynchronous
+follower advancement, not leader election, quorum acknowledgement,
+automatic promotion, multi-primary, or a primary signing authority daemon.
+
+On an independent trusted authority device, retain the exact checkpoint
+selected by the authorized native primary operator, an independently
+created nonzero 16-byte policy ID (32 hexadecimal digits), and a separate
+ML-DSA-65 private key. Never give this key to the database login account or
+the primary service. Pin the matching authority public key, policy ID,
+exact trusted minimum checkpoint, DB identity, TLS CA/hostname and leaf
+BLAKE2b-512 digest on the follower through independently trusted channels.
+The authority signs exact trusted checkpoint bytes, not primary data or
+an unauthenticated self-reported remote head.
+
+```sh
+# Authority side; the directory must already exist and be private.
+atomdb-server key-public AUTHORITY_PRIVATE_DER NEW_AUTHORITY_PUBLIC
+atomdb-server pitr-sign-target AUTHORITY_PRIVATE_DER POLICY_HEX TRUSTED_CHECKPOINT PRIVATE_MANIFEST_DIR
+
+# Follower has already bootstrapped its enrolled replica using the explicit
+# independently pinned pull (or authenticated native bundle import).
+atomdb-server --strict-pq-certs --key-login DB_ID LOGIN_PRIVATE_DER \
+  client-pitr-follow HOST:PORT HOST CA_PEM AUTH3_ADMIN PASSWORD_FILE \
+  TLS_LEAF_BLAKE2B512_HEX POLICY_HEX AUTHORITY_PUBLIC TRUSTED_FLOOR \
+  PRIVATE_MANIFEST_DIR ENROLLED_REPLICA ARCHIVE_KEY_FILE MAX_BYTES POLL_SECONDS MAX_POLLS
+```
+
+Use a private manifest directory separate from the archive; transport signed
+manifests from the authority by an authorized local delivery mechanism,
+publishing each atomically/no-clobber. `MAX_POLLS=0` explicitly requests
+continuous watch; otherwise the process checks a bounded number of times
+(1–1,000,000). Poll interval 1–3600 seconds; idle polls do not authenticate
+or contact the primary. CLI logs readiness, actual applied generations
+and bounded retry count; a reported idle head is the last verified head,
+not a fresh disk read. Stop a continuous watcher using normal process
+supervision. No primary endpoint or arbitrary paths come from the signed
+manifest itself.
+
+The signed artifact is exactly `ATPRPIN1` (8), policy ID (16), exact
+112-byte native PITR checkpoint, and a 3309-byte ML-DSA-65 signature under
+a dedicated replica-checkpoint domain, distinct from login, topology and
+snapshot signatures. Canonical filename
+`generation-{generation:020}.pin`; at most 1024 entries including staging,
+private regular guarded files with a single link, strict length/no trailing
+bytes. The signer refuses to overwrite any generation or overfill the
+directory. Atomic staging is not trusted; an interrupted or temporarily
+linked publication triggers bounded retry, then explicit operator review
+if unresolved. Authenticated historical pins are checked in one streamed,
+locked native archive scan if changed, rather than independently re-reading
+the archive for each pin. A conflicting historical pin, stale pin below
+the configured floor, wrong policy/archive/DB/signature, same-generation
+equivocation, missing role marker or missing signed bridge fails closed.
+
+The native follower retains exact last verified head and a bounded map
+of observed unapplied signed pins, chooses the newest signed target
+within the existing 256-segment transport limit, and authenticates the
+replica against its last head before pull. All observed signed intermediate
+checkpoints in the chosen suffix are verified by the native importer
+**before any segment becomes authoritative**, in addition to terminal
+pin/chain authentication. A completed transfer advances only to the
+signed target. If an I/O interruption left a native verified contiguous
+prefix, inspect against the prior trusted head and resume from that exact
+prefix; only explicit transient I/O categories get up to three consecutive
+retry attempts. Cryptographic failures, revocation, policy errors and
+unexpected archive changes stop rather than silently downgrade. No new
+manifest can bypass the existing AUTH3 session gate or the strict PQ
+certificate and independent leaf pin. The authority key must differ
+from the AUTH3 client signing key.
+
+The persisted native replica plus independently retained floor are the
+restart trust base. A malicious filesystem owner able to roll back both
+the archive and independent trust material is outside this model; advance
+the trusted floor externally as appropriate. Never use old manifests
+below a newly advanced floor in the active policy directory. Rotation of
+manifest directories/floor, signed bridge checkpoints at least every 256
+commits, explicit total bundle byte budget and independent authority
+publication remain operator responsibilities. Do not delete historical
+pins or abandon stage files automatically. This is not a replication
+consensus protocol or certificate/key-revocation authority.
+
+Working interfaces: `pq_identity::OwnerSigningKey::sign_replica_target`,
+`verify_replica_target`, `pitr::inspect_replica`,
+`server::publish_replica_target`, `ReplicaFollowPolicy`, and
+`ReplicaFollower::step` (native Rust). Actual process test
+`tools/qa/replica_follow_e2e.py` and focused `tests/replica_follow.rs`.
+
 ## Bundle / replica format and validation
 
 No native .atomdb version, header, COW page, checkpoint or existing archive
@@ -204,7 +291,7 @@ minimum is not present, verification refuses rather than hiding rollback.
 
 See `REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md` for real tests, native CLI
 and strict-PQ server process integration, and 10M exact replica restore.
-No claim of tested multi-host WAN transport, automated network retry,
+No claim of tested multi-host WAN transport, autonomous primary checkpoint publication,
 online follower reading, promotion, synchronous RPO-zero guarantees,
 quorum consensus, authenticated leader election, multi-shard transaction
 protocol, Windows directory durability or hardware power-loss certification.

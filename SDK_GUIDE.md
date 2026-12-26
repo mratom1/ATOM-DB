@@ -147,6 +147,4 @@ Native Unix primary archives now export bounded encrypted bundles to an
 independent enrolled read-only replica archive, authenticated against exact
 trusted predecessor/target checkpoints. Live trusted-local server export,
 independent restore and crash-prefix resumption supported; see
-[REPLICA_ARCHIVE_SHIPPING.md](REPLICA_ARCHIVE_SHIPPING.md). Operator-driven
-file transfer only, no automatic replication daemon, consensus, leader
-election or promotion. No full distributed production claim.
+[REPLICA_ARCHIVE_SHIPPING.md](REPLICA_ARCHIVE_SHIPPING.md). The Rust strict-PQ follower API and CLI also watch independently signed exact checkpoint manifests in a bounded private directory, advance an already enrolled replica, and retry transient I/O. Authority publication remains operator-controlled; see the worked CLI example in the shipping guide. No consensus, leader election or promotion. No full distributed production claim.

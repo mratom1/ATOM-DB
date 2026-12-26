@@ -305,8 +305,18 @@ fn scan(dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,select:Option<u64>
     scan_select(dir,key,minimum,select.map(Select::Generation),through,visitor)
 }
 fn scan_select(dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,select:Option<Select>,through:Option<u64>,
-    mut visitor:impl FnMut(Header,u64,&[u8])->Result<()>)->Result<Chain>{
+    visitor:impl FnMut(Header,u64,&[u8])->Result<()>)->Result<Chain>{
+    scan_select_pins(dir,key,minimum,select,through,&[],visitor)
+}
+// Verify additional independently signed historical pins during the same
+// streaming chain scan; no repeated whole-archive read per checkpoint.
+fn scan_select_pins(dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,select:Option<Select>,through:Option<u64>,
+    pins:&[PitrCheckpoint],mut visitor:impl FnMut(Header,u64,&[u8])->Result<()>)->Result<Chain>{
     if let Some(c)=minimum{validate_checkpoint(c)?;}
+    if pins.len()>1024||pins.windows(2).any(|w|w[0].generation>=w[1].generation){
+        return Err(Error::Invalid("PITR historical pin order or count"));
+    }
+    for &pin in pins{validate_checkpoint(pin)?;}
     let mut basefile=private_file(&dir.join(BASE),false,false)?;
     let (_,base_header)=read_header(&mut basefile)?;if base_header.kind!=Kind::Base{return Err(Error::Corrupt("PITR base file role"));}
     let base=base_header.next.generation;let full_head=directory_extent(dir,base)?;let end=through.unwrap_or(full_head);
@@ -318,9 +328,18 @@ fn scan_select(dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,select:Opti
         },None=>(end,None),
     };
     if end<base||end>full_head||selected<base||selected>end{return Err(Error::Invalid("requested PITR generation not archived"));}
+    if pins.first().is_some_and(|p|p.generation<base)||pins.last().is_some_and(|p|p.generation>end){
+        return Err(Error::Invalid("historical PITR pin outside available archive"));
+    }
+    let check_pin=|c:PitrCheckpoint|->Result<()>{
+        if let Ok(i)=pins.binary_search_by_key(&c.generation,|p|p.generation){
+            if pins[i]!=c{return Err(Error::Invalid("historical PITR checkpoint mismatch"));}
+        }Ok(())
+    };
     let (mut prior,mut head,mut bytes)=read_segment(&mut basefile,key,Kind::Base,&mut visitor)?;
     if prior!=base_header{return Err(Error::Corrupt("PITR base changed while reading"));}
     let base_checkpoint=head;
+    check_pin(head)?;
     replica::verify_marker_if_present(dir,key,base_checkpoint)?;
     let base_recorded_ms=prior.recorded_ms;
     if time.is_some()&&base_recorded_ms.is_none(){return Err(Error::Invalid("legacy PITR archive has no authenticated recorded times"));}
@@ -343,6 +362,7 @@ fn scan_select(dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,select:Opti
             return Err(Error::Corrupt("PITR archive chain mismatch"));
         }
         let (h,c,n)=read_segment(&mut f,key,Kind::Delta,&mut visitor)?;
+        check_pin(c)?;
         if h!=peek{return Err(Error::Corrupt("PITR segment changed while reading"));}
         match (prior.recorded_ms,h.recorded_ms){
             (None,None)=>(),(Some(old),Some(new)) if old<=new=>(),
@@ -527,6 +547,16 @@ pub fn relational_checkpoint(db:&RelDb)->Result<PitrCheckpoint>{
 pub fn inspect(dir:impl AsRef<Path>,key:&[u8;32],minimum:Option<PitrCheckpoint>)->Result<PitrInspection>{
     key_check(key)?;let archive=ArchiveLock::open(dir.as_ref())?;
     let chain=scan(&archive.dir,key,minimum,None,None,|_,_,_|Ok(()))?;
+    dirsync(&archive.dir)?;Ok(chain.inspection)
+}
+/// Authenticate an already enrolled replica, independently pinned floor and
+/// at most 1024 sorted exact historical checkpoints in one locked scan.
+/// Primary or unmarked archives are never eligible for automatic following.
+pub fn inspect_replica(dir:impl AsRef<Path>,key:&[u8;32],minimum:PitrCheckpoint,historical:&[PitrCheckpoint])->Result<PitrInspection>{
+    key_check(key)?;let archive=ArchiveLock::open(dir.as_ref())?;
+    if !replica::marker_present(&archive.dir)?{return Err(Error::Invalid("automatic follower requires an enrolled replica archive"));}
+    let chain=scan_select_pins(&archive.dir,key,Some(minimum),None,None,historical,|_,_,_|Ok(()))?;
+    replica::verify_marker_required(&archive.dir,key,chain.base_checkpoint)?;
     dirsync(&archive.dir)?;Ok(chain.inspection)
 }
 /// Select the latest authenticated native generation observed at or before
@@ -782,3 +812,5 @@ mod replica;
 pub use replica::{ReplicaBundleReport,MAX_BUNDLE_BYTES,MAX_BUNDLE_SEGMENTS,
     archive_checkpoint_at,raw_archive_checkpoint_at,relational_archive_checkpoint_at,
     export_archive_bundle,export_raw_archive_bundle,export_relational_archive_bundle,import_archive_bundle};
+#[cfg(feature="server-pq")]
+pub(crate) use replica::import_archive_bundle_pins;

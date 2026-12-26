@@ -486,6 +486,11 @@ impl AuthState{
 mod replica_pull;
 #[cfg(all(unix,feature="server-pq"))]
 pub use replica_pull::{ReplicaClient,ReplicaPullOptions};
+#[cfg(all(unix,feature="server-pq"))]
+#[path="replica_follow.rs"]
+mod replica_follow;
+#[cfg(all(unix,feature="server-pq"))]
+pub use replica_follow::{ReplicaFollower,ReplicaFollowPolicy,ReplicaFollowStep,publish_replica_target,retryable_replica_follow_error};
 
 struct RawPartition{first:u64,last:u64,binding:Vec<u8>}
 struct State{
