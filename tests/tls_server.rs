@@ -58,13 +58,18 @@ fn raw_tls(addr:SocketAddr,ca:&Path)->StreamOwned<ClientConnection,TcpStream>{
     let mut f=BufReader::new(fs::File::open(ca).unwrap());
     for cert in rustls_pemfile::certs(&mut f){roots.add(cert.unwrap()).unwrap();}
     #[allow(deprecated)]
-    let mut cfg=ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let mut cfg=ClientConfig::builder_with_provider(server::tls_crypto_provider())
         .with_protocol_versions(&[&rustls::version::TLS13]).unwrap().with_root_certificates(roots).with_no_client_auth();
     cfg.alpn_protocols=vec![ALPN.to_vec()];
     let mut socket=TcpStream::connect(addr).unwrap();socket.set_read_timeout(Some(TIMEOUT)).unwrap();socket.set_write_timeout(Some(TIMEOUT)).unwrap();
     let mut c=ClientConnection::new(Arc::new(cfg),ServerName::try_from("localhost".to_string()).unwrap()).unwrap();
     while c.is_handshaking(){c.complete_io(&mut socket).unwrap();}
     assert_eq!(c.protocol_version(),Some(rustls::ProtocolVersion::TLSv1_3));
+    #[cfg(feature="server-pq")]
+    {
+        assert_eq!(c.negotiated_key_exchange_group().unwrap().name(),rustls::NamedGroup::X25519MLKEM768);
+        assert_eq!(c.negotiated_cipher_suite().unwrap().suite(),rustls::CipherSuite::TLS13_AES_256_GCM_SHA384);
+    }
     StreamOwned::new(c,socket)
 }
 fn raw_frame(stream:&mut impl Write,b:&[u8]){stream.write_all(&(b.len()as u32).to_be_bytes()).unwrap();stream.write_all(b).unwrap();stream.flush().unwrap();}
@@ -240,4 +245,26 @@ fn actual_cli_provision_serve_and_verified_tls_client(){
     assert!(invoke("client-check",vec![]).contains("verified_records=1"));
     child.0.kill().unwrap();child.0.wait().unwrap();
     let mut db=Db::open_encrypted(&dbpath,b"fixture storage",None).unwrap();assert_eq!(db.get(1).unwrap().unwrap(),PAYLOAD);
+}
+
+#[cfg(feature="server-pq")]
+#[test]
+fn pq_server_denies_classical_downgrade_before_authentication(){
+    let f=Fixture::new(Options::default());
+    let mut roots=RootCertStore::empty();
+    let mut file=BufReader::new(fs::File::open(&f.ca).unwrap());
+    for cert in rustls_pemfile::certs(&mut file){roots.add(cert.unwrap()).unwrap();}
+    #[allow(deprecated)]
+    let provider=Arc::new(rustls::crypto::ring::default_provider());
+    let mut cfg=ClientConfig::builder_with_provider(provider)
+      .with_protocol_versions(&[&rustls::version::TLS13]).unwrap().with_root_certificates(roots).with_no_client_auth();
+    cfg.alpn_protocols=vec![ALPN.to_vec()];
+    let mut conn=ClientConnection::new(Arc::new(cfg),ServerName::try_from("localhost".to_owned()).unwrap()).unwrap();
+    let mut socket=TcpStream::connect(f.addr).unwrap();socket.set_read_timeout(Some(TIMEOUT)).unwrap();socket.set_write_timeout(Some(TIMEOUT)).unwrap();
+    let mut rejected=false;
+    while conn.is_handshaking(){if conn.complete_io(&mut socket).is_err(){rejected=true;break;}}
+    assert!(rejected,"classical-only peer must fail during handshake");
+    // No user data or authentication delivered through a fallback link.
+    let mut c=f.client();assert_eq!(c.authenticate("reader",PW_R).unwrap().status,server::OK);
+    assert_eq!(c.get(7).unwrap().data,b"original");
 }

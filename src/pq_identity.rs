@@ -1,0 +1,77 @@
+//! Opt-in post-quantum detached signatures for immutable, owner-authorized
+//! exports. A signature proves authenticity against an independently trusted
+//! public key; it does NOT encrypt data or grant access to a live database.
+use crate::{Error,Result};
+use aws_lc_rs::{digest,signature::{KeyPair,PqdsaKeyPair,UnparsedPublicKey,ML_DSA_65,ML_DSA_65_SIGNING}};
+use std::io::Read;
+use zeroize::Zeroizing;
+
+const DOMAIN:&[u8]=b"ATOMDB-SNAPSHOT-SIGNATURE-V1\0";
+const MAGIC:&[u8;8]=b"ATOMSIG1";
+pub const PUBLIC_KEY_BYTES:usize=1952;
+pub const SIGNATURE_BYTES:usize=3309;
+pub const MANIFEST_BYTES:usize=8+32+8+8+64+SIGNATURE_BYTES;
+
+/// Keep private material on a trusted owner device. Never upload it to a DB
+/// server. Import only from a protected external PKCS#8 key store.
+pub struct OwnerSigningKey(PqdsaKeyPair);
+impl OwnerSigningKey{
+    pub fn generate()->Result<Self>{
+        PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).map(Self).map_err(|_|Error::Invalid("ML-DSA key generation failed"))
+    }
+    pub fn from_pkcs8(der:&[u8])->Result<Self>{
+        if der.len()>16384{return Err(Error::Invalid("owner key exceeds bound"));}
+        PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING,der).map(Self).map_err(|_|Error::Invalid("invalid ML-DSA-65 private key"))
+    }
+    pub fn public_key(&self)->Result<[u8;PUBLIC_KEY_BYTES]>{
+        self.0.public_key().as_ref().try_into().map_err(|_|Error::Invalid("unexpected ML-DSA public key size"))
+    }
+    /// Sign bytes of an immutable, already consistent export. The caller is
+    /// responsible for snapshot consistency and independently trusted database
+    /// identifier and sequence. No database file is mutated.
+    pub fn sign_snapshot(&self,reader:impl Read,database_id:[u8;32],sequence:u64)->Result<Vec<u8>>{
+        let (len,hash)=content_hash(reader)?;
+        let mut manifest=Vec::with_capacity(MANIFEST_BYTES);
+        manifest.extend_from_slice(MAGIC);manifest.extend_from_slice(&database_id);
+        manifest.extend_from_slice(&sequence.to_be_bytes());manifest.extend_from_slice(&len.to_be_bytes());
+        manifest.extend_from_slice(&hash);
+        let message=message(&manifest);
+        let mut sig=[0;SIGNATURE_BYTES];
+        let n=self.0.sign(&message,&mut sig).map_err(|_|Error::Invalid("snapshot signing failed"))?;
+        if n!=SIGNATURE_BYTES{return Err(Error::Invalid("unexpected ML-DSA signature size"));}
+        manifest.extend_from_slice(&sig);
+        Ok(manifest)
+    }
+}
+fn content_hash(mut reader:impl Read)->Result<(u64,[u8;64])>{
+    let mut ctx=digest::Context::new(&digest::SHA512);
+    let mut buf=Zeroizing::new(vec![0u8;64*1024]);
+    let mut len=0u64;
+    loop{
+        let n=match reader.read(&mut buf){Ok(n)=>n,Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>continue,Err(e)=>return Err(e.into())};
+        if n==0{break;}
+        len=len.checked_add(n as u64).ok_or(Error::Invalid("snapshot length overflow"))?;
+        ctx.update(&buf[..n]);
+    }
+    let hash=ctx.finish();
+    Ok((len,hash.as_ref().try_into().map_err(|_|Error::Invalid("unexpected hash length"))?))
+}
+fn message(header:&[u8])->Vec<u8>{
+    let mut msg=Vec::with_capacity(DOMAIN.len()+header.len());msg.extend_from_slice(DOMAIN);msg.extend_from_slice(header);msg
+}
+/// Verify the detached signature using a pinned public key, expected database
+/// identifier and independently recorded minimum sequence. Never trust a
+/// public key or freshness assertion supplied by the same untrusted snapshot.
+pub fn verify_snapshot(reader:impl Read,manifest:&[u8],trusted_public_key:&[u8],expected_database_id:[u8;32],minimum_sequence:u64)->Result<u64>{
+    if manifest.len()!=MANIFEST_BYTES||trusted_public_key.len()!=PUBLIC_KEY_BYTES||&manifest[..8]!=MAGIC{return Err(Error::Invalid("invalid snapshot signature format"));}
+    if manifest[8..40]!=expected_database_id{return Err(Error::Invalid("unexpected snapshot database identity"));}
+    let seq=u64::from_be_bytes(manifest[40..48].try_into().unwrap());
+    if seq<minimum_sequence{return Err(Error::Invalid("stale snapshot sequence"));}
+    let prefix=MANIFEST_BYTES-SIGNATURE_BYTES;
+    // Reject forged manifests before reading potentially huge snapshot data.
+    UnparsedPublicKey::new(&ML_DSA_65,trusted_public_key).verify(&message(&manifest[..prefix]),&manifest[prefix..])
+        .map_err(|_|Error::Invalid("snapshot signature not authenticated"))?;
+    let (len,hash)=content_hash(reader)?;
+    if len!=u64::from_be_bytes(manifest[48..56].try_into().unwrap()) || hash!=manifest[56..120]{return Err(Error::Corrupt("signed snapshot content mismatch"));}
+    Ok(seq)
+}

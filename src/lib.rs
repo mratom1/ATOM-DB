@@ -16,6 +16,8 @@ pub mod compact;
 pub mod record_stream;
 pub mod relational;
 pub mod sql;
+#[cfg(feature="pq-identity")]
+pub mod pq_identity;
 
 const HEADER_SLOT: u64 = 4096;
 const DATA_BASE: u64 = HEADER_SLOT * 2;

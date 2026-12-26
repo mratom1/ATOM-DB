@@ -50,3 +50,7 @@ See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTR
 See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
 
 See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+
+## Post-quantum development profiles
+
+See POST_QUANTUM_SECURITY.md. Opt-in server-pq enforces TLS1.3 X25519MLKEM768 and AES-256-GCM, without classical downgrade. ML-DSA-65 detached immutable snapshot verification is available via pq-identity. This does not assert quantum-safe PKI, key-based live authorization, complete key lifecycle, or production certification. Existing XChaCha20-Poly1305 file format is unchanged.

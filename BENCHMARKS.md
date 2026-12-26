@@ -118,3 +118,7 @@ See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTR
 See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
 
 See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+
+## SQLite migration (verified, development)
+
+See MIGRATION_TEST_REPORT.md. 100,002 rows in 7.406201 s (128-row batches) and 8.759021 s (1024-row batches); 1,000,002 rows in 134.285865 s, encrypted target, two indexes, exact data comparison, full integrity and reopen checks, peak RSS 114,480 KiB. Shared tmpfs, concurrent regression load, not a raw storage benchmark. Source SHA256 unchanged.

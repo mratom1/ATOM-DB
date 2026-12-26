@@ -134,3 +134,7 @@ See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality
 ## Current checkpoint (2026-12-26)
 
 See CURRENT_FEATURE_MATRIX.md and STUDIO_TEST_REPORT.md. Primary keyset pagination, OFFSET, cooperative query control, local metadata and native owner-aware Studio are implemented. Linux 217 tests passed; Windows branded Studio analyzed, four tests passed, native DLL and x64 release built and launched. No version change or production certification.
+
+## Post-quantum and migration checkpoint
+
+Opt-in hybrid TLS1.3 X25519MLKEM768/AES-256-GCM with classical downgrade denied, detached ML-DSA-65 signed immutable snapshot API, Python base-type native embedded SDK, strict verify-before-publish SQLite migration. Actual 219 native release tests passed, zero failed, six intentional child helpers ignored; 5 Python migration checks passed. Full PQ certificate/owner authorization lifecycle, other database adapters and non-Windows Studio runtime remain pending. See linked feature matrix and reports. No version change.

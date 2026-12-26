@@ -194,7 +194,33 @@ fn bounded_file(path:&Path)->Result<BufReader<io::Take<File>>>{
     if f.metadata()?.len()>1024*1024{return Err(Error::Invalid("TLS certificate/key file too large"));}
     Ok(BufReader::new(f.take(1024*1024+1)))
 }
-#[allow(deprecated)] // Explicit classical ring TLS1.3 provider; no PQ claim.
+/// Explicit provider selection: standard build remains classical; server-pq
+/// builds enforce hybrid ML-KEM-768 + X25519 and AES-256-GCM with no fallback.
+/// TLS certificate authentication remains normal PKI, not a PQ signature guarantee.
+pub fn tls_crypto_provider()->Arc<rustls::crypto::CryptoProvider>{
+    #[cfg(feature="server-pq")]
+    {
+        use rustls::crypto::aws_lc_rs;
+        let mut provider=aws_lc_rs::default_provider();
+        provider.kx_groups=vec![aws_lc_rs::kx_group::X25519MLKEM768];
+        provider.cipher_suites=vec![aws_lc_rs::cipher_suite::TLS13_AES_256_GCM_SHA384];
+        Arc::new(provider)
+    }
+    #[cfg(not(feature="server-pq"))]
+    {
+        #[allow(deprecated)]
+        let provider=rustls::crypto::ring::default_provider();
+        Arc::new(provider)
+    }
+}
+pub const TLS_SECURITY_PROFILE:&str=if cfg!(feature="server-pq"){
+    "TLS 1.3 / X25519MLKEM768 required / AES-256-GCM; certificate PKI"
+}else{"TLS 1.3 / classical certificate PKI"};
+fn pq_connection_ok(group:Option<&'static dyn rustls::crypto::SupportedKxGroup>,suite:Option<rustls::SupportedCipherSuite>)->bool{
+    !cfg!(feature="server-pq") ||
+        (group.map(|g|g.name())==Some(rustls::NamedGroup::X25519MLKEM768) &&
+         suite.map(|c|c.suite())==Some(rustls::CipherSuite::TLS13_AES_256_GCM_SHA384))
+}
 pub fn tls_config(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
     tls_config_for(cert.as_ref(),key.as_ref(),ALPN)
 }
@@ -208,10 +234,12 @@ fn tls_config_for(cert:&Path,key:&Path,protocol:&[u8])->Result<Arc<TlsConfig>>{
     private_permissions(&fs::metadata(key)?)?;
     let mut key_file=bounded_file(key)?;
     let key=rustls_pemfile::private_key(&mut key_file)?.ok_or(Error::Invalid("missing TLS private key"))?;
-    let mut config=TlsConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let mut config=TlsConfig::builder_with_provider(tls_crypto_provider())
         .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
         .with_no_client_auth().with_single_cert(certs,key).map_err(io_other)?;
-    config.alpn_protocols=vec![protocol.to_vec()];Ok(Arc::new(config))
+    config.alpn_protocols=vec![protocol.to_vec()];
+    if cfg!(feature="server-pq"){config.send_tls13_tickets=0;}
+    Ok(Arc::new(config))
 }
 
 #[derive(Clone,Debug)]
@@ -408,6 +436,9 @@ impl State{
             if let Err(e)=conn.complete_io(&mut socket){let _=self.audit.log(peer,"-","tls","failed");return Err(e.into());}
         }
         if conn.alpn_protocol()!=Some(self.protocol)||conn.protocol_version()!=Some(rustls::ProtocolVersion::TLSv1_3){self.audit.log(peer,"-","tls","protocol_denied")?;return Err(Error::Invalid("TLS1.3 ALPN required"));}
+        if !pq_connection_ok(conn.negotiated_key_exchange_group(),conn.negotiated_cipher_suite()){
+            self.audit.log(peer,"-","tls","pq_profile_denied")?;return Err(Error::Invalid("required hybrid TLS profile not negotiated"));
+        }
         let mut stream=StreamOwned::new(conn,socket);
         stream.sock.reset();
         let b=match read_frame(&mut stream,MAX_AUTH_FRAME){
@@ -522,7 +553,7 @@ impl State{
 pub struct Client{stream:StreamOwned<ClientConnection,DeadlineSocket>}
 pub struct Reply{pub status:u8,pub data:Vec<u8>}
 impl Client{
-    #[allow(deprecated)] // Match classical ring TLS1.3 provider; no PQ claim.
+
     pub fn connect(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration)->Result<Self>{
         Self::connect_for(addr,hostname,ca.as_ref(),timeout,ALPN)
     }
@@ -531,10 +562,11 @@ impl Client{
         let mut roots=RootCertStore::empty();let mut f=bounded_file(ca)?;
         for cert in rustls_pemfile::certs(&mut f){roots.add(cert?).map_err(io_other)?;}
         if roots.is_empty(){return Err(Error::Invalid("empty TLS trust roots"));}
-        let mut cfg=ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let mut cfg=ClientConfig::builder_with_provider(tls_crypto_provider())
             .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
             .with_root_certificates(roots).with_no_client_auth();
         cfg.alpn_protocols=vec![protocol.to_vec()];
+        if cfg!(feature="server-pq"){cfg.resumption=rustls::client::Resumption::disabled();}
         let name=ServerName::try_from(hostname.to_owned()).map_err(io_other)?;
         let mut conn=ClientConnection::new(Arc::new(cfg),name).map_err(io_other)?;
         conn.set_buffer_limit(Some(64*1024));
@@ -542,6 +574,9 @@ impl Client{
         let mut socket=DeadlineSocket::new(TcpStream::connect_timeout(&addr,timeout)?,timeout)?;
         while conn.is_handshaking(){conn.complete_io(&mut socket)?;}
         if conn.alpn_protocol()!=Some(protocol){return Err(Error::Invalid("TLS ALPN mismatch"));}
+        if !pq_connection_ok(conn.negotiated_key_exchange_group(),conn.negotiated_cipher_suite()){
+            return Err(Error::Invalid("required hybrid TLS profile not negotiated"));
+        }
         Ok(Self{stream:StreamOwned::new(conn,socket)})
     }
     pub fn request(&mut self,b:&[u8])->Result<Reply>{

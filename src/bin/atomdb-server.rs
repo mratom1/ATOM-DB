@@ -63,7 +63,7 @@ fn main_run(a:&[String])->Result<()>{
                 let db=SharedDb::new(Db::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;
                 Server::bind(addr,db,users,tls,audit,options)?
             };drop(pw);drop(db_key);
-            println!("ATOM DB TLS server listening at {} (TLS 1.3, authentication required)",server.local_addr()?);
+            println!("ATOM DB TLS server listening at {} ({}, authentication required)",server.local_addr()?,server::TLS_SECURITY_PROFILE);
             server.serve(Arc::new(AtomicBool::new(false)))?;
         }
         "client-sql"=>{
