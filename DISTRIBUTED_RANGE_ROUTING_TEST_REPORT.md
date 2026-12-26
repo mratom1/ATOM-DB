@@ -1,0 +1,188 @@
+# Distributed range-routing foundation — executed validation
+
+2026-12-26, Linux x86_64 development checkpoint; product version 0.4.0
+unchanged. Independent native ATOM DB stores, real loopback TLS 1.3
+X25519MLKEM768/AES-256-GCM, strict ML-DSA-65 certificates, actual account
+password and database-pinned ML-DSA key proof. OpenSSL 3.5.10. No external
+machines, paid service, public listener or independent certification.
+
+## Implementation and runnable example paths
+
+- `src/distributed.rs`: immutable validated partition map, binary lookup,
+  explicit single-partition transaction-scope validation, strict authenticated
+  per-shard connection cache, raw point API and authenticated read-only
+  liveness probe, with a distinct independently trusted server leaf DER pin
+  verified before AUTH sends credentials.
+- `src/server.rs`: verified peer leaf digest and graceful pre-authentication
+  TLS close helpers.
+- `tests/distributed.rs`: complete u64 coverage/boundary tests, malformed
+  topology/identity/endpoint rejection and actual multi-listener integration.
+- `examples/distributed_client.rs`: executable config-file-based application
+  consumer using real strict credentials from local protected files.
+- `tools/qa/distributed_client_e2e.py`: actual independent native server
+  process smoke test for the executable example.
+- `DISTRIBUTED_RANGE_ROUTING.md`: developer API, configuration format,
+  provisioning, executable run commands and documented failure guarantees.
+
+## Actual verification
+
+Rust 1.90, cached dependencies, build profile
+`CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8`.
+
+- `cargo check --offline --locked --features server-pq --test distributed`
+  PASS, 8.50s (initial implementation).
+- `cargo test --offline --locked --release --features server-pq --test distributed -- --test-threads=1`
+  initial focused suite PASS, 4/4, 0 failed, 14.11s runtime.
+- `cargo check --offline --locked --features server --test distributed --example distributed_client`
+  PASS, 12.60s (map available, strict network router intentionally not exposed).
+- `cargo check --offline --locked --no-default-features --example distributed_client`
+  PASS, 4.21s (example refuses to operate without feature, existing offline
+  engine unchanged).
+- `python3 -m py_compile tools/qa/distributed_client_e2e.py` PASS.
+
+### What the real tests verify
+
+A genuine three-listener topology has separate encrypted native store files and
+distinct recorded database identities. It routes 0, inclusive boundary 9,
+next boundary 10, `u64::MAX-1` and `u64::MAX`, exact Myanmar UTF-8 bytes,
+an empty value, updates and deletes. The bounded capacity-1 authenticated
+connection cache never exceeds its limit. Direct local engine checks prove
+that each key is present only in its assigned store. Every store is closed
+and reopened, integrity counts and exact surviving records verified.
+
+A two-listener test checks missing/duplicate credential configuration,
+strict server identity proof, wrong hostname, wrong password, native
+reader ACL, exact stopped-shard error, refusal to redirect reads or writes,
+and mutation outcome uncertainty when a previously authenticated connection
+fails. Other shards remain independently available. The stopped shard and
+neighbor retain exact committed data after reopening. Probe assertions
+differentiate absent-value liveness, present-value liveness, authentication
+and unavailable-node failure, and exercise a read-only account without
+requiring admin CHECK. GET is permitted for all currently supported raw
+roles, so a native GET-specific ACL denial cannot be induced; the same
+request classifier preserves DENIED as an explicit rejection, and real
+read-only PUT/DELETE ACL denials are tested.
+
+Coverage does not imply a multi-host distributed fault-tolerance proof.
+There is no replication/election/consensus, automatic failover, cross-shard
+transactions, distributed scan/SQL, global snapshot, versioned topology
+authority, or authenticated rollback freshness service. Direct authorized
+clients can bypass router range placement. No cluster throughput benchmark
+or billion-record distributed performance is asserted.
+
+## Focused retest after health probe (before independent leaf-pin hardening)
+
+Actual command:
+```sh
+cargo test --offline --locked --release --features server-pq --test distributed -- --test-threads=1
+```
+
+```
+running 4 tests
+test complete_unsigned_domain_sorted_lookup_and_transaction_scope ... ok
+test malformed_map_rejects_gaps_overlap_duplicate_identity_endpoint_and_replication ... ok
+test real_nodes::strict_identity_auth_acl_and_unavailable_shard_never_fall_back ... ok
+test real_nodes::three_native_tls_nodes_exact_routing_bounded_cache_and_reopened_data ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.27s
+```
+
+The actual release integration test artifact was
+`target/release/deps/distributed-a681029f8c0c166e` (6.8 MiB), SHA-256
+`b55a850d25ddc5d4df1225d5d28ee4a3dcb42fadaa903fe0a91050ee8626eb4c`.
+This is development test evidence, not an independent security certification.
+The subsequent pin-hardening checkpoint requires its own focused retest.
+
+## Pre-authentication leaf certificate pin hardening
+
+Map configuration now requires a **distinct independently obtained exact
+BLAKE2b-512 leaf DER digest** per shard; zero/duplicate pins are rejected.
+The strict CA/hostname-verified TLS connection compares this digest before
+any AUTH password or account proof is sent. On mismatch it gracefully
+closes without AUTH. The real wrong-pin integration case supplies correct
+CA/hostname but the wrong independently configured pin and checks the
+server audit log for no user-auth or key-proof events. Independent identity
+test now uses the valid account password on the pinned A endpoint but a
+wrong expected database ID, verifies the actual challenge was reached and
+no successful auth occurred; a wrong signing key is also explicitly tested.
+The operator must independently establish the mapping between pinned
+leaf/key and DB identity; exact certificate pinning is not malicious-server
+attestation or rollback-freshness proof.
+
+- `cargo check --offline --locked --features server-pq --test distributed --example distributed_client`
+  PASS, 7.60s (pin implementation and initial pin test; final integration
+  test rerun also covers additional actual challenge and wrong signing key).
+- Earlier example release build succeeded (2m44s) before leaf-pin hardening.
+  A raw rustc shortcut attempted during concurrent feature builds failed
+  because the shared unqualified rlib had been overwritten by a no-server
+  build; no working example claim is based on that failed attempt. A
+  feature-explicit Cargo build supersedes it.
+
+## Final leaf-pin-enabled focused release test
+
+```
+cargo test --offline --locked --release --features server-pq --test distributed -- --test-threads=1
+
+running 4 tests
+test complete_unsigned_domain_sorted_lookup_and_transaction_scope ... ok
+test malformed_map_rejects_gaps_overlap_duplicate_identity_endpoint_and_replication ... ok
+test real_nodes::strict_identity_auth_acl_and_unavailable_shard_never_fall_back ... ok
+test real_nodes::three_native_tls_nodes_exact_routing_bounded_cache_and_reopened_data ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.72s
+```
+
+This includes real strict-TLS leaf pin matching, wrong pin rejected before
+any AUTH or key-proof audit event, actual wrong-DB-ID challenge despite
+valid account password, wrong signing key, wrong hostname, wrong password,
+real read-only ACL denial, authenticated health probes, stopped shard
+refusal/uncertain write status, no fallback, exact three-node local storage
+placement, and data survival after reopening. No test skipped.
+
+Classic feature check repeated after the server peer digest helper:
+`cargo check --offline --locked --features server --test distributed --example distributed_client`
+PASS, 11.80s. Strict router remains unavailable in classic feature.
+
+Actual focused test binary SHA-256:
+- `b1d1cb9a79f6408f99b67267501dbfb649be89e245c88de1a810514d4b11d5d8  target/release/deps/distributed-a681029f8c0c166e`.
+
+## Actual executable example + separate native server process smoke
+
+```sh
+cargo build --offline --locked --release --features server-pq --example distributed_client --bin atomdb --bin atomdb-server
+python3 tools/qa/distributed_client_e2e.py
+```
+
+Release build PASS, 1m32s. The actual executable smoke PASS:
+
+```
+PASS: separate native TLS server processes, config-file Rust client, exact Unicode/binary CRUD, pre-auth leaf pin mismatch, read-only liveness present/absent, stopped-shard rejection, no fallback, exact reopened per-node data
+```
+
+The QA script independently generates account keys, TLS leaf certificates
+and DER pins for two separately running native server processes (both strict
+PQ TLS and AUTH3), provisions two original encrypted raw database files,
+and supplies the eight-line configuration files to the actual Rust
+developer executable. It performs PUT/GET/DELETE and probe; GET verifies
+exact Burmese Unicode and binary bytes (including NUL and 0xff).
+A deliberately wrong leaf pin under otherwise valid TLS causes an error
+with no AUTH or key-proof audit event. Once the right server is terminated,
+probe and PUT to its partition fail without redirecting to the remaining
+server. The remaining shard returns its original value. Both DB processes
+are stopped, then the native CLI independently reopens and verifies one
+exact surviving record in each file; a key assigned to the other range
+does not exist in either file. These are actual acknowledged-write process
+termination/reopen checks, not real power-loss or multi-host certification.
+
+Verified local release executable artifacts used in this smoke:
+
+| Artifact | Size | SHA-256 |
+|---|---:|---|
+| `target/release/examples/distributed_client` | 4.6 MiB | `81e0a0b1cbc58d4fe3e78528aab0f0a9f141b996d82100156eb7eee3f7aeca3b` |
+| `target/release/atomdb` | 2.4 MiB | `b2b40fae89fb7b87ad1dcee3f11904abc03e0b02c9bbd9e23e5758557286eb37` |
+| `target/release/atomdb-server` | 6.5 MiB | `5dd87c54499886fe098002f549a49d45224e395dbf96a358321bb86fa0446cda` |
+
+Subsequent concurrent repository builds may supersede these binaries;
+rebuild and rerun the smoke when assembling the final exact release.
+
+Combined current source regression: actual `python3 tools/qa/distributed_client_e2e.py` again passed after PITR/point/MVCC/managed guard integration against the current native server and current executable Rust example. Exact packaged example SHA-256 `b68fac012e91546955514a43e936a8e3886c75ef07f20dc1a78317ef0f0a0cb2`. Separate native server processes, configuration paths, exact Unicode/binary CRUD, wrong pre-auth leaf pin, read-only liveness, stopped shard refusal/no fallback, exact reopened per-node records.

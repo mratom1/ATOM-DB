@@ -23,17 +23,23 @@ fn selected(source:&Path,mode:crate::recovery::DatabaseMode,slot:u8,generation:u
     let (_,candidates)=crate::recovery::inspect_file(&mut file,mode)?;
     let m=*candidates.iter().flatten().find(|m|m.generation==data_generation).ok_or(Error::Invalid("selected data generation not authenticated"))?;
     Ok(Db{file,m,poisoned:false,header_degraded:true,cache:BTreeMap::new(),cache_lru:BTreeSet::new(),cache_clock:0,
-        cache_pages:DEFAULT_CACHE/m.ps as usize,dirty_budget_pages:DEFAULT_CACHE/m.ps as usize,cache_hits:0,cache_misses:0})
+        cache_pages:DEFAULT_CACHE/m.ps as usize,dirty_budget_pages:DEFAULT_CACHE/m.ps as usize,cache_hits:0,cache_misses:0,
+        #[cfg(unix)]
+        pitr:None})
 }
 pub fn recover_raw(source:impl AsRef<Path>,destination:impl AsRef<Path>,slot:u8,credential_generation:u64,data_generation:u64,password:&[u8],key:Option<&[u8;32]>,dest_password:&[u8],dest_key:Option<&[u8;32]>)->Result<CredentialRecoveryReport>{
+    crate::journal::ensure_no_pitr_association(source.as_ref())?;
     crate::backup::require_new(destination.as_ref())?;
     let mut db=selected(source.as_ref(),crate::recovery::DatabaseMode::Raw,slot,credential_generation,data_generation,password,key)?;
+    crate::journal::ensure_no_pitr_association(source.as_ref())?;
     let copy=crate::compact::recover_raw_snapshot_rotatable(&mut db,destination.as_ref(),dest_password,dest_key)?;
     Ok(CredentialRecoveryReport{selected_slot:slot,selected_credential_generation:credential_generation,selected_data_generation:data_generation,possible_later_loss:true,copy})
 }
 pub fn recover_relational(source:impl AsRef<Path>,destination:impl AsRef<Path>,slot:u8,credential_generation:u64,data_generation:u64,password:&[u8],key:Option<&[u8;32]>,dest_password:&[u8],dest_key:Option<&[u8;32]>)->Result<CredentialRecoveryReport>{
+    crate::journal::ensure_no_pitr_association(source.as_ref())?;
     crate::backup::require_new(destination.as_ref())?;
     let db=selected(source.as_ref(),crate::recovery::DatabaseMode::Relational,slot,credential_generation,data_generation,password,key)?;
+    crate::journal::ensure_no_pitr_association(source.as_ref())?;
     let mut rel=crate::relational::RelDb::from_db(db)?;
     let copy=crate::compact::recover_relational_snapshot_rotatable(&mut rel,destination.as_ref(),dest_password,dest_key)?;
     Ok(CredentialRecoveryReport{selected_slot:slot,selected_credential_generation:credential_generation,selected_data_generation:data_generation,possible_later_loss:true,copy})

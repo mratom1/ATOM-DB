@@ -60,3 +60,7 @@ configuration. No claim is made for other operating systems from these runs.
 ## Managed/durable checkpoint regression
 
 Executed `cd fuzz && ./run.sh 50000 9f3ce1a7842bd650` against current source; exit 0. 50,000 balanced inputs, 27,612 instrumented guards, 2,448 distinct reached guards, retained corpus 130 / 1,456,657 bytes, modes [7142, 7142, 7142, 7142, 7142, 7148, 7142], 54.721s, zero crashes; fresh offline build 3m09s. Same existing seven targets, not direct comprehensive fuzzing of new managed manifest or durable account journal (targeted hostile/crash tests cover those). See QA transcript.
+
+## PITR, point MVCC, distributed continuation regression
+
+Executed `cd fuzz && CARGO_BUILD_JOBS=2 ./run.sh 50000 69c0a31e4f77412b` against current source (fresh native instrumented build, 2m07s); exit 0. 50,000 inputs balanced across existing seven targets, 28,007 instrumented guards, 2,443 distinct reached guards, 130 retained seeds / 1,644,296 bytes, modes [7142, 7142, 7142, 7142, 7142, 7148, 7142], 72.491s, zero crashes. This runs the same existing hostile-file/raw/relational/record-stream/SQL/remote-event coverage targets, not exhaustive new archive/marker/router fuzz coverage. Targeted new authenticated marker/redo tamper and process crash tests, distributed wrong-pin/identity/transport tests and point model regression supplement this campaign. No security certification.

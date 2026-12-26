@@ -823,6 +823,22 @@ impl Client{
         }
         Ok(Self{stream:StreamOwned::new(conn,socket)})
     }
+    /// Digest of the leaf certificate DER on this already verified TLS
+    /// connection. Compare with an independently trusted pin *before*
+    /// transmitting application credentials if endpoint pinning is required.
+    pub fn verified_peer_leaf_blake2b512(&self)->Result<[u8;64]>{
+        use blake2::{Blake2b512,Digest};
+        let cert=self.stream.conn.peer_certificates().and_then(|certs|certs.first())
+            .filter(|cert|!cert.as_ref().is_empty())
+            .ok_or(Error::Invalid("verified peer certificate missing"))?;
+        Ok(Blake2b512::digest(cert.as_ref()).into())
+    }
+    /// Drop a rejected pre-authentication TLS connection without an AUTH
+    /// frame. A close notification is best effort, never a request/retry.
+    #[cfg(feature="server-pq")]
+    pub(crate) fn close_before_authentication(mut self){
+        self.stream.conn.send_close_notify();self.stream.sock.reset();let _=self.stream.flush();
+    }
     pub fn request(&mut self,b:&[u8])->Result<Reply>{
         if b.len()>MAX_VALUE+9{return Err(Error::Invalid("client request length"));}
         self.stream.sock.reset();write_frame(&mut self.stream,b)?;

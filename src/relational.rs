@@ -555,7 +555,7 @@ fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Resu
         root,
     })
 }
-fn encode_checked_row(table:&TableInfo,values:&[Value])->Result<Vec<u8>>{
+pub(crate) fn encode_checked_row(table:&TableInfo,values:&[Value])->Result<Vec<u8>>{
     let bytes=encode_row(&table.schema,values)?;table.constraints.enforce(values)?;Ok(bytes)
 }
 pub(crate) fn decode_checked_row(table:&TableInfo,id:u64,bytes:&[u8])->Result<Row>{
@@ -755,6 +755,10 @@ impl RelDb {
     pub(crate) fn guard_managed_journal(&self)->Result<()>{
         let side=self.journal_path.as_ref().ok_or(Error::Invalid("managed rotation requires journaled handle"))?;
         crate::journal::guard_relational_journal(&self.db,side)
+    }
+    #[cfg(unix)]
+    pub(crate) fn pitr_journal_path(&self)->Result<&Path>{
+        self.journal_path.as_deref().ok_or(Error::Invalid("PITR requires journaled relational handle"))
     }
     pub fn create_encrypted_rotatable(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         Self::from_db(Db::create_rotatable_mode(path,ps,REL_VERSION,password,key)?)

@@ -1,0 +1,61 @@
+Final guarded CLI (exit 0)
+PASS native CLI: authenticated raw/relational generation recovery, exact historical Unicode/u64/schema/index rows, no-clobber, wrong key/minimum denial, source unchanged, new destination credentials
+
+Final strict PQ PITR server (exit 0)
+PASS strict PQ native server PITR archive with 4 concurrent authenticated clients, 40 exact archived commits, local checkpoints, historical/current recovery exact source unchanged, durable AUTH3 control and restart
+
+Final distributed example (exit 0)
+PASS: separate native TLS server processes, config-file Rust client, exact Unicode/binary CRUD, pre-auth leaf pin mismatch, read-only liveness present/absent, stopped-shard rejection, no fallback, exact reopened per-node data
+
+Prior native managed and remote SDK regression (exit 0)
+PASS: strict PQ live DEK cutover + authenticated durable AUTH3 live key revocation; exact data, old live session denied, old config startup denied, latest store/checkpoint restart and new account successful; four concurrently authenticated clients committed 200 exact rows across second rekey.
+PASS: managed native C ABI and Python fresh data-key rotation, stale epoch denial, exact u64/Unicode, old credential rejected and reopened.
+PASS: real strict PQ owner-auth remote session survives fresh DEK rotation, exact rows, source unchanged, stale epoch denied, old credential rejected on managed restart, new credential reopened.
+Python remote: real hybrid TLS, ML-DSA login, CRUD, reader ACL, wrong key and read-only query gate passed
+=== RUN   TestRemoteStrictKeyLogin
+--- PASS: TestRemoteStrictKeyLogin (2.17s)
+PASS
+ok  	github.com/mratom1/ATOM-DB/sdk/go	2.201s
+Node remote: real hybrid TLS and ML-DSA key login, CRUD, reader ACL and native read-only gate passed
+C# remote: strict TLS ML-DSA owner/reader, native SQL, read-only gate and ACL verified
+HTTP backend: bearer gate, remote strict TLS key auth, real POST/GET/PATCH/DELETE verified
+
+Current build profiles (exit 0)
+    Checking atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.33s
+    Checking atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+warning: variable does not need to be mutable
+   --> src/bin/atomdb-server.rs:503:17
+    |
+503 |             let mut manager=if let Some(key)=managed_key{
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` on by default
+
+warning: `atomdb` (bin "atomdb-server") generated 1 warning (run `cargo fix --bin "atomdb-server"` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.70s
+
+Fresh 50K fuzz run (exit 0)
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+   Compiling atomdb-coverage-fuzz v0.1.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB/fuzz)
+    Finished `release` profile [optimized + debuginfo] target(s) in 2m 07s
+seed=69c0a31e4f77412b iterations=50000 guards=28007 novel_edges=2443 retained_corpus=130 retained_bytes=1644296 modes=[7142, 7142, 7142, 7142, 7142, 7148, 7142] elapsed_s=72.491 crashes=0
+
+Current measured PITR 100K/1M (exit 0)
+{"records":100000,"updated_records":1000,"page_size":4096,"value_bytes":32,"segments":12,"baseline_journal_write_s":0.404241,"baseline_exact_check_s":0.922815,"baseline_source_physical_bytes":5964072,"archive_init_s":0.060023,"archived_journal_write_s":0.880947,"archived_source_physical_bytes":5964072,"archive_bytes":5897088,"archive_inspect_s":0.210616,"archive_reattach_exact_prefix_s":2.611819,"prior_generation_recover_s":2.710390,"prior_generation_exact_check_s":1.553189,"head_generation_recover_s":1.786821,"head_generation_exact_check_s":1.271700,"exact":true}
+benchmark_records=100000 peak_child_rss_kib=68336 wall_s=14.456539
+{"records":1000000,"updated_records":10000,"page_size":4096,"value_bytes":32,"segments":12,"baseline_journal_write_s":1.129146,"baseline_exact_check_s":1.583127,"baseline_source_physical_bytes":58379600,"archive_init_s":0.017106,"archived_journal_write_s":2.911687,"archived_source_physical_bytes":58379600,"archive_bytes":57806480,"archive_inspect_s":0.582608,"archive_reattach_exact_prefix_s":2.444984,"prior_generation_recover_s":5.354217,"prior_generation_exact_check_s":2.986672,"head_generation_recover_s":3.707974,"head_generation_exact_check_s":2.506258,"exact":true}
+benchmark_records=1000000 peak_child_rss_kib=68408 wall_s=24.505363
+
+Current measured point 100K (exit 0)
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+    Finished `release` profile [optimized] target(s) in 1.97s
+     Running `target/release/examples/mvcc_points_bench 100000`
+mode=whole-generation records=100000 workers=8 waves=100 batch=16 attempts=800 committed=100 conflicts=700 updated_rows=1600 insert_s=0.079428 elapsed_s=0.423894 verify_s=0.140525 physical_bytes=10410272
+mode=points records=100000 workers=8 waves=100 batch=16 attempts=800 committed=800 conflicts=0 updated_rows=12800 insert_s=0.074364 elapsed_s=0.767282 verify_s=0.132071 physical_bytes=19985112
+
+Current measured 10M PITR (exit 0)
+{"records":10000000,"updated_records":100000,"page_size":4096,"value_bytes":32,"segments":12,"baseline_journal_write_s":12.924113,"baseline_exact_check_s":10.666508,"baseline_source_physical_bytes":582650688,"archive_init_s":0.014539,"archived_journal_write_s":26.631904,"archived_source_physical_bytes":582650688,"archive_bytes":577015088,"archive_inspect_s":3.007251,"archive_reattach_exact_prefix_s":12.111553,"prior_generation_recover_s":22.258874,"prior_generation_exact_check_s":8.881589,"head_generation_recover_s":16.763001,"head_generation_exact_check_s":8.164317,"exact":true}
+benchmark_records=10000000 peak_child_rss_kib=68916 wall_s=123.686989

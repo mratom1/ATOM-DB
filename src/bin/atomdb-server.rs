@@ -100,6 +100,57 @@ fn account_control_loop(handle:server::AccountReloadHandle)->Result<()>{
         std::io::stdout().flush()?;
     }
 }
+/// Trusted local PITR checkpoint controls, optionally multiplex AUTH3 controls.
+#[cfg(all(unix,feature="server-pq"))]
+fn pitr_control_loop(db:SharedRelDb,archive_dir:std::path::PathBuf,accounts:Option<server::AccountReloadHandle>)->Result<()>{
+    use std::io::BufRead;
+    const MAX_LINE:usize=8192;
+    let stdin=std::io::stdin();let mut input=stdin.lock();let mut line=Vec::new();
+    loop{
+        line.clear();
+        let n=input.by_ref().take((MAX_LINE+1) as u64).read_until(b'\n',&mut line)?;
+        if n==0{return Ok(());}
+        if n>MAX_LINE||line.last()!=Some(&b'\n'){return Err(Error::Invalid("PITR control line bound or missing newline"));}
+        line.pop();if line.last()==Some(&b'\r'){line.pop();}
+        let command=std::str::from_utf8(&line).map_err(|_|Error::Invalid("PITR control command UTF8"))?;
+        let mut fields=command.split('\t');
+        let op=fields.next().unwrap_or("");
+        if matches!(op,"pitr-status"|"pitr-checkpoint"){
+            let result=(||{
+                let cp=db.pitr_checkpoint()?;
+                if op=="pitr-checkpoint"{
+                    let path=fields.next().filter(|p|!p.is_empty()).ok_or(Error::Invalid("missing checkpoint path"))?;
+                    if fields.next().is_some(){return Err(Error::Invalid("unexpected PITR checkpoint field"));}
+                    let parent=Path::new(path).parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+                    if std::fs::canonicalize(parent)?.starts_with(&archive_dir){return Err(Error::Invalid("PITR checkpoint output must be outside archive directory"));}
+                    write_new_public(path,&cp.to_bytes())?;
+                }else if fields.next().is_some(){return Err(Error::Invalid("unexpected PITR status field"));}
+                Ok(cp.generation)
+            })();
+            match result{Ok(generation)=>println!("PITR-CONTROL OK generation={generation}"),Err(e)=>println!("PITR-CONTROL ERROR {e}"),}
+        }else if op=="checkpoint"{
+            let result=(||{
+                let h=accounts.as_ref().ok_or(Error::Invalid("account reload not enabled"))?;
+                let path=fields.next().filter(|p|!p.is_empty()).ok_or(Error::Invalid("missing account checkpoint output"))?;
+                if fields.next().is_some(){return Err(Error::Invalid("unexpected checkpoint field"));}
+                export_activation_checkpoint(h,path)
+            })();
+            match result{Ok(epoch)=>println!("AUTH3-CONTROL CHECKPOINT epoch={epoch}"),Err(e)=>println!("AUTH3-CONTROL ERROR {e}"),}
+        }else{
+            let result=(||{
+                let h=accounts.as_ref().ok_or(Error::Invalid("account reload not enabled"))?;
+                if op=="status"&&fields.next().is_none(){return h.status();}
+                if op!="reload"{return Err(Error::Invalid("use pitr-status/pitr-checkpoint or account status/reload/checkpoint"));}
+                let expected=parse_fingerprint(fields.next().ok_or(Error::Invalid("missing expected fingerprint"))?)?;
+                let path=fields.next().filter(|s|!s.is_empty()).ok_or(Error::Invalid("missing auth file"))?;
+                if fields.next().is_some(){return Err(Error::Invalid("unexpected account reload field"));}
+                h.reload_from_file(expected,path)
+            })();
+            match result{Ok(s)=>println!("AUTH3-CONTROL OK epoch={} fingerprint={}",s.epoch,fingerprint_text(s.fingerprint)),Err(e)=>println!("AUTH3-CONTROL ERROR {e}"),}
+        }
+        std::io::stdout().flush()?;
+    }
+}
 #[cfg(unix)]
 fn private_operator_file(path:&str)->Result<()>{
     use std::os::unix::fs::{MetadataExt,PermissionsExt};
@@ -349,6 +400,10 @@ fn main_run(a:&[String])->Result<()>{
             let mut account_control=false;
             #[cfg(all(unix,feature="server-pq"))]
             let(mut activation_dir,mut activation_key,mut activation_minimum)=(None,None,None);
+            #[cfg(all(unix,feature="server-pq"))]
+            let(mut pitr_dir,mut pitr_key,mut pitr_minimum,mut pitr_control)=(None,None,None,false);
+            #[cfg(all(unix,feature="server-pq"))]
+            let mut pitr_shared=None;
             while let Some(flag)=flags.next(){match flag.as_str(){
                 "--allow-remote"=>options.allow_remote=true,
                 "--require-owner-keys"=>options.require_owner_keys=true,
@@ -365,6 +420,14 @@ fn main_run(a:&[String])->Result<()>{
                 },
                 #[cfg(all(unix,feature="server-pq"))]
                 "--account-activation-minimum-file"=>activation_minimum=Some(read_activation_checkpoint(flags.next().ok_or(Error::Invalid("missing activation checkpoint file"))?)?),
+                #[cfg(all(unix,feature="server-pq"))]
+                "--pitr-archive-dir"=>pitr_dir=Some(flags.next().ok_or(Error::Invalid("missing PITR archive directory"))?),
+                #[cfg(all(unix,feature="server-pq"))]
+                "--pitr-key-file"=>{let path=flags.next().ok_or(Error::Invalid("missing PITR archive key"))?;private_operator_file(path)?;pitr_key=Some(key_file(path)?);},
+                #[cfg(all(unix,feature="server-pq"))]
+                "--pitr-minimum-file"=>pitr_minimum=Some(atomdb::pitr::PitrCheckpoint::from_bytes(&read_bounded(flags.next().ok_or(Error::Invalid("missing PITR minimum checkpoint"))?,atomdb::pitr::PITR_CHECKPOINT_BYTES)?)?),
+                #[cfg(all(unix,feature="server-pq"))]
+                "--pitr-checkpoint-stdin"=>pitr_control=true,
                 "--rel-journal"=>rel_journal=true,
                 #[cfg(unix)]
                 "--managed-key-file"=>{
@@ -421,6 +484,21 @@ fn main_run(a:&[String])->Result<()>{
                     return Err(Error::Invalid("activation key must be distinct from database and managed DEK keys"));
                 }
             }
+            #[cfg(all(unix,feature="server-pq"))]
+            {
+                let requested=pitr_dir.is_some()||pitr_key.is_some()||pitr_minimum.is_some()||pitr_control;
+                if requested&&(!relational||!rel_journal||pitr_dir.is_none()||pitr_key.is_none()||pitr_minimum.is_none()||
+                    !options.require_owner_keys||!strict_server||managed_key.is_some()||dek_control){
+                    return Err(Error::Invalid("PITR requires journaled relational server, archive/key/minimum, strict PQ owner authentication; managed DEK not combined"));
+                }
+                if let Some(key)=pitr_key.as_ref(){
+                    if db_key.as_ref().is_some_and(|k|**k==**key)||activation_key.as_ref().is_some_and(|k|**k==**key){
+                        return Err(Error::Invalid("PITR archive key must be independent of database/activation keys"));
+                    }
+                    private_operator_file(arg(a,3)?)?;
+                    if let Some(path)=&db_key_path{private_operator_file(path)?;}
+                }
+            }
             #[cfg(unix)]
             let mut manager=if let Some(key)=managed_key{
                 private_operator_file(arg(a,3)?)?;if let Some(p)=&db_key_path{private_operator_file(p)?;}
@@ -433,10 +511,18 @@ fn main_run(a:&[String])->Result<()>{
                 #[cfg(not(unix))]
                 let managed:Option<SharedRelDb>=None;
                 let db=if let Some(db)=managed{db}else{
-                    let native=if rel_journal{
-                        RelDb::open_encrypted_journaled(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?
-                    }else{RelDb::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?};
-                    SharedRelDb::new(native)?
+                    let open_native=||if rel_journal{
+                        RelDb::open_encrypted_journaled(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))
+                    }else{RelDb::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))};
+                    #[cfg(all(unix,feature="server-pq"))]
+                    if let (Some(dir),Some(key),Some(minimum))=(pitr_dir,pitr_key,pitr_minimum){
+                        let native=atomdb::pitr::open_relational_database(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k),dir,&key,Some(minimum))?;
+                        let shared=SharedRelDb::new(native)?;
+                        pitr_shared=Some((shared.clone(),std::fs::canonicalize(dir)?));
+                        shared
+                    }else{SharedRelDb::new(open_native()?)?}
+                    #[cfg(not(all(unix,feature="server-pq")))]
+                    SharedRelDb::new(open_native()?)?
                 };
                 Server::bind_relational(addr,db,users,tls,audit,options)?
             }else{
@@ -466,6 +552,16 @@ fn main_run(a:&[String])->Result<()>{
                 std::thread::Builder::new().name("atomdb-local-managed-control".into()).spawn(move||{
                     if let Err(e)=managed_control_loop(m,accounts){eprintln!("DEK-CONTROL stopped: {e}");}
                 })?;
+            }
+            #[cfg(all(unix,feature="server-pq"))]
+            if let Some((shared,archive_dir))=pitr_shared{
+                println!("PITR READY generation={}",shared.pitr_checkpoint()?.generation);
+                if pitr_control{
+                    let accounts=account_handle.take();
+                    std::thread::Builder::new().name("atomdb-local-pitr-control".into()).spawn(move||{
+                        if let Err(e)=pitr_control_loop(shared,archive_dir,accounts){eprintln!("PITR-CONTROL stopped: {e}");}
+                    })?;
+                }
             }
             #[cfg(feature="server-pq")]
             if let Some(handle)=account_handle{
@@ -551,7 +647,7 @@ fn main_run(a:&[String])->Result<()>{
             }
             require_reply(client.quit()?)?;
         }
-        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in] [--managed-key-file MANAGEMENT_KEY_FILE] [--managed-minimum-checkpoint-file TRUSTED_CHECKPOINT] (DIR instead of DB.atomdb; managed mode always journaled). Strict PQ managed operator: --data-key-rotation-stdin --require-owner-keys --strict-pq-certs (Unix only).\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command. Unix durable account activation: account-activation-init NEW_DIR USERS_FILE MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; account-activation-inspect DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE [TRUSTED_MINIMUM]; serve flags --account-activation-dir DIR --account-activation-key-file FILE [--account-activation-minimum-file CHECKPOINT] --require-owner-keys. Trusted stdin checkpoint<TAB>NEW_FILE. Strict PQ certificate policy: serve/serve-rel [LISTEN_ADDR] --strict-pq-certs; client prefix --strict-pq-certs before optional --key-login."),
+        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in] [--managed-key-file MANAGEMENT_KEY_FILE] [--managed-minimum-checkpoint-file TRUSTED_CHECKPOINT] (DIR instead of DB.atomdb; managed mode always journaled). Strict PQ managed operator: --data-key-rotation-stdin --require-owner-keys --strict-pq-certs (Unix only).\nUnix strict PQ relational PITR: --rel-journal --pitr-archive-dir DIR --pitr-key-file KEY --pitr-minimum-file TRUSTED_CHECKPOINT --require-owner-keys --strict-pq-certs [--pitr-checkpoint-stdin]; local pitr-status or pitr-checkpoint<TAB>NEW_FILE; managed DEK combination unavailable.\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command. Unix durable account activation: account-activation-init NEW_DIR USERS_FILE MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; account-activation-inspect DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE [TRUSTED_MINIMUM]; serve flags --account-activation-dir DIR --account-activation-key-file FILE [--account-activation-minimum-file CHECKPOINT] --require-owner-keys. Trusted stdin checkpoint<TAB>NEW_FILE. Strict PQ certificate policy: serve/serve-rel [LISTEN_ADDR] --strict-pq-certs; client prefix --strict-pq-certs before optional --key-login."),
         _=>return Err(Error::Invalid("unknown server command")),
     }
     Ok(())

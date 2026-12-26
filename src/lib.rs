@@ -428,6 +428,8 @@ pub struct Db {
     dirty_budget_pages: usize,
     cache_hits: u64,
     cache_misses: u64,
+    #[cfg(unix)]
+    pitr:Option<pitr::PitrWriter>,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Stats {
@@ -455,6 +457,7 @@ impl Db {
                 "page size must be 4096, 8192, 16384, 32768 or 65536",
             ));
         }
+        journal::ensure_no_pitr_association(path.as_ref())?;
         let file = Backing::create_plain(path.as_ref())?;
         Self::create_on(file,page_size,version)
     }
@@ -469,6 +472,7 @@ impl Db {
     fn create_rotatable_mode(path:impl AsRef<Path>,page_size:u32,version:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         if !valid_page_size(page_size)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid page size or password length"));}
         journal::ensure_no_pending(path.as_ref())?;
+        journal::ensure_no_pitr_association(path.as_ref())?;
         let file=Backing::create_rotatable(path.as_ref(),version,page_size,password,key)?;
         Self::create_on(file,page_size,version)
     }
@@ -489,6 +493,7 @@ impl Db {
     fn create_encrypted_mode(path:impl AsRef<Path>,page_size:u32,version:u32,password:&[u8],key_file:Option<&[u8;32]>) ->Result<Self>{
         if !valid_page_size(page_size)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid page size or password length"));}
         journal::ensure_no_pending(path.as_ref())?;
+        journal::ensure_no_pitr_association(path.as_ref())?;
         let file=Backing::create_encrypted(path.as_ref(),version,page_size,password,key_file)?;
         Self::create_on(file,page_size,version)
     }
@@ -517,13 +522,17 @@ impl Db {
             dirty_budget_pages: DEFAULT_CACHE / page_size as usize,
             cache_hits: 0,
             cache_misses: 0,
+            #[cfg(unix)]
+            pitr:None,
         })
     }
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_mode(path, VERSION)
     }
     fn open_mode(path: impl AsRef<Path>, version: u32) -> Result<Self> {
-        Self::open_on(Backing::open_plain(path.as_ref())?,version)
+        let backing=Backing::open_plain(path.as_ref())?;
+        journal::ensure_no_pitr_association(path.as_ref())?;
+        Self::open_on(backing,version)
     }
     pub fn open_encrypted(path:impl AsRef<Path>,password:&[u8],key_file:Option<&[u8;32]>)->Result<Self>{
         Self::open_encrypted_mode(path,VERSION,password,key_file)
@@ -553,6 +562,15 @@ impl Db {
         let path=path.as_ref();
         let backing=Backing::open_encrypted(path,version,password,key_file)?;
         journal::ensure_no_pending(path)?;
+        journal::ensure_no_pitr_association(path)?;
+        Self::open_on(backing,version)
+    }
+    #[cfg(unix)]
+    fn open_encrypted_for_pitr(path:&Path,version:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        let backing=Backing::open_encrypted(path,version,password,key)?;
+        journal::ensure_no_pending(path)?;
+        // The archive entrypoint authenticates the marker while retaining this exclusive lock.
+        std::fs::symlink_metadata(journal::pitr_association_path(path)?)?;
         Self::open_on(backing,version)
     }
     fn open_on(mut file:Backing,version:u32)->Result<Self>{
@@ -600,6 +618,8 @@ impl Db {
             dirty_budget_pages: DEFAULT_CACHE / m.ps as usize,
             cache_hits: 0,
             cache_misses: 0,
+            #[cfg(unix)]
+            pitr:None,
         };
         if m.root != 0
             && !matches!(
@@ -1452,6 +1472,10 @@ impl Tx<'_> {
         if self.failed {
             return Err(Error::Invalid("failed transaction"));
         }
+        #[cfg(unix)]
+        if self.db.pitr.is_some()&&journal_path.is_none(){
+            return Err(Error::Invalid("PITR attached database requires journaled commit"));
+        }
         self.flush_staged()?;
         if self.m.root == self.db.m.root && self.m.pages == self.db.m.pages {
             return Ok(());
@@ -1468,6 +1492,15 @@ impl Tx<'_> {
             #[cfg(test)] journal::crash_at("before_intent");
             journal::write_intent(&self.db.file,self.db.m,self.m,path)?;
             #[cfg(test)] journal::crash_at("after_intent");
+        }
+        #[cfg(unix)]
+        if let Some(archive)=self.db.pitr.as_mut(){
+            // Native intent was persisted first. Archive segment must be
+            // durable before publishing the source superblock; any failure
+            // leaves owner poisoned and pending intent available for explicit
+            // operator recovery. Durable archive record is the redo decision.
+            archive.append(&mut self.db.file,self.db.m,self.m)?;
+            #[cfg(test)] pitr::crash_at("after_archive_sync");
         }
         self.db
             .file
@@ -1603,10 +1636,14 @@ mod fulltext;
 pub mod rollback_anchor;
 pub mod snapshot;
 pub mod journal;
+#[cfg(unix)]
+pub mod pitr;
 mod rotatable_envelope;
 pub mod rotation;
 #[cfg(feature="server")]
 pub mod server;
+#[cfg(feature="server")]
+pub mod distributed;
 #[cfg(feature="server")]
 pub mod remote_sql;
 #[cfg(test)]

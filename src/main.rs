@@ -1,4 +1,6 @@
 use atomdb::{Db, Error};
+#[cfg(unix)]
+mod pitr_cli;
 use std::{
     env,
     io::{self, Write},
@@ -140,7 +142,7 @@ fn run(a:&[String])->atomdb::Result<()>{
         let with_key=a.get(3).map(String::as_str)==Some("--key-file");
         let key=if with_key{Some(arg(a,4)?)}else{None};
         #[cfg(unix)]
-        if a.get(if with_key{5}else{3}).is_some_and(|s|s.starts_with("managed-rel-")){
+        if a.get(if with_key{5}else{3}).is_some_and(|s|s.starts_with("managed-rel-")||s.starts_with("pitr-")||s.starts_with("rel-pitr-")){
             private_managed_secret(password)?;
             if let Some(p)=key{private_managed_secret(p)?;}
         }
@@ -320,7 +322,12 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
         println!(
             "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\nUnix managed journaled DEK rotation: managed-key-generate NEW_KEY_FILE (no encrypted prefix); managed-rel-create DIR MANAGEMENT_KEY_FILE [PAGE_SIZE]; managed-rel-import SOURCE MANAGEMENT_KEY_FILE NEW_DIR NEW_PASSWORD_FILE [NEW_KEY_FILE]; managed-rel-status/check DIR MANAGEMENT_KEY_FILE; managed-rel-checkpoint DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; managed-rel-verify-checkpoint DIR MANAGEMENT_KEY_FILE TRUSTED_MINIMUM_FILE; managed-rel-sql DIR MANAGEMENT_KEY_FILE SQL; managed-rel-rekey DIR MANAGEMENT_KEY_FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]; managed-rel-inspect DIR MANAGEMENT_KEY_FILE; managed-rel-recover DIR MANAGEMENT_KEY_FILE IDENTITY EXPECTED_EPOCH INTENDED_GENERATION NEW_PASSWORD_FILE [NEW_KEY_FILE]\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrotatable-create FILE [PAGE_SIZE]\nrel-rotatable-create FILE [PAGE_SIZE]\ncredential-status FILE\nrel-credential-status FILE\nrotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrel-rotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-rotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncredential-inspect FILE\ncredential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-credential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\njournal-create FILE [PAGE_SIZE]\njournal-put FILE KEY UTF8_VALUE\njournal-delete FILE KEY\njournal-inspect FILE\njournal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-journal-create FILE [PAGE_SIZE]\nrel-journal-sql FILE SQL_SCRIPT\nrel-journal-sql-file FILE SCRIPT_PATH\nrel-journal-inspect FILE\nrel-journal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nanchor-capture FILE\nrel-anchor-capture FILE\nanchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\nrel-anchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
         );
+        #[cfg(unix)] println!("{}\n",pitr_cli::HELP);
         return Ok(());
+    }
+    if cmd.starts_with("pitr-")||cmd.starts_with("rel-pitr-"){
+        #[cfg(unix)] {return pitr_cli::run(a,live);}
+        #[cfg(not(unix))] {return Err(invalid("PITR archive requires Unix directory durability"));}
     }
     if cmd=="managed-key-generate"{
         #[cfg(unix)] {

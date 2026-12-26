@@ -59,14 +59,15 @@ fn batch(db:&mut Db,m:Meta,low:u64,high:u64)->Result<Vec<(u64,Vec<u8>)>>{
 /// Cloneable owner for one raw embedded file. It consumes the existing Db
 /// so no outside caller can replace the underlying file while snapshots live.
 #[derive(Clone)]
-pub struct SharedDb{owner:Arc<Mutex<Db>>}
+pub struct SharedDb{owner:Arc<Mutex<Db>>,points:Arc<mvcc_points::PointAdmission>}
 #[derive(Clone)]
 pub struct RawSnapshot{owner:Arc<Mutex<Db>>,m:Meta}
 impl SharedDb{
-    pub fn new(db:Db)->Result<Self>{
+    pub fn new(db:Db)->Result<Self>{Self::new_with_point_budget(db,PointOwnerLimits::default())}
+    pub fn new_with_point_budget(db:Db,limits:PointOwnerLimits)->Result<Self>{
         healthy(&db)?;
         if db.m.version!=VERSION{return Err(Error::Invalid("raw shared database required"));}
-        Ok(Self{owner:Arc::new(Mutex::new(db))})
+        Ok(Self{owner:Arc::new(Mutex::new(db)),points:Arc::new(mvcc_points::PointAdmission::new(limits)?)})
     }
     pub fn snapshot(&self)->Result<RawSnapshot>{
         let m=locked(&self.owner,|db|{healthy(db)?;Ok(db.m)})?;
@@ -134,11 +135,12 @@ impl RawSnapshot{
 /// Cloneable owner for one relational database; keeps captured catalog roots,
 /// schemas, table/index pages and row versions alive using existing COW.
 #[derive(Clone)]
-pub struct SharedRelDb{owner:Arc<Mutex<RelDb>>}
+pub struct SharedRelDb{owner:Arc<Mutex<RelDb>>,points:Arc<mvcc_points::PointAdmission>}
 #[derive(Clone)]
 pub struct RelSnapshot{owner:Arc<Mutex<RelDb>>,m:Meta,logical_count:u64}
 impl SharedRelDb{
-    pub fn new(db:RelDb)->Result<Self>{healthy(&db.db)?;Ok(Self{owner:Arc::new(Mutex::new(db))})}
+    pub fn new(db:RelDb)->Result<Self>{Self::new_with_point_budget(db,PointOwnerLimits::default())}
+    pub fn new_with_point_budget(db:RelDb,limits:PointOwnerLimits)->Result<Self>{healthy(&db.db)?;Ok(Self{owner:Arc::new(Mutex::new(db)),points:Arc::new(mvcc_points::PointAdmission::new(limits)?)})}
     /// Internal managed cutover is serialized with all readers/writers.
     #[cfg(unix)]
     pub(crate) fn managed_access<T>(&self,op:impl FnOnce(&mut RelDb)->Result<T>)->Result<T>{
@@ -150,6 +152,8 @@ impl SharedRelDb{
         let mut db=self.owner.lock().map_err(|_|E::from(Error::Poisoned))?;
         op(&mut db)
     }
+    #[cfg(unix)]
+    pub fn pitr_checkpoint(&self)->Result<crate::pitr::PitrCheckpoint>{locked(&self.owner,|db|crate::pitr::relational_checkpoint(db))}
     pub fn snapshot(&self)->Result<RelSnapshot>{
         let (m,logical_count)=locked(&self.owner,|db|{healthy(&db.db)?;Ok((db.db.m,db.stats()?.record_count))})?;
         Ok(RelSnapshot{owner:Arc::clone(&self.owner),m,logical_count})
@@ -270,3 +274,7 @@ impl RelSnapshot{
         })
     }
 }
+
+#[path="mvcc_points.rs"]
+mod mvcc_points;
+pub use mvcc_points::{PointLimits,PointOwnerLimits,PointCommit,RawPointTransaction,RelPointTransaction};
