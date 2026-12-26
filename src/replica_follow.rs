@@ -214,6 +214,104 @@ impl ReplicaFollower{
         }
     }
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum ReplicaAuthorityStep{Idle{last_signed:PitrCheckpoint},Published{target:PitrCheckpoint,imported:bool}}
+
+/// Independent auto-signing authority. Its locally enrolled replica is a
+/// verification archive, NOT the primary or a follower's replica. The
+/// signing key and trusted floor never travel to the source server.
+/// A primary discovery response is only a proposal. Sign only an exact
+/// locally authenticated native chain, after durable import and recheck.
+pub struct ReplicaAuthority{
+    archive:PathBuf,manifests:PathBuf,key:Zeroizing<[u8;32]>,
+    signer:OwnerSigningKey,policy:ReplicaFollowPolicy,signed:PitrCheckpoint,history:Vec<PitrCheckpoint>,
+    login:[u8;PUBLIC_KEY_BYTES],recheck:bool,
+}
+impl ReplicaAuthority{
+    pub fn open(archive:impl AsRef<Path>,manifest_dir:impl AsRef<Path>,archive_key:&[u8;32],
+        signer:OwnerSigningKey,login:[u8;PUBLIC_KEY_BYTES],policy_id:[u8;16],floor:PitrCheckpoint)->Result<Self>{
+        let archive=private_directory(archive.as_ref())?;
+        let manifests=private_directory(manifest_dir.as_ref())?;
+        if archive.starts_with(&manifests)||manifests.starts_with(&archive){
+            return Err(Error::Invalid("authority archive and manifest directories must be disjoint"));
+        }
+        let policy=ReplicaFollowPolicy::new(policy_id,&signer.public_key()?,floor)?;
+        if login==policy.authority||login.iter().all(|b|*b==0){return Err(Error::Invalid("authority login signing key must be distinct"));}
+        let history=policy.manifests(&manifests)?;
+        let signed=Self::signed_tail(floor,&history)?;
+        let actual=pitr::inspect_replica(&archive,archive_key,signed,&history)?.head;
+        Self::check_head(signed,actual)?;
+        File::open(&manifests)?.sync_all()?;
+        Ok(Self{archive,manifests,key:Zeroizing::new(*archive_key),signer,policy,signed,history,login,recheck:actual!=signed})
+    }
+    fn check_head(previous:PitrCheckpoint,next:PitrCheckpoint)->Result<()>{
+        if previous.archive_identity!=next.archive_identity||previous.database_identity!=next.database_identity||
+            next.generation<previous.generation||next.generation-previous.generation>MAX_BUNDLE_SEGMENTS||
+            (next.generation==previous.generation&&next!=previous){
+            return Err(Error::Invalid("authority archive rollback, fork or missing signed bridge"));
+        }
+        Ok(())
+    }
+    fn signed_tail(floor:PitrCheckpoint,pins:&[PitrCheckpoint])->Result<PitrCheckpoint>{
+        let mut previous=floor;
+        for &pin in pins{Self::check_head(previous,pin)?;previous=pin;}
+        Ok(previous)
+    }
+    pub fn last_signed(&self)->PitrCheckpoint{self.signed}
+    fn check_history(&self)->Result<()>{
+        if self.policy.manifests(&self.manifests)?!=self.history{
+            return Err(Error::Invalid("authority manifest history changed outside publisher"));
+        }
+        Ok(())
+    }
+    fn publish(&mut self,target:PitrCheckpoint,imported:bool)->Result<ReplicaAuthorityStep>{
+        self.check_history()?;
+        Self::check_head(self.signed,target)?;
+        if target==self.signed{return Ok(ReplicaAuthorityStep::Idle{last_signed:self.signed});}
+        // A destination already advanced by a completed/partial durable
+        // native import may be signed only after verifying its whole
+        // authenticated chain and exact historical pins against our floor.
+        let actual=pitr::inspect_replica(&self.archive,&self.key,self.signed,&self.history)?.head;
+        if actual!=target{return Err(Error::Invalid("authority archive changed before signing"));}
+        publish_replica_target(&self.manifests,&self.signer,self.policy.id,target)?;
+        self.history.push(target);self.signed=target;
+        Ok(ReplicaAuthorityStep::Published{target,imported})
+    }
+    pub fn step(&mut self,max_bytes:u64,connect:impl FnOnce()->Result<ReplicaClient>)->Result<ReplicaAuthorityStep>{
+        if !(256..=MAX_BUNDLE_BYTES).contains(&max_bytes){return Err(Error::Invalid("authority byte budget"));}
+        self.check_history()?;
+        // An idle poll reports the last signed head, not a new disk
+        // integrity scan. Recheck the complete archive before a transfer,
+        // after interruption, and before signing.
+        if self.recheck{
+            let actual=pitr::inspect_replica(&self.archive,&self.key,self.signed,&self.history)?.head;
+            Self::check_head(self.signed,actual)?;
+            if actual!=self.signed{
+                let result=self.publish(actual,false);
+                if result.is_ok(){self.recheck=false;}
+                return result;
+            }
+            self.recheck=false;
+        }
+        if self.history.len()>=MANIFEST_LIMIT-1{return Err(Error::Invalid("authority manifest directory count limit"));}
+        let mut client=connect()?;
+        client.verify_independent_authority(&self.policy.authority)?;
+        client.verify_authority_login(&self.login)?;
+        let target=client.discover(self.signed)?;
+        Self::check_head(self.signed,target)?;
+        if target==self.signed{return Ok(ReplicaAuthorityStep::Idle{last_signed:self.signed});}
+        let previous=self.signed;
+        let actual=pitr::inspect_replica(&self.archive,&self.key,previous,&self.history)?.head;
+        if actual!=previous{return Err(Error::Invalid("authority archive changed outside publisher"));}
+        self.recheck=true;
+        let report=client.pull(&self.archive,&self.key,Some(previous),target,max_bytes)?;
+        if report.previous!=Some(previous)||report.target!=target{return Err(Error::Corrupt("authority native import report mismatch"));}
+        let result=self.publish(target,true);
+        if result.is_ok(){self.recheck=false;}
+        result
+    }
+}
+
 /// Only explicit transient transport/I/O errors merit a bounded retry.
 /// Authentication, signature, malformed-data and rollback errors never do.
 pub fn retryable_replica_follow_error(error:&Error)->bool{

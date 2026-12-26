@@ -1,0 +1,10 @@
+   Compiling atomdb v0.4.0 (<checkout>)
+    Finished `release` profile [optimized] target(s) in 58.81s
+     Running unittests src/lib.rs (target/release/deps/atomdb-f4bd2b1e1e56d256)
+
+running 3 tests
+test server::replica_pull::tests::live_strict_pull_bounded_spool_revoke_and_exact_replica ... ok
+test server::replica_pull::tests::strict_discovery_exact_history_and_bounded_bridge ... ok
+test server::replica_pull::tests::strict_target_frame_and_budget ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 13.90s

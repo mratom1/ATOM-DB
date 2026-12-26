@@ -142,7 +142,7 @@ Reproducible loopback benchmark: `examples/replica_pull_bench.rs`
 This extends the explicit remote pull above with a local bounded watch of
 immutable, independently signed checkpoint manifests. It is asynchronous
 follower advancement, not leader election, quorum acknowledgement,
-automatic promotion, multi-primary, or a primary signing authority daemon.
+automatic promotion or multi-primary. Manual independent signing remains supported; the separate verifying authority below can now automate publication.
 
 On an independent trusted authority device, retain the exact checkpoint
 selected by the authorized native primary operator, an independently
@@ -216,7 +216,7 @@ the trusted floor externally as appropriate. Never use old manifests
 below a newly advanced floor in the active policy directory. Rotation of
 manifest directories/floor, signed bridge checkpoints at least every 256
 commits, explicit total bundle byte budget and independent authority
-publication remain operator responsibilities. Do not delete historical
+publication remain operator responsibilities in manual signing mode (the separate automatic authority below automates bounded bridge selection and publication). Do not delete historical
 pins or abandon stage files automatically. This is not a replication
 consensus protocol or certificate/key-revocation authority.
 
@@ -271,6 +271,77 @@ Never overwrite an existing bundle/segment. Publication is immutable,
 no-clobber and directory-synced segment by segment; final archive
 inspection authenticates the complete new head.
 
+## Automatic independently verifying authority (Unix, strict PQ)
+
+The source's existing opt-in `--replica-pull` named full AUTH3 admin also
+accepts the bounded DISCOVER request (frame 27). It supplies the caller's
+exact predecessor, and the source under the native owner lock checks it
+against the authenticated current/historical checkpoint and returns either
+the same head, the latest committed head, or an exact 256-segment bridge.
+Malformed requests, identity/fork/rollback mismatches, unauthorized
+accounts, and discovery while a transfer is active are rejected; the
+latter cancels that spool. No source authority private key is involved.
+
+The separate authority device must already have its **own** enrolled
+verification archive bootstrapped with the independently trusted floor.
+Use the same archive authentication key locally on that device (it is
+never transmitted by the protocol), an independently provisioned TLS CA,
+hostname, leaf pin and database identity, a separate AUTH3 login signing
+key, and a private authority signing key distinct from login. This is
+not the follower's archive and not the primary's live archive. Provision
+the authority public key and trusted floor to each follower independently.
+The authority private key must not be copied to the source or followers.
+The source and authority may be operated on different hosts; the verified
+process tests use separate processes on one Linux host.
+
+```sh
+# Trusted bootstrap of the authority's private verification archive:
+atomdb-server --strict-pq-certs --key-login DB_ID LOGIN_PRIVATE_DER \
+  client-pitr-pull HOST:PORT HOST CA_PEM AUTH3_ADMIN PASSWORD_FILE \
+  TLS_LEAF_BLAKE2B512_HEX - TRUSTED_FLOOR AUTHORITY_ARCHIVE ARCHIVE_KEY_FILE MAX_BYTES
+
+# Authority only; signed manifest directory already exists and is private.
+atomdb-server --strict-pq-certs --key-login DB_ID LOGIN_PRIVATE_DER \
+  client-pitr-authority HOST:PORT HOST CA_PEM AUTH3_ADMIN PASSWORD_FILE \
+  TLS_LEAF_BLAKE2B512_HEX POLICY_HEX AUTHORITY_PRIVATE_DER TRUSTED_FLOOR \
+  PRIVATE_MANIFEST_DIR AUTHORITY_ARCHIVE ARCHIVE_KEY_FILE MAX_BYTES POLL_SECONDS MAX_POLLS
+```
+
+The authority authenticates its own complete archive and existing signed
+history at open; each discovered candidate is **not** a trusted pin.
+Before accepting advancement it checks the prior exact local head,
+downloads the bounded encrypted suffix over strict PQ TLS, verifies the
+native archive authentication chain and exact proposed terminal checkpoint
+with its local key, and rechecks the full resulting authenticated archive
+and historical pins before atomically signing/publishing the target.
+Idle polls report last signed head and discover state without repeatedly
+scanning the full local archive. A changed external manifest history, or
+external archive advancement detected before transfer, fails closed.
+The authority automatically publishes an already authenticated local prefix
+left durable but unsigned by interruption, at restart or after a transient
+failure; this must remain within the existing signed bridge bound. It
+never overwrites signed manifests or signs an unauthenticated remote head.
+A busy source spool is retryable only for the explicit empty BUSY response
+to BEGIN, before any transfer begins. Other format, authentication,
+revocation, and integrity failures stop. Bounded transient I/O gets at most
+three consecutive retries. Poll interval 15–3600 seconds (default server
+AUTH3 rate gate is 5 attempts/minute; choose a longer interval if many
+clients share an IP); 0 polls continuous, otherwise max 1,000,000.
+Manifest directory retains 1024 entries maximum, no automatic pruning.
+
+This is verified native physical replication with a trusted signer and
+independent archive copy, not proof of a malicious authorized primary's
+logical correctness. An attacker with the native archive authentication
+key can forge a new branch; external trust anchors and key custody remain
+required, and independently retained floors must be advanced by the
+operator. No distributed quorum, automatic promotion, partition
+rebalancing, self-authorized node enrolment, or automatic cross-host
+delivery of signed artifacts is implied. Securely deliver the immutable
+signed manifest files to each follower (or mount a separately authorized
+private shared directory); do not grant the source control of the signer
+or its verification archive. No network or data-size benchmark is
+claimed for this new control path.
+
 ## Crash and resumption
 
 A process/IO failure after authenticated marker publication or during
@@ -291,7 +362,7 @@ minimum is not present, verification refuses rather than hiding rollback.
 
 See `REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md` for real tests, native CLI
 and strict-PQ server process integration, and 10M exact replica restore.
-No claim of tested multi-host WAN transport, autonomous primary checkpoint publication,
+No claim of tested multi-host WAN transport, autonomous cross-host signed manifest delivery,
 online follower reading, promotion, synchronous RPO-zero guarantees,
 quorum consensus, authenticated leader election, multi-shard transaction
 protocol, Windows directory durability or hardware power-loss certification.

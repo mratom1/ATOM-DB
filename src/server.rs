@@ -490,7 +490,7 @@ pub use replica_pull::{ReplicaClient,ReplicaPullOptions};
 #[path="replica_follow.rs"]
 mod replica_follow;
 #[cfg(all(unix,feature="server-pq"))]
-pub use replica_follow::{ReplicaFollower,ReplicaFollowPolicy,ReplicaFollowStep,publish_replica_target,retryable_replica_follow_error};
+pub use replica_follow::{ReplicaFollower,ReplicaFollowPolicy,ReplicaFollowStep,ReplicaAuthority,ReplicaAuthorityStep,publish_replica_target,retryable_replica_follow_error};
 
 struct RawPartition{first:u64,last:u64,binding:Vec<u8>}
 struct State{

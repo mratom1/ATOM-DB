@@ -175,3 +175,39 @@ Artifact SHA-256 for this Linux build:
 82a035e337287cbc89111448b3e26ba9d9cb3d9b901e0de20c9adb605e6086ef  target/release/atomdb-server
 69ecb2edd4f2b81be466dfd4f2afbcc5cf36335391f693c8ce8a9380db604316  target/release/libatomdb.so
 ```
+
+## Automatic independently verifying checkpoint authority (2026-12-26)
+
+Implemented `src/replica_pull.rs` DISCOVER, native proposal selection,
+strict AUTH3 admission and explicit empty-BUSY retry;
+`src/replica_follow.rs` separate verification archive authority and
+`src/bin/atomdb-server.rs` `client-pitr-authority`.
+
+- Release build, locked `server-pq` feature: passed. [Build log](qa_reports/linux-replica-authority-build.txt).
+- `cargo test --offline --locked --release --features server-pq --lib replica_pull::tests -- --test-threads=1`: 3 passed; verified actual native 257-commit history, exact bounded bridge, identity/fork and malformed frame denial, strict-PQ admission, revocation and exact recovery. [Focused log](qa_reports/linux-replica-authority-pull-focused.txt).
+- `cargo test --offline --locked --release --features server-pq --test replica_follow -- --test-threads=1`: 7 passed; new authority local durable unsigned head recovery, distinct login key, outside history change and non-enrolled archive denial. [Focused log](qa_reports/linux-replica-authority-follow-focused.txt).
+- `python tools/qa/replica_authority_e2e.py`: passed with real separate strict-PQ primary, verifying authority and follower CLI processes, two automatically discovered and signed targets, distinct keys, offline unsigned durable-prefix recovery, revocation denial, and exact four Unicode rows recovered from each independent archive after primary unavailable. [Process log](qa_reports/linux-replica-authority-e2e.txt).
+- `python tools/qa/replica_follow_e2e.py`: prior independently signed follower flow passed unchanged. [Regression process log](qa_reports/linux-replica-authority-old-follower-e2e.txt).
+- `cargo test --offline --locked --release --features server-pq --lib --bins -- --test-threads=2`: 71 passed, 10 intentional helper ignores, 0 failed. [Unit log](qa_reports/linux-replica-authority-unit.txt).
+
+No WAN/throughput benchmark, consensus, independent Byzantine validation,
+automatic cross-host signed manifest delivery or production readiness
+claim. The authority signing key and archive authentication key require
+independent trusted custody; source proposals have no authority until
+verified and committed on the authority's enrolled archive.
+
+Final whole-engine regression, locked release `server-pq`, all test
+targets executed without changing timeouts or tests between suites:
+- Unit and bin targets: 71 passed, 10 intentional ignores.
+- All integration targets except relational_tls_server, two test threads: 222 passed, 4 intentional ignores. [Integration log](qa_reports/linux-replica-authority-integration.txt).
+- `cargo test --offline --locked --release --features server-pq --test relational_tls_server -- --test-threads=1`: 17 passed, 0 failed. Serial from the outset because the prior checkpoint recorded parallel transport timing failures, not a timeout relaxation. [TLS log](qa_reports/linux-replica-authority-tls-serial.txt).
+- Doc tests: 0 tests, command passed. [Doc log](qa_reports/linux-replica-authority-doc.txt).
+- No-default and classical server release compile checks: both passed. [Compile log](qa_reports/linux-replica-authority-platform.txt).
+
+**310 distinct tests passed, 0 failed, 14 deliberate subprocess helper ignores**. Linux build SHA-256:
+
+```text
+f8bb960942fd46778512b21613fd4ac3b543830fbbf07fbdc8041f40180f114b  target/release/atomdb
+24c14d10e56f3a44055be6dcb95d079f01bd6a624e746f2143a4899e019d93bb  target/release/atomdb-server
+7d4606d80d0dfac31f8a51a785fad5bfbef82094c54d0722f1a74fc4c3c39d57  target/release/libatomdb.so
+```

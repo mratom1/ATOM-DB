@@ -1,0 +1,134 @@
+   Compiling atomdb v0.4.0 (<checkout>)
+    Finished `release` profile [optimized] target(s) in 1m 13s
+     Running unittests src/lib.rs (target/release/deps/atomdb-f4bd2b1e1e56d256)
+
+running 81 tests
+test fuzz_regression::impossible_generation_zero_and_short_decoder_inputs_fail_closed ... ok
+test fulltext::tests::boundaries_normalization_combining_marks_and_limits ... ok
+test fuzz_regression::seeded_anchor_and_actual_aead_journal_mutations ... ok
+test journal::relational_tests::relational_crash_child ... ignored, intentional relational journal crash child
+test journal::relational_tests::relational_journal_clean_commits_and_rollbacks_no_sidecar ... ok
+
+running 1 test
+
+running 1 test
+
+running 1 test
+test fuzz_regression::seeded_native_header_page_mutation_fuzz ... ok
+test journal::relational_tests::relational_real_crash_recover_exact_rows_schema_and_indexes ... ok
+test journal::tests::journal_crash_child ... ignored, intentional child abortion
+
+running 1 test
+test journal::tests::hard_link_guard_and_key_file_journal_commit ... ok
+
+running 1 test
+
+running 1 test
+test journal::tests::journal_tamper_identity_truncation_and_torn_header ... ok
+
+running 1 test
+
+running 1 test
+test journal::tests::stale_intent_refused_on_current_newer_generation_and_normal_noop_rollback ... ok
+
+running 1 test
+test journal::tests::valid_older_appended_frame_replay_is_rejected_by_intent_digest ... ok
+test journal::tests::real_process_crashes_before_intent_after_intent_after_header ... ok
+test managed_rotation::tests::actual_new_dek_identity_preserved_snapshot_write_conflict_and_reopen ... ok
+test managed_rotation::tests::concurrent_handle_waits_and_reuses_exact_cutover ... ok
+test managed_rotation::tests::malformed_manifest_rejected_and_existing_destination_untouched ... ok
+test managed_rotation::tests::managed_journal_crash_child ... ignored, intentional managed journal crash child
+
+running 1 test
+
+running 1 test
+test managed_rotation::tests::import_existing_legacy_and_replay_guard ... ok
+test managed_rotation::tests::managed_rotation_crash_child ... ignored, intentional managed DEK rotation crash child
+
+running 1 test
+
+running 1 test
+
+running 1 test
+
+running 1 test
+test managed_rotation::tests::managed_journal_recovery_preserves_identity_and_intended_rows ... ok
+test managed_rotation::tests::process_crashes_at_each_manifest_cutover_boundary ... ok
+test pitr::replica::tests::replica_import_crash_child ... ignored, intentional replica publication crash child
+test pitr::tests::association_initialization_publication_crash_windows ... ok
+test pitr::tests::authenticated_time_chain_rejects_regression_and_mixed_versions ... ok
+test pitr::replica::tests::actual_replica_publication_crash_prefix_and_resumption ... ok
+test pitr::tests::pitr_crash_child ... ignored, real PITR publication crash child
+test pitr::tests::pitr_initialization_child ... ignored, PITR association initialization crash child
+test pitr::tests::legacy_v1_archive_read_append_recover_without_invented_times ... ok
+test pitr::tests::recorded_time_selection_restore_and_clock_regression ... ok
+test pq_tls_policy::tests::rejects_noncanonical_or_truncated_der_envelope ... ok
+test relational::constraints::tests::canonical_constraint_catalog_bounds_mutations_and_semantic_corruption ... ok
+test relational::decimal_type::arithmetic_tests::exact_wide_sum_and_terminating_average ... ok
+test relational::decimal_type::tests::canonical_wire_and_extremes ... ok
+test relational::decimal_type::tests::exact_order_matches_independent_zero_padded_decimal_digit_reference ... ok
+test relational::foreign_keys::tests::malformed_fk_metadata_and_orphan_row_integrity ... ok
+test relational::foreign_keys::tests::reverse_dependency_corruption_is_detected ... ok
+test relational::json_type::tests::seeded_malformed_input_never_panics ... ok
+test relational::json_type::tests::strict_json_and_lossless_source ... ok
+test relational::seeded_relational_fuzz::seeded_catalog_row_and_index_bucket_mutation_fuzz ... ok
+test relational::seeded_relational_fuzz::seeded_composite_catalog_descriptor_mutations ... ok
+test relational::temporal_type::tests::every_gregorian_date_roundtrips_and_is_monotonic ... ok
+test relational::temporal_type::tests::strict_bounds_offsets_and_timestamp_property ... ok
+test relational::tests::authenticated_posting_page_tampering_blocks_queries_and_compaction ... ok
+test relational::tests::authenticated_secondary_page_corruption_blocks_index_use_and_compaction ... ok
+test relational::tests::auto_id_catalog_bounds_and_semantic_watermark_corruption ... ok
+test relational::tests::catalog_history_encoding_corruption_and_retired_cap_fail_closed ... ok
+test relational::tests::composite_descriptor_and_semantic_bucket_corruption_rejected ... ok
+test relational::tests::covering_semantic_payload_corruption_and_descriptor_mutations_fail_closed ... ok
+test relational::tests::decimal_hash_collision_and_canonical_duplicate ... ok
+test relational::tests::forced_composite_hash_collision_exact_tuple_uniqueness_and_same_hash_update ... ok
+test relational::tests::forced_fulltext_collision_exact_membership_same_hash_update_and_corruption ... ok
+test relational::tests::forced_text_hash_collision_preserves_exact_unique_and_nonunique_equality ... ok
+test relational::tests::malformed_posting_count_detected_with_valid_page_crc ... ok
+test relational::tests::partial_semantic_corruption_and_predicate_descriptor_bounds ... ok
+test relational::tests::rejects_malformed_catalog_and_typed_rows ... ok
+test relational::tests::retired_name_descriptor_and_global_collision_fail_closed ... ok
+test relational::tests::semantic_unique_index_corruption_detected_even_with_valid_page_checksums ... ok
+test relational::tests::uuid_hash_collision_preserves_exact_unique_values ... ok
+test remote_sql::tests::bounded_typed_frame_mutation_and_exact_roundtrip ... ok
+
+running 1 test
+
+running 1 test
+test pitr::tests::real_pitr_crash_and_uncertain_archive_publication_recovery ... ok
+test rotation::tests::rotation_crash_child ... ignored, intentional child abortion
+test server::account_activation::tests::activation_fault_child ... ignored, child process fault fixture, run by activation_publication_crash_and_uncertainty
+test rotation::tests::actual_process_abort_after_first_and_second_synced_slot ... ok
+test server::replica_pull::tests::live_strict_pull_bounded_spool_revoke_and_exact_replica ... ok
+test server::replica_pull::tests::strict_discovery_exact_history_and_bounded_bridge ... ok
+test server::replica_pull::tests::strict_target_frame_and_budget ... ok
+test server::tests::audit_new_file_only_and_bounded_no_payload ... ok
+test server::tests::rate_map_bounded_expiration_and_resource_policy ... ok
+test sql::seeded_sql_execution_fuzz::mutated_sql_scripts_never_publish_rollback_wrapped_changes ... ok
+test sql::seeded_sql_fuzz::seeded_mutated_sql_tokenizer_parser_no_panic_or_stall ... ok
+test sql::sorting::tests::actual_multi_pass_merge_exact_and_cleanup_on_cancel_or_disk_bound ... ok
+test sql::sorting::tests::encrypted_frames_identity_sequence_end_and_tamper_fail_closed ... ok
+test sql::sorting::tests::run_and_intermediate_distinct_pruning_exact_tuple_semantics ... ok
+test sql::sorting::tests::typed_sort_codec_exact_and_mutated_frames_bounded ... ok
+test server::account_activation::tests::activation_publication_crash_and_uncertainty ... ok
+test topology::ownership::tests::enrollment_crash_child ... ignored, intentional topology publication crash helper
+test unit::android_flock_shim_semantics ... ok
+test unit::crc_reference ... ok
+test unit::offsets ... ok
+test unit::slicing_matches_original_crc_and_chunking ... ok
+test topology::ownership::tests::actual_enrollment_crash_windows ... ok
+
+test result: ok. 71 passed; 0 failed; 10 ignored; 0 measured; 0 filtered out; finished in 122.36s
+
+     Running unittests src/main.rs (target/release/deps/atomdb-d2da82a6db3beda5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/atomdb-server.rs (target/release/deps/atomdb_server-47c07a6beaf0e26e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

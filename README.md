@@ -2,7 +2,7 @@
 
 Independent, Rust-native database engine for embedded applications and experimental TLS servers. No SQLite, PostgreSQL, MySQL, MongoDB or other database engine is used as storage.
 
-**Unreleased 0.4.0 · 308 distinct Linux release tests passed across initial run, serial TLS recheck and continuation (14 intentional subprocess helpers ignored; four initial TLS transport failures passed on unchanged serial recheck). Not production-ready.**
+**Unreleased 0.4.0 · 310 Linux release tests passed across unit, integration and serial TLS suites, zero failed (14 intentional subprocess helpers ignored). Not production-ready.**
 
 ## Start here
 
@@ -49,4 +49,4 @@ Raw reads print hexadecimal. Compaction writes a new destination and preserves t
 
 Native engine and CLI: `src/`; language bindings: `sdk/`; Flutter Studio: `studio/`; deployment examples: `deploy/`. Platform-specific runtime evidence is recorded separately in the matrix. The archive contains no Git remote or separate open-source license; the owner controls distribution. Current full production installers, universal SDK packages and Apple runtime verification are not yet complete.
 
-Latest engine evidence: [release verification logs and report](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md#independently-signed-automatic-replica-follower-2026-12-26) and [replica verification](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md), including independent signed-target automatic strict-PQ follower, offline retry and restart, revocation, exact recovery and bounded native/SQL batch updates.
+Latest engine evidence: [release verification logs and report](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md#automatic-independently-verifying-checkpoint-authority-2026-12-26) and [replica verification](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md), including automatic independent native-verifying checkpoint authority, signed-target strict-PQ follower, offline retry and restart, revocation, exact recovery and bounded native/SQL batch updates.

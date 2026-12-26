@@ -1,0 +1,1 @@
+PASS separate strict-PQ primary, verifying authority and follower; two automatic signed targets, distinct keys, offline unsigned durable-prefix recovery, revocation refused, exact source-offline rows

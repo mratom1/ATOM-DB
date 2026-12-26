@@ -141,3 +141,29 @@ fn publication_staging_and_hardlink_are_retryable_but_never_read(){
     assert!(server::retryable_replica_follow_error(&e));fs::remove_file(stage).unwrap();
     assert_eq!(follower.step(MAX,||panic!("committed historical pin contacted primary")).unwrap(),ReplicaFollowStep::Idle{last_verified:f.base});
 }
+
+
+#[test]
+fn automatic_authority_recovers_authenticated_unsigned_head_and_rejects_external_changes(){
+    use server::{ReplicaAuthority,ReplicaAuthorityStep};
+    let f=Fixture::new();
+    let login=OwnerSigningKey::generate().unwrap().public_key().unwrap();
+    let wrong=OwnerSigningKey::generate().unwrap();let wrong_public=wrong.public_key().unwrap();
+    assert!(ReplicaAuthority::open(&f.archive,&f.manifest,KEY,wrong,login,GROUP,f.base).is_err());
+    let signer=OwnerSigningKey::generate().unwrap();let same=signer.public_key().unwrap();
+    assert!(ReplicaAuthority::open(&f.replica,&f.manifest,KEY,signer,same,GROUP,f.base).is_err());
+    f.advance_locally(); // native import completed before authority signed
+    let signer=OwnerSigningKey::generate().unwrap();let public=signer.public_key().unwrap();
+    assert_ne!(public,wrong_public);
+    let mut authority=ReplicaAuthority::open(&f.replica,&f.manifest,KEY,signer,login,GROUP,f.base).unwrap();
+    assert_eq!(authority.last_signed(),f.base);
+    assert_eq!(authority.step(MAX,||panic!("recovering local durable head contacted primary")).unwrap(),
+        ReplicaAuthorityStep::Published{target:f.last,imported:false});
+    assert_eq!(authority.last_signed(),f.last);
+    let path=f.manifest.join(format!("generation-{:020}.pin",f.last.generation));
+    assert_eq!(pq_identity::verify_replica_target(&fs::read(&path).unwrap(),&public,GROUP,f.base).unwrap(),f.last);
+    assert!(matches!(authority.step(MAX,||Err(Error::Invalid("fixture offline"))),Err(Error::Invalid("fixture offline"))));
+    assert_eq!(fs::read_dir(&f.manifest).unwrap().count(),1);
+    fs::remove_file(path).unwrap();
+    assert!(authority.step(MAX,||panic!("outside manifest mutation contacted primary")).is_err());
+}

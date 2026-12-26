@@ -1,12 +1,13 @@
 //! Strict PQ authenticated, independently pinned physical replica pull.
 //! One bounded spool per server; no remote paths or archive-key transmission.
 use super::*;
-use crate::pitr::{PitrCheckpoint,ReplicaBundleReport,PITR_CHECKPOINT_BYTES,MAX_BUNDLE_BYTES};
+use crate::pitr::{PitrCheckpoint,ReplicaBundleReport,PITR_CHECKPOINT_BYTES,MAX_BUNDLE_BYTES,MAX_BUNDLE_SEGMENTS};
 use std::path::PathBuf;
 
 const BEGIN:u8=24;
 const NEXT:u8=25;
 const CANCEL:u8=26;
+const DISCOVER:u8=27;
 const CHUNK:usize=128*1024;
 const MAX_LIFETIME:Duration=Duration::from_secs(900);
 const BEGIN_BYTES:usize=1+8+1+2*PITR_CHECKPOINT_BYTES;
@@ -65,7 +66,38 @@ fn parse(b:&[u8])->Result<(Option<PitrCheckpoint>,PitrCheckpoint,u64)>{
     }
     Ok((after,target,max))
 }
-pub(super) fn is_command(cmd:u8)->bool{matches!(cmd,BEGIN|NEXT|CANCEL)}
+fn discover_request(after:PitrCheckpoint)->Vec<u8>{
+    let mut b=Vec::with_capacity(1+PITR_CHECKPOINT_BYTES);b.push(DISCOVER);b.extend_from_slice(&after.to_bytes());b
+}
+fn parse_discover(b:&[u8])->Result<PitrCheckpoint>{
+    if b.len()!=1+PITR_CHECKPOINT_BYTES||b[0]!=DISCOVER{return Err(Error::Invalid("replica discovery frame"));}
+    PitrCheckpoint::from_bytes(&b[1..])
+}
+fn check_proposal(after:PitrCheckpoint,target:PitrCheckpoint)->Result<PitrCheckpoint>{
+    if after.archive_identity!=target.archive_identity||after.database_identity!=target.database_identity||
+        target.generation<after.generation||target.generation-after.generation>MAX_BUNDLE_SEGMENTS||
+        (target.generation==after.generation&&target!=after){
+        return Err(Error::Invalid("replica discovery identity, rollback, fork or bridge mismatch"));
+    }
+    Ok(target)
+}
+fn discover(db:&SharedRelDb,after:PitrCheckpoint)->Result<PitrCheckpoint>{
+    // Select the durable head or a bounded exact historical bridge under
+    // the same native owner lock. Never accept an unverified predecessor.
+    db.managed_access(|native|{
+        let head=crate::pitr::relational_checkpoint(native)?;
+        if after.archive_identity!=head.archive_identity||after.database_identity!=head.database_identity||
+            after.generation>head.generation{return Err(Error::Invalid("replica discovery predecessor identity or generation"));}
+        if after.generation==head.generation{return check_proposal(after,head);}
+        let predecessor=crate::pitr::relational_archive_checkpoint_at(native,after.generation)?;
+        if predecessor!=after{return Err(Error::Invalid("replica discovery predecessor fork"));}
+        let target=if head.generation-after.generation>MAX_BUNDLE_SEGMENTS{
+            crate::pitr::relational_archive_checkpoint_at(native,after.generation+MAX_BUNDLE_SEGMENTS)?
+        }else{head};
+        check_proposal(after,target)
+    })
+}
+pub(super) fn is_command(cmd:u8)->bool{matches!(cmd,BEGIN|NEXT|CANCEL|DISCOVER)}
 impl State{
     pub(super) fn pull_command(&self,db:&SharedRelDb,principal:&Principal,peer:IpAddr,name:&str,frame:&[u8],
         stream:&mut StreamOwned<ServerConnection,DeadlineSocket>,transfer:&mut Option<Transfer>)->Result<()>{
@@ -78,6 +110,15 @@ impl State{
             *transfer=None;self.audit.log(peer,name,"replica_pull","denied")?;return respond(DENIED,&[],stream);
         };
         match frame[0]{
+            DISCOVER=>{
+                if transfer.is_some(){*transfer=None;return respond(INVALID,&[],stream);}
+                let result=parse_discover(frame).and_then(|after|discover(db,after));
+                match result{
+                    Ok(cp)=>{self.audit.log(peer,name,"replica_discover","ok")?;respond(OK,&cp.to_bytes(),stream)}
+                    Err(Error::Invalid(_))=>{self.audit.log(peer,name,"replica_discover","rejected")?;respond(INVALID,&[],stream)}
+                    Err(_)=>{self.audit.log(peer,name,"replica_discover","error")?;respond(SERVER_ERROR,&[],stream)}
+                }
+            }
             BEGIN=>{
                 if transfer.is_some(){*transfer=None;self.audit.log(peer,name,"replica_pull","duplicate_start")?;return respond(INVALID,&[],stream);}
                 let (after,target,max)=match parse(frame){Ok(v) if v.2<=config.max=>v,_=>{
@@ -143,9 +184,22 @@ impl ReplicaClient{
         }
         Ok(Self{client,database,login_public:signer.public_key()?})
     }
+    pub(super) fn verify_authority_login(&self,login:&[u8])->Result<()>{
+        if self.login_public.as_slice()!=login{return Err(Error::Invalid("authority connection login key differs from configured key"));}
+        Ok(())
+    }
     pub(super) fn verify_independent_authority(&self,authority:&[u8])->Result<()>{
         if self.login_public.as_slice()==authority{return Err(Error::Invalid("replica authority must differ from AUTH3 login key"));}
         Ok(())
+    }
+    /// Receive an untrusted primary proposal. This is not a signed target:
+    /// an independent authority must verify native ciphertext against its
+    /// own authenticated archive and external floor before signing it.
+    pub fn discover(&mut self,after:PitrCheckpoint)->Result<PitrCheckpoint>{
+        if after.database_identity!=self.database{return Err(Error::Invalid("replica discovery database mismatch"));}
+        let response=self.client.request_bounded(&discover_request(after),PITR_CHECKPOINT_BYTES+1)?;
+        if response.status!=OK{return Err(Error::Invalid("replica discovery rejected"));}
+        check_proposal(after,PitrCheckpoint::from_bytes(&response.data)?)
     }
     /// Pull one exact pinned bundle and authenticate all segments via native
     /// import before authoritative archive publication. No destination
@@ -163,6 +217,9 @@ impl ReplicaClient{
         let stage=tempfile::NamedTempFile::new_in(crate::backup::parent_of(replica))?;
         let (mut output,path)=stage.into_parts();
         let response=self.client.request_bounded(&frame,9)?;
+        if response.status==BUSY&&response.data.is_empty(){
+            return Err(io::Error::new(io::ErrorKind::WouldBlock,"replica source spool busy").into());
+        }
         if response.status!=OK||response.data.len()!=8{return Err(Error::Invalid("replica pull start rejected"));}
         let total=u64::from_be_bytes(response.data[..].try_into().unwrap());
         if !(MIN_BYTES..=max).contains(&total){return Err(Error::Invalid("replica pull server length exceeds trusted budget"));}
@@ -221,6 +278,31 @@ mod tests{
         assert!(parse(&request(None,cp,MAX_BUNDLE_BYTES+1)).is_err());
     }
     #[test]
+    fn strict_discovery_exact_history_and_bounded_bridge(){
+        let d=tempfile::tempdir().unwrap();
+        let mut rel=RelDb::create_encrypted_journaled(d.path().join("source"),4096,PW,None).unwrap();
+        crate::sql::execute_script(&mut rel,"CREATE TABLE t(id UNSIGNED PRIMARY KEY, body BLOB)",|_|Ok(())).unwrap();
+        let floor=crate::pitr::create_relational_archive(&mut rel,d.path().join("archive"),KEY).unwrap();
+        let db=SharedRelDb::new(rel).unwrap();
+        let frame=discover_request(floor);assert_eq!(parse_discover(&frame).unwrap(),floor);
+        for n in 0..frame.len(){assert!(parse_discover(&frame[..n]).is_err());}
+        assert_eq!(discover(&db,floor).unwrap(),floor);
+        for id in 0..MAX_BUNDLE_SEGMENTS+1{
+            db.write(|t|t.insert("t",Row{id,values:vec![Value::Blob(vec![1])]})).unwrap();
+        }
+        let head=db.pitr_checkpoint().unwrap();
+        assert_eq!(head.generation,floor.generation+MAX_BUNDLE_SEGMENTS+1);
+        let bridge=discover(&db,floor).unwrap();
+        assert_eq!(bridge.generation,floor.generation+MAX_BUNDLE_SEGMENTS);
+        assert_eq!(discover(&db,bridge).unwrap(),head);
+        let mut fork=floor;fork.segment_digest[3]^=1;
+        assert!(discover(&db,fork).is_err());
+        let mut future=head;future.generation+=1;assert!(discover(&db,future).is_err());
+        let mut other=floor;other.archive_identity=[9;16];assert!(discover(&db,other).is_err());
+        assert!(check_proposal(floor,head).is_err());
+        assert!(check_proposal(head,floor).is_err());
+    }
+    #[test]
     fn live_strict_pull_bounded_spool_revoke_and_exact_replica(){
         let d=tempfile::tempdir().unwrap();let p=d.path();let spool=p.join("spool");
         fs::DirBuilder::new().mode(0o700).create(&spool).unwrap();
@@ -249,12 +331,18 @@ mod tests{
             assert_eq!(c.authenticate_with_key(name,PW,base.database_identity,key).unwrap().status,OK);c
         };
         assert!(ReplicaClient::connect(addr,"localhost",&root,Duration::from_secs(10),[0;64],"replicator",PW,base.database_identity,&owner).is_err());
-        for (n,k) in [("other",&other),("reader",&scoped)]{let mut c=connect(n,k);assert_eq!(begin(&mut c,base).status,DENIED);}
+        for (n,k) in [("other",&other),("reader",&scoped)]{let mut c=connect(n,k);assert_eq!(begin(&mut c,base).status,DENIED);assert_eq!(c.request(&discover_request(base)).unwrap().status,DENIED);}
         let mut c=connect("replicator",&owner);
+        let proposal=c.request(&discover_request(base)).unwrap();assert_eq!(proposal.status,OK);assert_eq!(PitrCheckpoint::from_bytes(&proposal.data).unwrap(),base);
+        assert_eq!(c.request(&[DISCOVER]).unwrap().status,INVALID);
         assert_eq!(c.request(&request(None,base,LIMIT+1)).unwrap().status,INVALID);
         let start=begin(&mut c,base);assert_eq!(start.status,OK);assert!(u64::from_be_bytes(start.data.try_into().unwrap())>CHUNK as u64);
         let first=next(&mut c,0);assert_eq!(first.status,OK);assert_eq!(first.data.len(),CHUNK+8);
         let mut second=connect("replicator",&owner);assert_eq!(begin(&mut second,base).status,BUSY);
+        let busy=ReplicaClient::connect(addr,"localhost",&root,Duration::from_secs(10),pin,"replicator",PW,base.database_identity,&owner).unwrap();
+        let blocked=p.join("busy-replica");
+        let error=busy.pull(&blocked,KEY,None,base,LIMIT).unwrap_err();
+        assert!(crate::server::retryable_replica_follow_error(&error));assert!(!blocked.exists());
         assert_eq!(next(&mut c,0).status,INVALID);wait_clean(&spool);
         assert_eq!(begin(&mut second,base).status,OK);drop(second);wait_clean(&spool);
         assert_eq!(begin(&mut c,base).status,OK);assert_eq!(c.request(&[CANCEL]).unwrap().status,OK);wait_clean(&spool);
@@ -264,7 +352,9 @@ mod tests{
         let report=client().pull(&replica,KEY,None,base,LIMIT).unwrap();assert_eq!(report.segments,1);
         db.write(|t|t.insert("t",Row{id:2,values:vec![Value::Blob(b"new".to_vec())]})).unwrap();
         let head=db.pitr_checkpoint().unwrap();
+        assert_eq!(client().discover(base).unwrap(),head);
         let mut wrong=head;wrong.segment_digest[0]^=1;
+        assert!(client().discover(wrong).is_err());
         assert!(client().pull(&replica,KEY,Some(base),wrong,LIMIT).is_err());wait_clean(&spool);
         assert!(client().pull(&replica,&[0x99;32],Some(base),head,LIMIT).is_err());
         assert_eq!(crate::pitr::inspect(&replica,KEY,Some(base)).unwrap().head,base);
