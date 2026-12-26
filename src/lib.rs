@@ -20,6 +20,8 @@ pub mod relational;
 pub mod sql;
 #[cfg(feature="pq-identity")]
 pub mod pq_identity;
+#[cfg(all(unix,feature="pq-identity"))]
+pub mod consensus_election;
 #[cfg(feature="server-pq")]
 pub mod pq_tls_policy;
 

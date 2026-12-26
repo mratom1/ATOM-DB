@@ -1,0 +1,12 @@
+    Blocking waiting for file lock on build directory
+   Compiling atomdb v0.4.0 (<checkout>)
+    Finished `release` profile [optimized] target(s) in 28.89s
+     Running tests/consensus_election.rs (target/release/deps/consensus_election-6aa98265d60a4562)
+
+running 4 tests
+test authenticated_record_tamper_torn_floor_rollback_and_exclusive_lock ... ok
+test log_freshness_equal_position_fork_committed_prefix_and_invalid_request ... ok
+test membership_pinned_canonical_distinct_and_domain_separated ... ok
+test split_vote_minority_restart_replay_exact_quorum_and_term_fencing ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s

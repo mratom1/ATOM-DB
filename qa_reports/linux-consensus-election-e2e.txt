@@ -1,0 +1,1 @@
+PASS 3 independent node stores/processes; minority and duplicate votes denied; same-term split prevented across restart; durable exact self-vote resumed; authenticated higher term; stale replay, forged request, rollback and torn record denied; historical certificates only

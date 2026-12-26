@@ -67,6 +67,14 @@ impl OwnerSigningKey{
         if n!=SIGNATURE_BYTES{return Err(Error::Invalid("unexpected topology signature size"));}
         Ok(sig)
     }
+    #[cfg(unix)]
+    pub(crate) fn sign_election_body(&self,kind:u8,body:&[u8])->Result<[u8;SIGNATURE_BYTES]>{
+        let message=election_message(kind,body)?;
+        let mut sig=[0;SIGNATURE_BYTES];
+        let n=self.0.sign(&message,&mut sig).map_err(|_|Error::Invalid("election signing failed"))?;
+        if n!=SIGNATURE_BYTES{return Err(Error::Invalid("unexpected election signature size"));}
+        Ok(sig)
+    }
     /// Sign bytes of an immutable, already consistent export. The caller is
     /// responsible for snapshot consistency and independently trusted database
     /// identifier and sequence. No database file is mutated.
@@ -211,4 +219,22 @@ pub fn verify_replica_target(artifact:&[u8],trusted_public_key:&[u8],policy:[u8;
         .verify(&replica_target_message(body),&artifact[REPLICA_TARGET_BODY_BYTES..])
         .map_err(|_|Error::Invalid("replica checkpoint authority signature not authenticated"))?;
     Ok(cp)
+}
+
+#[cfg(unix)]
+fn election_message(kind:u8,body:&[u8])->Result<Vec<u8>>{
+    let domain:&[u8]=match kind{
+        1=>b"ATOMDB-MLDSA65-ELECTION-MEMBERSHIP-V1\0",
+        2=>b"ATOMDB-MLDSA65-ELECTION-REQUEST-V1\0",
+        3=>b"ATOMDB-MLDSA65-ELECTION-VOTE-V1\0",
+        _=>return Err(Error::Invalid("unknown election signature domain")),
+    };
+    if body.is_empty()||body.len()>32768{return Err(Error::Invalid("election signature body bound"));}
+    let mut msg=Vec::with_capacity(domain.len()+body.len());msg.extend_from_slice(domain);msg.extend_from_slice(body);Ok(msg)
+}
+#[cfg(unix)]
+pub(crate) fn verify_election_body(kind:u8,key:&[u8],body:&[u8],sig:&[u8])->Result<()>{
+    if key.len()!=PUBLIC_KEY_BYTES||sig.len()!=SIGNATURE_BYTES{return Err(Error::Invalid("election signature/key length"));}
+    UnparsedPublicKey::new(&ML_DSA_65,key).verify(&election_message(kind,body)?,sig)
+        .map_err(|_|Error::Invalid("election signature not authenticated"))
 }

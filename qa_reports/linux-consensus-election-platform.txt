@@ -1,0 +1,53 @@
+    Checking atomdb v0.4.0 (<checkout>)
+    Finished `release` profile [optimized] target(s) in 7.70s
+   Compiling cc v1.16.0
+   Compiling rustls v0.23.49
+   Compiling ring v0.17.14
+    Checking rustls-webpki v0.103.17
+    Checking atomdb v0.4.0 (<checkout>)
+warning: variable does not need to be mutable
+   --> src/bin/atomdb-server.rs:604:17
+    |
+604 |             let mut manager=if let Some(key)=managed_key{
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` on by default
+
+warning: `atomdb` (bin "atomdb-server") generated 1 warning (run `cargo fix --bin "atomdb-server"` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 54.42s
+   Compiling aws-lc-rs v1.20.0
+   Compiling aws-lc-sys v0.48.0
+    Checking atomdb v0.4.0 (<checkout>)
+warning: method `sign_topology_body` is never used
+  --> src/pq_identity.rs:63:19
+   |
+18 | impl OwnerSigningKey{
+   | -------------------- method in this implementation
+...
+63 |     pub(crate) fn sign_topology_body(&self,body:&[u8])->Result<[u8;SIGNATURE_BYTES]>{
+   |                   ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: function `verify_account_key_request` is never used
+   --> src/pq_identity.rs:162:15
+    |
+162 | pub(crate) fn verify_account_key_request(public:&[u8],request:&[u8],proof:&[u8])->Result<()>{
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `topology_message` is never used
+   --> src/pq_identity.rs:168:4
+    |
+168 | fn topology_message(body:&[u8])->Result<Vec<u8>>{
+    |    ^^^^^^^^^^^^^^^^
+
+warning: function `verify_topology_body` is never used
+   --> src/pq_identity.rs:173:15
+    |
+173 | pub(crate) fn verify_topology_body(public:&[u8],body:&[u8],signature:&[u8])->Result<()>{
+    |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 4 warnings
+    Finished `release` profile [optimized] target(s) in 1m 53s

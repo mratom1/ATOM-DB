@@ -1,0 +1,122 @@
+//! Local file-exchange election control only; never opens a writable DB.
+#[cfg(unix)]
+mod platform{
+    use atomdb::{Error,Result,pq_identity::{OwnerSigningKey,PUBLIC_KEY_BYTES},consensus_election::{self as e,Member,Membership,VerifiedMembership,LogPosition,ElectionNode,Checkpoint}};
+    use std::{fs::{self,File},io::{Read,Write},path::{Path,PathBuf},os::unix::fs::{MetadataExt,PermissionsExt}};
+    use zeroize::Zeroizing;
+    fn arg(a:&[String],i:usize)->Result<&str>{a.get(i).map(String::as_str).ok_or(Error::Invalid("missing election argument"))}
+    fn invalid(s:&'static str)->Error{Error::Invalid(s)}
+    fn hex<const N:usize>(s:&str)->Result<[u8;N]>{
+        if s.len()!=N*2||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err(invalid("invalid exact hexadecimal field"));}
+        let mut out=[0;N];for(i,o)in out.iter_mut().enumerate(){*o=u8::from_str_radix(&s[i*2..i*2+2],16).map_err(|_|invalid("invalid hexadecimal field"))?;}Ok(out)
+    }
+    fn text_hex(b:&[u8])->String{b.iter().map(|x|format!("{x:02x}")).collect()}
+    fn number(s:&str)->Result<u64>{s.parse().map_err(|_|invalid("invalid election number"))}
+    fn read(path:&str,max:usize,private:bool)->Result<Vec<u8>>{
+        let m=fs::symlink_metadata(path)?;
+        if !m.is_file()||m.len()>max as u64||private&&(m.permissions().mode()&0o077!=0||m.nlink()!=1){return Err(invalid("invalid bounded election input file"));}
+        let f=File::open(path)?;let n=f.metadata()?;
+        if !n.is_file()||n.len()>max as u64||(m.dev(),m.ino())!=(n.dev(),n.ino())||private&&(n.permissions().mode()&0o077!=0||n.nlink()!=1){return Err(invalid("election input file changed"));}
+        let mut b=Vec::new();f.take(max as u64+1).read_to_end(&mut b)?;
+        if b.len()>max{return Err(invalid("election input size bound"));}Ok(b)
+    }
+    fn signer(path:&str)->Result<OwnerSigningKey>{OwnerSigningKey::from_pkcs8(&Zeroizing::new(read(path,16384,true)?))}
+    fn key(path:&str)->Result<Zeroizing<[u8;32]>>{
+        let b=Zeroizing::new(read(path,32,true)?);Ok(Zeroizing::new(b.as_slice().try_into().map_err(|_|invalid("election state key length"))?))
+    }
+    fn public(path:&str)->Result<[u8;PUBLIC_KEY_BYTES]>{read(path,PUBLIC_KEY_BYTES,false)?.try_into().map_err(|_|invalid("election public key length"))}
+    fn parent(p:&Path)->&Path{p.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."))}
+    fn fresh(path:&str)->Result<PathBuf>{
+        let p=Path::new(path);
+        match fs::symlink_metadata(p){Ok(_)=>return Err(Error::Exists),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>(),Err(e)=>return Err(e.into())}
+        Ok(fs::canonicalize(parent(p))?.join(p.file_name().ok_or(invalid("election output filename"))?))
+    }
+    fn outputs(dir:&str,paths:&[&str])->Result<Vec<PathBuf>>{
+        let dir=fs::canonicalize(dir)?;let mut result=Vec::new();
+        for p in paths{let x=fresh(p)?;if x.starts_with(&dir)||result.contains(&x){return Err(invalid("election outputs must be distinct and outside state directory"));}result.push(x);}
+        Ok(result)
+    }
+    fn write_out(p:&Path,b:&[u8])->Result<()>{
+        let mut tmp=tempfile::NamedTempFile::new_in(parent(p))?;
+        tmp.write_all(b)?;tmp.as_file().sync_all()?;tmp.persist_noclobber(p).map_err(|e|Error::Io(e.error))?;File::open(parent(p))?.sync_all()?;Ok(())
+    }
+    fn membership(a:&[String])->Result<VerifiedMembership>{
+        VerifiedMembership::verify(&read(arg(a,2)?,e::MAX_MEMBERSHIP_BYTES,false)?,&public(arg(a,3)?)?,hex(arg(a,4)?)?,number(arg(a,5)?)?,hex(arg(a,6)?)?)
+    }
+    fn floor(path:&str)->Result<Checkpoint>{Checkpoint::from_bytes(&read(path,e::CHECKPOINT_BYTES,false)?)}
+    fn log(s:&str)->Result<LogPosition>{
+        let p:Vec<_>=s.split(':').collect();
+        if p.len()!=3{return Err(invalid("expected log term:index:128-hex-digest"));}
+        LogPosition{term:number(p[0])?,index:number(p[1])?,digest:hex(p[2])?}.validate()
+    }
+    fn node(a:&[String])->Result<ElectionNode>{
+        ElectionNode::open(arg(a,10)?,&*key(arg(a,9)?)?,membership(a)?,hex(arg(a,7)?)?,signer(arg(a,8)?)?,floor(arg(a,11)?)?)
+    }
+    fn report(n:&ElectionNode)->Result<()>{
+        let s=n.state()?;println!("term={} sequence={} voted_for={} last_term={} last_index={} committed_term={} committed_index={}",
+            s.term,s.checkpoint.sequence,s.voted_for.map(|id|text_hex(&id)).unwrap_or_else(||"none".into()),s.last.term,s.last.index,s.committed.term,s.committed.index);Ok(())
+    }
+    pub fn run(a:&[String])->Result<()>{
+        match arg(a,1)?{
+            "key-public"=>{
+                if a.len()!=4{return Err(invalid("key-public NODE_PRIVATE_DER NEW_PUBLIC"));}
+                write_out(&fresh(arg(a,3)?)?,&signer(arg(a,2)?)?.public_key()?)?;
+            }
+            "membership-sign"=>{
+                if a.len()<12||(a.len()-6)%2!=0||a.len()>6+e::MAX_MEMBERS*2{return Err(invalid("membership-sign OWNER_DER CLUSTER EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ..."));}
+                let mut members=Vec::new();for pair in a[6..].chunks_exact(2){members.push(Member{id:hex(&pair[0])?,public_key:public(&pair[1])?});}
+                let m=Membership::new(hex(arg(a,3)?)?,number(arg(a,4)?)?,members)?;
+                let artifact=m.sign(&signer(arg(a,2)?)?)?;write_out(&fresh(arg(a,5)?)?,&artifact)?;
+                println!("membership_pin={}",text_hex(&VerifiedMembership::artifact_digest(&artifact)));
+            }
+            "node-init"=>{
+                if a.len()!=14{return Err(invalid("node-init MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN NODE_HEX NODE_DER STATE_KEY STATE_DIR LAST_LOG COMMITTED_LOG NEW_FLOOR"));}
+                let output=outputs(arg(a,10)?,&[arg(a,13)?])?;
+                let n=ElectionNode::create(arg(a,10)?,&*key(arg(a,9)?)?,membership(a)?,hex(arg(a,7)?)?,signer(arg(a,8)?)?,log(arg(a,11)?)?,log(arg(a,12)?)?)?;
+                write_out(&output[0],&n.state()?.checkpoint.to_bytes())?;report(&n)?;
+            }
+            "node-start"|"node-resume"=>{
+                if a.len()!=15{return Err(invalid("node-start or node-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR"));}
+                let output=outputs(arg(a,10)?,&[arg(a,12)?,arg(a,13)?,arg(a,14)?])?;
+                let mut n=node(a)?;
+                let (request,vote)=if a[1]=="node-start"{n.start_election()?}else{n.resume_election()?};
+                // Record the exact new external checkpoint before releasing
+                // any request or grant. Operator stores this independently.
+                write_out(&output[2],&n.state()?.checkpoint.to_bytes())?;write_out(&output[0],&request)?;write_out(&output[1],&vote)?;report(&n)?;
+            }
+            "node-vote"=>{
+                if a.len()!=15{return Err(invalid("node-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR"));}
+                let output=outputs(arg(a,10)?,&[arg(a,13)?,arg(a,14)?])?;
+                let mut n=node(a)?;let request=read(arg(a,12)?,e::REQUEST_BYTES,false)?;
+                let grant=n.grant(&request)?;
+                write_out(&output[1],&n.state()?.checkpoint.to_bytes())?;
+                if let Some(vote)=grant{write_out(&output[0],&vote)?;println!("vote=granted");}else{println!("vote=denied");}
+                report(&n)?;
+            }
+            "node-inspect"=>{
+                if a.len()!=13{return Err(invalid("node-inspect COMMON OLD_FLOOR NEW_FLOOR"));}
+                let output=outputs(arg(a,10)?,&[arg(a,12)?])?;let n=node(a)?;
+                write_out(&output[0],&n.state()?.checkpoint.to_bytes())?;report(&n)?;
+            }
+            "certificate"=>{
+                if a.len()<10||a.len()>9+e::MAX_MEMBERS{return Err(invalid("certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ..."));}
+                let m=membership(a)?;let request=read(arg(a,7)?,e::REQUEST_BYTES,false)?;
+                let votes=a[9..].iter().map(|p|read(p,e::VOTE_BYTES,false)).collect::<Result<Vec<_>>>()?;
+                let cert=e::certificate(&m,&request,&votes)?;write_out(&fresh(arg(a,8)?)?,&cert)?;
+                let r=e::verify_certificate(&m,&cert)?;println!("historical_election_certificate=true term={} candidate={}",r.term,text_hex(&r.candidate));
+            }
+            "verify-certificate"=>{
+                if a.len()!=8{return Err(invalid("verify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE"));}
+                let m=membership(a)?;let r=e::verify_certificate(&m,&read(arg(a,7)?,e::MAX_CERTIFICATE_BYTES,false)?)?;
+                println!("historical_election_certificate=true term={} candidate={} request_digest={}",r.term,text_hex(&r.candidate),text_hex(&r.request_digest()));
+            }
+            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
+            _=>return Err(invalid("unknown election command"))
+        }
+        Ok(())
+    }
+}
+#[cfg(unix)]
+fn main(){let a:Vec<String>=std::env::args().collect();if let Err(e)=platform::run(&a){eprintln!("{e}");std::process::exit(1);}}
+#[cfg(not(unix))]
+fn main(){eprintln!("election durable control is currently Unix-only");std::process::exit(1);}

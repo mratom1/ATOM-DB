@@ -249,7 +249,98 @@ The optional Unix signed static topology now provides server-enforced raw
 partition bounds and independently pinned authenticated static maps (see
 SIGNED_STATIC_TOPOLOGY.md). Remaining: cross-platform enforcement, dynamic map
 distribution, safe repartitioning, shard-wide query/transaction protocols,
-replica consistency, leader election, failover/recovery, network partition
+replica consistency, writable leader election/failover (separate durable election control below), network partition
 handling, cross-shard transactions, distributed backup, global quotas and
 distributed SDK adapters/deployment packages. These limits must remain
 explicit rather than imply a production cluster.
+
+## Durable fixed-membership election control (Unix, opt-in PQ identity)
+
+`src/consensus_election.rs` and the `atomdb-election` executable implement
+a separate election-control foundation. This does not open a live database,
+send consensus messages over the network, replicate a transaction log or
+enable writable leader promotion. It generates and verifies signed
+historical majority certificates for a fixed membership of 3–15 odd
+nodes. The election transport is explicit file exchange; the process tests
+simulate partitions by withholding artifacts, not a WAN test.
+
+- The owner-authorized ML-DSA-65 membership is canonical and has a unique
+  nonzero cluster identity, epoch, distinct node identities and distinct
+  node keys, each separate from the membership authority key. Pin the
+  exact artifact BLAKE2b-512 digest, cluster, epoch and authority key via an
+  independent trusted channel. No runtime membership change is supported.
+- A node owns an exclusive locked private state directory and a distinct
+  locally provisioned nonzero 32-byte state MAC key and signing key.
+  Immutable bounded HMAC-SHA256 chain records contain membership digest,
+  node ID, exact sequence, current term, vote target and request digest,
+  last accepted and committed log metadata, and previous state tag.
+  Publish each no-clobber record after file sync and sync its directory
+  before returning a vote or election request. A publication error
+  poisons the live state; reopen using the independently retained floor.
+  Scan is capped at 65,536 state records plus at most 64 private orphan
+  staging files; gaps, malformed names, invalid permissions, corruption,
+  identity/chain mismatch and floor rollback/fork are rejected. No
+  automatic deletion/compaction of control state is implemented.
+- A trusted operator enrolls the **initial** accepted/committed log
+  positions. Their term/index/digest are immutable in this election-only
+  implementation. There is no append, commit-index advancement, or proof
+  these positions represent native database contents. Candidate requests
+  bind exact membership, candidate, term, last and committed positions
+  under a separate ML-DSA domain. Verify before updating state. A valid
+  higher term is durable even if freshness fails. Committed positions
+  must match exactly (conservative until replicated-log prefix proofs
+  exist), candidate last position must not be older by (term,index),
+  and equal positions must have the same exact digest.
+- One durable vote per node per term, bound to the exact request body
+  digest. Candidate self-vote is committed before releasing request and
+  grant; exact logical retry/resume is supported, but a different
+  candidate or different request body in a voted term is denied. Grant
+  signatures use their own domain, include voter and candidate identity,
+  term, membership digest and request digest. A canonical certificate
+  requires distinct authorized voters, candidate self-vote and a strict
+  majority; duplicate, minority, mixed-request, invalid-signature or
+  foreign-membership artifacts fail validation.
+- The safety argument is quorum intersection for cooperating crash-fault
+  nodes with durable one-vote state. It does not tolerate a malicious
+  node signing twice, cloned node keys/state, rollback of both the store
+  and external floor, filesystem administrators, or compromised MAC keys.
+  Retain the newest exact checkpoint independently **before releasing
+  artifacts to peers**; the CLI fsyncs a no-clobber checkpoint output
+  before publishing vote/request files, but the operator must retain it
+  in a trusted external location. An older anchor cannot detect removal
+  of a later tail. No hardware monotonic counter or external anchor
+  service is claimed.
+
+Example local control flow (one real private directory and independent
+key material per member, separately trusted artifact exchange):
+
+```sh
+atomdb-election key-public OWNER_PRIVATE_DER OWNER_PUBLIC
+atomdb-election key-public NODE_PRIVATE_DER NODE_PUBLIC
+atomdb-election membership-sign OWNER_PRIVATE_DER CLUSTER_HEX EPOCH MEMBERSHIP \\
+  NODE1_HEX NODE1_PUBLIC NODE2_HEX NODE2_PUBLIC NODE3_HEX NODE3_PUBLIC
+# Independently distribute the reported membership_pin, owner public key,
+# cluster and epoch. Provision node-specific state key and private directory.
+atomdb-election node-init MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH MEMBERSHIP_PIN \\
+  NODE_HEX NODE_PRIVATE_DER NODE_STATE_KEY PRIVATE_STATE_DIR LAST_LOG COMMITTED_LOG FIRST_FLOOR
+# LAST_LOG and COMMITTED_LOG are term:index:128-hex-digest strings;
+# genesis is 0:0: followed by 128 zero hexadecimal digits.
+atomdb-election node-start MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH MEMBERSHIP_PIN \\
+  NODE_HEX NODE_PRIVATE_DER NODE_STATE_KEY PRIVATE_STATE_DIR OLD_FLOOR REQUEST SELF_VOTE NEW_FLOOR
+# Another member, with its own key/store/floor, receives that request.
+atomdb-election node-vote MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH MEMBERSHIP_PIN \\
+  OTHER_NODE_HEX OTHER_PRIVATE_DER OTHER_STATE_KEY OTHER_PRIVATE_DIR OTHER_OLD_FLOOR REQUEST OTHER_VOTE OTHER_NEW_FLOOR
+atomdb-election certificate MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH MEMBERSHIP_PIN REQUEST CERTIFICATE SELF_VOTE OTHER_VOTE
+atomdb-election verify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH MEMBERSHIP_PIN CERTIFICATE
+```
+
+A denied vote may still advance the term, so retain its new checkpoint.
+`node-inspect` authenticates current state and writes a fresh floor outside
+the state directory. `node-resume` reissues the exact current durable
+candidate self-vote after interrupted artifact output. Output files are
+new, private and outside state directories. Never infer a current leader
+lease, quorum-committed data, proof of node liveness, writer authority,
+automatic failover or replicated log from an election certificate. A
+historical certificate remains verifiable after a newer election. Real
+replicated-log commitment, authenticated node transport, writer fencing,
+safe promotion/recovery and dynamic membership remain outstanding.

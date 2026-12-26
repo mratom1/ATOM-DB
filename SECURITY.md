@@ -1,6 +1,6 @@
 # Security status — 2026-12-26
 
-**Current release gate:** unreleased 0.4.0, Linux engine checkpoint 310 tests passed / 0 failed across unit, integration and serial relational TLS suites, not production-certified. See [current feature matrix](CURRENT_FEATURE_MATRIX.md) and [current limitations](KNOWN_LIMITATIONS.md) for authoritative outstanding work. Individual sections describe specific mechanisms and historical development scopes; historical omissions must not be read as claiming later features are absent. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/SECURITY.md) preserves the previous text.
+**Current release gate:** unreleased 0.4.0, Linux engine checkpoint 315 tests passed / 0 failed across unit, integration and serial relational TLS suites, not production-certified. See [current feature matrix](CURRENT_FEATURE_MATRIX.md) and [current limitations](KNOWN_LIMITATIONS.md) for authoritative outstanding work. Individual sections describe specific mechanisms and historical development scopes; historical omissions must not be read as claiming later features are absent. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/SECURITY.md) preserves the previous text.
 
 Development-only independent embedded engine with optional authenticated Rust TLS server and encrypted local storage. This document distinguishes verified security mechanisms from unfinished production controls. Do not use this version for sensitive production data; no independent security certification. CRC32C is NOT cryptographic authentication; a malicious file can forge checksums. File permissions are OS-controlled. Exclusive advisory lock protects cooperating processes, not hostile writers. Use isolated unprivileged processes for testing untrusted files.
 
@@ -114,3 +114,19 @@ independent enrolled read-only replica archive, authenticated against exact
 trusted predecessor/target checkpoints. Live trusted-local server export,
 independent restore and crash-prefix resumption supported; see
 [REPLICA_ARCHIVE_SHIPPING.md](REPLICA_ARCHIVE_SHIPPING.md). Explicit strict-PQ network pull now available for one locally configured full AUTH3 admin and independently pinned leaf/target, bounded ciphertext spool and 128 KiB chunks, revocation checked per chunk. A Unix signed-target watcher now admits independently ML-DSA-65-signed exact checkpoints under a dedicated policy, requires distinct login and authority keys, verifies observed intermediate pins before making segments authoritative, and retries only bounded transient I/O. Automatic separate authority discovery verifies native encrypted archive suffixes against its local authenticated floor before signing; primary proposals alone never authorize a target. Independent key custody, trusted floor retention/advancement, and cross-host manifest delivery remain operator-controlled. No consensus, leader election or promotion. No full distributed production claim.
+
+### Separate durable election control
+
+Fixed 3–15 odd-node membership is independently pinned and ML-DSA-65
+signed; each node has a distinct pinned key and independently retained
+exact authenticated state floor. Per-node private locked immutable HMAC
+state records durably bind term and a single exact request digest/vote
+before releasing domain-separated signed grants. Certificates require a
+strict majority of distinct membership keys including the candidate self
+vote; see [durable election control](DISTRIBUTED_RANGE_ROUTING.md#durable-fixed-membership-election-control-unix-opt-in-pq-identity). This
+is crash-fault election evidence only, not Byzantine tolerance, a lease,
+replicated log, native data commitment, fencing or writable promotion.
+The operator must retain the latest exact floor separately before vote
+release; an attacker who can clone a node key or rollback both its store
+and trust floor is outside this guarantee. No automatic trust service or
+hardware monotonic protection is implemented.

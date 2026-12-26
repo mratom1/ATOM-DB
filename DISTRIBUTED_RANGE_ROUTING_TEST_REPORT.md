@@ -186,3 +186,37 @@ Subsequent concurrent repository builds may supersede these binaries;
 rebuild and rerun the smoke when assembling the final exact release.
 
 Combined current source regression: actual `python3 tools/qa/distributed_client_e2e.py` again passed after PITR/point/MVCC/managed guard integration against the current native server and current executable Rust example. Exact packaged example SHA-256 `b68fac012e91546955514a43e936a8e3886c75ef07f20dc1a78317ef0f0a0cb2`. Separate native server processes, configuration paths, exact Unicode/binary CRUD, wrong pre-auth leaf pin, read-only liveness, stopped shard refusal/no fallback, exact reopened per-node records.
+
+## Durable fixed-membership election control (2026-12-26)
+
+Linux x86_64, unchanged version 0.4.0; opt-in PQ native election module
+`src/consensus_election.rs`, separate `atomdb-election` CLI, and
+independent three-node file-delivery process fixture. No network election
+transport, replicated log, Byzantine tolerance, write fencing, promotion,
+lease, distributed transaction or release claim.
+
+- `cargo build --offline --locked --release --features server-pq --lib --bins`: passed. [Build](qa_reports/linux-consensus-election-build.txt).
+- `cargo test --offline --locked --release --features server-pq --test consensus_election -- --test-threads=1`: **4 passed, 0 failed**; signed exact membership pin/key separation, canonical certificate, minority/duplicate/mixed votes, same-term split across restart, higher term, stale/forked log and divergent committed prefix, state lock, rollback against independent floor, tampered/truncated record. [Focused log](qa_reports/linux-consensus-election-focused.txt).
+- `cargo test --offline --locked --release --features server-pq --lib consensus_election::tests -- --test-threads=1`: **1 passed, 1 deliberate subprocess helper ignored**. Forced actual child process exits immediately before no-clobber publication and after publication before directory sync. Reopen respectively sees no vote and exact persisted vote, refuses a competing candidate and permits only the original request. Process interruption evidence, not real hardware power-loss certification. [Crash log](qa_reports/linux-consensus-election-crash.txt).
+- `python tools/qa/consensus_election_e2e.py`: PASS, 3 independent signed node stores and independent CLI processes; withheld messages deny minority; duplicate/mixed grants denied; same-term split prevented across process restart; exact durable self-vote resumed; next term distinct candidate certificate; forged request, stale replay, rollback and torn log denied. [Actual process log](qa_reports/linux-consensus-election-e2e.txt).
+
+The test documents the limit of rollback protection: a deliberately old
+external floor cannot detect deletion of a later tail. Independently retain
+the latest exact floor before releasing a vote. Historical certificates
+remain valid artifacts after higher terms and never authorize writes.
+
+Final release regression (all test targets; unchanged production timeouts):
+- `cargo test --offline --locked --release --features server-pq --lib --bins -- --test-threads=2`: 72 passed, 0 failed, 11 deliberate helper ignores. [Unit log](qa_reports/linux-consensus-election-unit.txt).
+- All integration targets except relational_tls_server, two test threads: 226 passed, 0 failed, 4 deliberate helper ignores. [Integration log](qa_reports/linux-consensus-election-integration.txt).
+- `cargo test --offline --locked --release --features server-pq --test relational_tls_server -- --test-threads=1`: 17 passed, 0 failed. [TLS log](qa_reports/linux-consensus-election-tls-serial.txt).
+- Doc test command passed, 0 tests. [Doc log](qa_reports/linux-consensus-election-doc.txt).
+- No-default and classical server release compile checks, and standalone `pq-identity` election binary release compile check: passed. [Compile log](qa_reports/linux-consensus-election-platform.txt).
+
+**315 distinct tests passed, 0 failed, 15 intentional subprocess helper ignores**. Linux artifact SHA-256 from server-pq build:
+
+```text
+a870d79a3ecec1e9c57b05e7b9377f8fd2a84102eb662d50b2d7d28890b9c18e  target/release/atomdb
+b488a6861020901f72e27af5a00c68a3ca1072e2f751061d1b8bbab4c2be8af3  target/release/atomdb-server
+40d1c5171bcc327e7e68fda949b675ca8772743da1066a0504ca6209d290b9b4  target/release/atomdb-election
+f39a915b8a56a04a8825ffc1f52c202567a36ef32fa16ead0e0bb58c283f414e  target/release/libatomdb.so
+```

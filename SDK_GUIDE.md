@@ -148,3 +148,11 @@ independent enrolled read-only replica archive, authenticated against exact
 trusted predecessor/target checkpoints. Live trusted-local server export,
 independent restore and crash-prefix resumption supported; see
 [REPLICA_ARCHIVE_SHIPPING.md](REPLICA_ARCHIVE_SHIPPING.md). The Rust strict-PQ follower API and CLI also watch independently signed exact checkpoint manifests in a bounded private directory, advance an already enrolled replica, and retry transient I/O. A separate Rust verifying authority API and CLI discover bounded checkpoint proposals and authenticate an exact local replica archive before signing. Cross-host artifact delivery and external floor trust remain operator-controlled; see the worked CLI example in the shipping guide. No consensus, leader election or promotion. No full distributed production claim.
+
+For Unix opt-in fixed-membership election control, build
+`cargo build --locked --release --features pq-identity --bin atomdb-election`
+or use the Rust `consensus_election` module. The signed artifact
+exchange CLI, independent state floors and historical certificate semantics
+are documented in [distributed range routing](DISTRIBUTED_RANGE_ROUTING.md#durable-fixed-membership-election-control-unix-opt-in-pq-identity).
+No C/Dart/Python/Java election binding, remote election listener, replicated
+log or writable leader promotion API is implemented by this checkpoint.
