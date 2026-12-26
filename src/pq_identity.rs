@@ -229,6 +229,7 @@ fn election_message(kind:u8,body:&[u8])->Result<Vec<u8>>{
         3=>b"ATOMDB-MLDSA65-ELECTION-VOTE-V1\0",
         4=>b"ATOMDB-MLDSA65-REPLICATED-ENTRY-V1\0",
         5=>b"ATOMDB-MLDSA65-DURABLE-APPEND-ACK-V1\0",
+        6=>b"ATOMDB-MLDSA65-DURABLE-COMMIT-RECEIPT-V1\0",
         _=>return Err(Error::Invalid("unknown election signature domain")),
     };
     if body.is_empty()||body.len()>32768{return Err(Error::Invalid("election signature body bound"));}

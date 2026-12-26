@@ -56,69 +56,69 @@ Java/Kotlin-callable standard JNI source SDK implemented at sdk/android; actual 
 
 Shared snapshot isolation implemented for Rust raw/relational API; C/Dart/JNI bindings, network transactions, parallel I/O, reclamation and WAL remain separate milestones.
 
-Remote raw Rust client and CLI via optional server feature now implemented; relational remote query and four language-specific SDKs implemented; connection pooling remains pending. See SECURE_TLS_RAW_SERVER.md/test report.
+Remote raw Rust client and CLI via optional server feature now implemented; relational remote query and four language-specific SDKs implemented; connection pooling remains pending. See SECURITY_DETAILS.md/test report.
 
 ### Relational TLS checkpoint
 
-Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURE_RELATIONAL_TLS_SERVER.md). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.
+Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURITY_DETAILS.md#doc-secure-relational-tls-server). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.
 
 ### Bounded embedded SQL analytics
 
-Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_ANALYTICS.md](SQL_ANALYTICS.md). Legacy remote command 16 restricts expanded AST. Explicit batch command 17 checks permissions for supported analytical/join/sort queries. Scoped JOIN, DISTINCT and external spilling implemented; generalized SQL and analytical execution remain incomplete.
+Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-analytics). Legacy remote command 16 restricts expanded AST. Explicit batch command 17 checks permissions for supported analytical/join/sort queries. Scoped JOIN, DISTINCT and external spilling implemented; generalized SQL and analytical execution remain incomplete.
 
 ### Bounded indexed embedded INNER JOIN
 
-Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_JOIN.md](SQL_JOIN.md). Legacy command 16 denies join AST; explicit command 17 checks BOTH table IDs before executing. broader joins, aliases, arbitrary ordering, composite and distributed join planning remain pending.
+Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-join). Legacy command 16 denies join AST; explicit command 17 checks BOTH table IDs before executing. broader joins, aliases, arbitrary ordering, composite and distributed join planning remain pending.
 
 ### Bounded embedded ORDER BY / DISTINCT with encrypted spill
 
-Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_EXTERNAL_SORT.md](SQL_EXTERNAL_SORT.md) for semantics, threat limits, partial result rules and unsupported syntax. Legacy command 16 denies sort AST; explicit command 17 authorizes its table before executing.
+Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-external-sort) for semantics, threat limits, partial result rules and unsupported syntax. Legacy command 16 denies sort AST; explicit command 17 authorizes its table before executing.
 
 ### Composite exact tuple hash index checkpoint
 
-ATCAT006 persistent composite (2–8 ordered typed columns) unique/nonunique equality routing with exact collision-safe singleton/posting B+ trees, transactional DML and lifecycle preservation. Embedded flat typed WHERE AND (up to 16), complete-tuple planner/EXPLAIN, residual checks; remote new AND AST denied. See [COMPOSITE_HASH_INDEX.md](COMPOSITE_HASH_INDEX.md). Composite ordered range/left-prefix, covering/partial/full-text and full optimizer pending.
+ATCAT006 persistent composite (2–8 ordered typed columns) unique/nonunique equality routing with exact collision-safe singleton/posting B+ trees, transactional DML and lifecycle preservation. Embedded flat typed WHERE AND (up to 16), complete-tuple planner/EXPLAIN, residual checks; remote new AND AST denied. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-composite-hash-index). Composite ordered range/left-prefix, covering/partial/full-text and full optimizer pending.
 
 ### Partial numeric equality-predicate index checkpoint
 
-ATCAT007 persistent partial single numeric UNIQUE/nonunique B+ index with exact one-column typed equality predicate. Atomic eligibility entry/removal, conservative exact WHERE implication and named lookup, complete checks and lifecycle preservation. See [PARTIAL_NUMERIC_INDEX.md](PARTIAL_NUMERIC_INDEX.md). Broader/compound predicates, partial range planner, text/composite partial, covering/full-text pending.
+ATCAT007 persistent partial single numeric UNIQUE/nonunique B+ index with exact one-column typed equality predicate. Atomic eligibility entry/removal, conservative exact WHERE implication and named lookup, complete checks and lifecycle preservation. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-partial-numeric-index). Broader/compound predicates, partial range planner, text/composite partial, covering/full-text pending.
 
 ### Numeric UNIQUE covering index checkpoint
 
-ATCAT008 typed bounded INCLUDE payloads and actual index-only equality projection, atomic same-key covered-field updates, exact payload/table integrity check, encrypted lifecycle. Uncovered projection uses regular path. See [COVERING_NUMERIC_INDEX.md](COVERING_NUMERIC_INDEX.md). Nonunique/composite/text or partial covering, range index-only, schema alterations and full planner pending.
+ATCAT008 typed bounded INCLUDE payloads and actual index-only equality projection, atomic same-key covered-field updates, exact payload/table integrity check, encrypted lifecycle. Uncovered projection uses regular path. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-covering-numeric-index). Nonunique/composite/text or partial covering, range index-only, schema alterations and full planner pending.
 
-See [FULLTEXT_INDEX.md](FULLTEXT_INDEX.md) for the current persistent exact-token index, supported syntax, format compatibility and explicit limitations.
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-fulltext-index) for the current persistent exact-token index, supported syntax, format compatibility and explicit limitations.
 
-See [CONSTRAINTS.md](CONSTRAINTS.md) for persisted typed DEFAULT, scalar CHECK, engine enforcement, column-list INSERT and catalog compatibility.
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-constraints) for persisted typed DEFAULT, scalar CHECK, engine enforcement, column-list INSERT and catalog compatibility.
 
-See [FOREIGN_KEYS.md](FOREIGN_KEYS.md) for the ATCAT011 immediate unsigned foreign keys, bidirectional dependency metadata, RESTRICT semantics, and remote ACL requirements. Composite/self/cascade/deferred and ALTER/DROP support remain pending.
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-foreign-keys) for the ATCAT011 immediate unsigned foreign keys, bidirectional dependency metadata, RESTRICT semantics, and remote ACL requirements. Composite/self/cascade/deferred and ALTER/DROP support remain pending.
 
-See [SCHEMA_RENAME.md](SCHEMA_RENAME.md) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](SCHEMA_RENAME_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-rename) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-rename-test-report).
 
-See [SCHEMA_ADD_COLUMN.md](SCHEMA_ADD_COLUMN.md) for transactional append-only column migration, canonical fill/default/CHECK, preserved index/FK metadata, bounded COW rewrite and limitations. [Actual tests and benchmark](SCHEMA_ADD_COLUMN_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-add-column) for transactional append-only column migration, canonical fill/default/CHECK, preserved index/FK metadata, bounded COW rewrite and limitations. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-add-column-test-report).
 
-See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTRICT, durable identity/name history, logical counts, ACL safety, compaction and limitations. [Actual tests and benchmark](SCHEMA_DROP_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-drop) for explicit transactional DROP TABLE RESTRICT, durable identity/name history, logical counts, ACL safety, compaction and limitations. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-drop-test-report).
 
-See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-uuid-type) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](TEST_REPORT_ENGINE.md#doc-uuid-type-test-report).
 
-See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-decimal-type) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-decimal-type-test-report).
 
 ## Developer kit checkpoint
 
 See DEVELOPER_QUICKSTART.md and DEVELOPER_QUICKSTART_MM.md for tested package install/import commands and examples. Native shared ABI v1 now has optional remote_open, remote_sql, remote_query and remote_capability. Linux x86-64 developer bundle includes actual strict hybrid TLS native .so, static library, CLI/server, Python local wheel with bundled native library, Node local npm tarball with N-API addon, .NET 10 local NuGet package with Linux RID native asset, Go cgo module, Java JAR/JNI adapter, Dart FFI package, C header, C/C++/Rust and app/backend examples, third-party notices and SHA-256 checksums. No public registry publication. Python, Go, Node and C# actual embedded + strict remote tests passed; Java JVM and Dart JIT/AOT embedded latest library smoke passed. Android/Windows/macOS/iOS native package/runtime validation and full extended types/async/pooling remain staged future work, no production-readiness assertion.
 
-For explicit atomic remote prepared batches, optimistic generation-validated writes, and strict ML-DSA certificate clients, see REMOTE_ATOMIC_BATCH.md and PQ_CERTIFICATE_POLICY.md.
+For explicit atomic remote prepared batches, optimistic generation-validated writes, and strict ML-DSA certificate clients, see SQL_DETAILS.md and PQ_CERTIFICATE_POLICY.md.
 
 Managed encrypted journaled Unix relational storage: use `connect_managed` Python or new `atomdb_managed_open/checkpoint/rotate` C ABI; managed handles support existing SQL/check/backup, separate management key and optional trusted minimum epoch. See MANAGED_DEK_ROTATION.md. Prior remote SDK clients continue to work when the managed server rotates its storage key; no change to account identity.
 
 ## Native generation recovery and point concurrency (development)
-- Rust `SharedDb::begin_points` / `SharedRelDb::begin_points` provides tracked explicit-primary-key reads/writes, exact stale conflict outcomes and bounded reservations. See [MVCC_POINT_TRANSACTIONS.md](MVCC_POINT_TRANSACTIONS.md). Current API Rust-only; regular SQL/other SDK calls remain supported but do not expose this precise point transaction API yet.
-- Unix `atomdb pitr-*` / `rel-pitr-*` CLI and Rust `pitr` module provide encrypted base/physical COW page deltas, explicitly selected generation restore to new native file, and externally retained exact checkpoints. Use a dedicated archive-aware open for an associated source; ordinary modern open/recovery rejects the marker. See [PHYSICAL_PITR_ARCHIVE.md](PHYSICAL_PITR_ARCHIVE.md). The strict-PQ relational server accepts a pre-initialized archive with `--rel-journal --pitr-archive-dir DIR --pitr-key-file FILE --pitr-minimum-file CHECKPOINT --require-owner-keys --strict-pq-certs`; optional local trusted `--pitr-checkpoint-stdin` exports exact checkpoints, can share AUTH3 local control. No managed DEK/PITR combined cutover, external checkpoint service, logical WAL, or Windows PITR guarantee.
-- [DISTRIBUTED_RANGE_ROUTING.md](DISTRIBUTED_RANGE_ROUTING.md) covers the native Rust strict-PQ range routing example, authenticated node probes and immutable client route map. The certificate pin is independently configured and verified before account authentication. This is static raw partition routing, not consensus, replication, failover or distributed transactions. The legacy map alone does not constrain direct clients; opt-in signed topology enrollment and dedicated Unix raw server enforce assigned ranges as described below.
+- Rust `SharedDb::begin_points` / `SharedRelDb::begin_points` provides tracked explicit-primary-key reads/writes, exact stale conflict outcomes and bounded reservations. See [DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-mvcc-point-transactions). Current API Rust-only; regular SQL/other SDK calls remain supported but do not expose this precise point transaction API yet.
+- Unix `atomdb pitr-*` / `rel-pitr-*` CLI and Rust `pitr` module provide encrypted base/physical COW page deltas, explicitly selected generation restore to new native file, and externally retained exact checkpoints. Use a dedicated archive-aware open for an associated source; ordinary modern open/recovery rejects the marker. See [DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-physical-pitr-archive). The strict-PQ relational server accepts a pre-initialized archive with `--rel-journal --pitr-archive-dir DIR --pitr-key-file FILE --pitr-minimum-file CHECKPOINT --require-owner-keys --strict-pq-certs`; optional local trusted `--pitr-checkpoint-stdin` exports exact checkpoints, can share AUTH3 local control. No managed DEK/PITR combined cutover, external checkpoint service, logical WAL, or Windows PITR guarantee.
+- [DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-distributed-range-routing) covers the native Rust strict-PQ range routing example, authenticated node probes and immutable client route map. The certificate pin is independently configured and verified before account authentication. This is static raw partition routing, not consensus, replication, failover or distributed transactions. The legacy map alone does not constrain direct clients; opt-in signed topology enrollment and dedicated Unix raw server enforce assigned ranges as described below.
 
 ## Signed static topology continuation
 
 Native raw RF=1 signed static ownership is now implemented in `src/topology.rs`,
-`src/server.rs`, and `src/distributed.rs`; see [SIGNED_STATIC_TOPOLOGY.md](SIGNED_STATIC_TOPOLOGY.md)
+`src/server.rs`, and `src/distributed.rs`; see [DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-signed-static-topology)
 for its exact trust model, actual CLI and Rust integration, evidence and
 remaining gates. Unix ownership only; not replication, quorum consensus,
 failover, dynamic rebalancing, distributed SQL or transactions.
@@ -129,7 +129,7 @@ New v2 archives authenticate a bounded Unix millisecond observation in every
 segment header, enforce a nondecreasing timeline and allow exact native
 generation restore selected by recorded time under one archive lock. Old v1
 archives remain generation-only and writable without conversion. See
-[RECORDED_TIME_PITR.md](RECORDED_TIME_PITR.md) for API, CLI and limitations.
+[DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-recorded-time-pitr) for API, CLI and limitations.
 This is still physical COW redo, not a complete logical WAL or independently
 trusted timing service.
 
@@ -138,7 +138,7 @@ trusted timing service.
 Native Rust `begin_ranges/read_range` validates original inclusive raw and
 relational primary-key intervals, including empty gaps, exact row bytes,
 read-your-writes, and stable table descriptors before staged publication.
-See [MVCC_RANGE_TRANSACTIONS.md](MVCC_RANGE_TRANSACTIONS.md). General SQL
+See [DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-mvcc-range-transactions). General SQL
 predicate MVCC, old-version GC and distributed transactions remain open.
 
 ## Authenticated incremental replica archive shipping
@@ -147,17 +147,18 @@ Native Unix primary archives now export bounded encrypted bundles to an
 independent enrolled read-only replica archive, authenticated against exact
 trusted predecessor/target checkpoints. Live trusted-local server export,
 independent restore and crash-prefix resumption supported; see
-[REPLICA_ARCHIVE_SHIPPING.md](REPLICA_ARCHIVE_SHIPPING.md). The Rust strict-PQ follower API and CLI also watch independently signed exact checkpoint manifests in a bounded private directory, advance an already enrolled replica, and retry transient I/O. A separate Rust verifying authority API and CLI discover bounded checkpoint proposals and authenticate an exact local replica archive before signing. Cross-host artifact delivery and external floor trust remain operator-controlled; see the worked CLI example in the shipping guide. This replica path alone supplies no election, replicated-log consensus or writable promotion. No full distributed production claim.
+[DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-replica-archive-shipping). The Rust strict-PQ follower API and CLI also watch independently signed exact checkpoint manifests in a bounded private directory, advance an already enrolled replica, and retry transient I/O. A separate Rust verifying authority API and CLI discover bounded checkpoint proposals and authenticate an exact local replica archive before signing. Cross-host artifact delivery and external floor trust remain operator-controlled; see the worked CLI example in the shipping guide. This replica path alone supplies no election, replicated-log consensus or writable promotion. No full distributed production claim.
 
 For Unix opt-in fixed-membership election control, build
 `cargo build --locked --release --features pq-identity --bin atomdb-election`
 or use the Rust `consensus_election` module. The signed artifact
 exchange CLI, independent state floors and historical certificate semantics
-are documented in [distributed range routing](DISTRIBUTED_RANGE_ROUTING.md#durable-fixed-membership-election-control-unix-opt-in-pq-identity).
-The server-pq build provides a separate strict-PQ network election-only
+are documented in [distributed range routing](DISTRIBUTED_DETAILS.md#durable-fixed-membership-election-control-unix-opt-in-pq-identity).
+The server-pq build provides a separate strict-PQ network election
 listener and operator campaign as documented in that guide. No C/Dart/
 Python/Java election binding or writable leader promotion API is implemented.
 The Rust ElectionNode API now supports explicit empty-genesis encrypted
 replicated-log activation, durable accepted-entry artifacts and exact
-majority commit proofs; see the same guide. Network append/ACK/commit and
-native database application remain unavailable.
+majority commit proofs; see the same guide. The strict-PQ network listener
+also supports bounded append/ACK/commit with verified peer receipts and exact
+latest-current-term resume. Native database application remains unavailable.

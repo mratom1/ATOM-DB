@@ -2,11 +2,14 @@
 //! The certificate is historical election evidence, not a leadership lease,
 //! native write capability, replicated log, or failover protocol.
 use super::*;
-use crate::consensus_election::{self as e,Checkpoint,ElectionNode,NodeId,NodeState,Request,VerifiedMembership,Vote};
+use crate::consensus_election::{self as e,Checkpoint,ElectionNode,NodeId,NodeState,Request,VerifiedMembership,Vote,EntryHeader,AppendAck,CommitCertificate,CommitReceipt};
 use blake2::{Blake2b512,Digest};
 use std::{path::PathBuf,os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt}};
 
 pub const ELECTION_ALPN:&[u8]=b"atomdb-election-v1";
+pub const REPLICATED_LOG_ALPN:&[u8]=b"atomdb-replicated-log-v1";
+const APPEND:u8=1;const COMMIT:u8=2;
+const MAX_LOG_FRAME:usize=5+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES;
 const MAX_MAP:usize=32768;
 const MAX_FLOORS:u64=65536;
 const MAX_STAGE:usize=64;
@@ -55,16 +58,21 @@ impl ElectionPeerMap{
     }
     pub fn pin(&self)->[u8;64]{self.pin}
     fn peer(&self,node:NodeId)->Result<&Endpoint>{self.endpoints.get(&node).ok_or(bad("unknown election endpoint"))}
+    fn pinned_client(&self,node:NodeId,timeout:Duration,protocol:&[u8])->Result<Client>{
+        let peer=self.peer(node)?;
+        let c=Client::connect_for(peer.address,&peer.hostname,&peer.ca,timeout,protocol,true)?;
+        if c.verified_peer_leaf_blake2b512()?!=peer.leaf{
+            c.close_before_authentication();return Err(bad("election TLS leaf differs from independent endpoint pin"));
+        }
+        Ok(c)
+    }
     /// Strict TLS chain, hostname, PQ profile and exact independently pinned
     /// leaf BEFORE sending the candidate request. Authenticate and bind the
     /// returned signed vote to the expected peer and exact request.
     pub fn request_vote(&self,node:NodeId,artifact:&[u8],timeout:Duration)->Result<Option<Vec<u8>>>{
         let request=Request::verify(artifact,&self.membership)?;
         let peer=self.peer(node)?;
-        let mut c=Client::connect_for(peer.address,&peer.hostname,&peer.ca,timeout,ELECTION_ALPN,true)?;
-        if c.verified_peer_leaf_blake2b512()?!=peer.leaf{
-            c.close_before_authentication();return Err(bad("election TLS leaf differs from independent endpoint pin"));
-        }
+        let mut c=self.pinned_client(node,timeout,ELECTION_ALPN)?;
         let r=c.request_bounded(artifact,e::VOTE_BYTES+1)?;
         match r.status{
             OK=>{let v=Vote::verify(&r.data,&self.membership,request)?;
@@ -72,6 +80,27 @@ impl ElectionPeerMap{
             DENIED if r.data.is_empty()=>Ok(None),
             _=>Err(bad("election peer rejected request or returned malformed response"))
         }
+    }
+    pub fn append_entry(&self,node:NodeId,election:&[u8],artifact:&[u8],timeout:Duration)->Result<Vec<u8>>{
+        if election.len()>e::MAX_CERTIFICATE_BYTES||artifact.len()<e::ENTRY_HEADER_BYTES||artifact.len()>e::MAX_ENTRY_BYTES{return Err(bad("replicated network append bounds"));}
+        let head=&artifact[..e::ENTRY_HEADER_BYTES];EntryHeader::verify(&self.membership,election,head)?;
+        let mut client=self.pinned_client(node,timeout,REPLICATED_LOG_ALPN)?;
+        let mut frame=Zeroizing::new(Vec::with_capacity(5+election.len()+artifact.len()));frame.push(APPEND);frame.extend_from_slice(&(election.len()as u32).to_be_bytes());frame.extend_from_slice(election);frame.extend_from_slice(artifact);
+        let r=client.request_bounded(&frame,e::ACK_BYTES+1)?;
+        if r.status!=OK{return Err(bad("replicated peer did not acknowledge append"));}
+        let ack=AppendAck::verify(&self.membership,election,head,&r.data)?;
+        if ack.voter!=node{return Err(bad("replicated append ACK differs from pinned endpoint node"));}
+        Ok(r.data)
+    }
+    pub fn commit_entry(&self,node:NodeId,proof:&[u8],timeout:Duration)->Result<CommitReceipt>{
+        CommitCertificate::verify(&self.membership,proof)?;
+        let mut client=self.pinned_client(node,timeout,REPLICATED_LOG_ALPN)?;
+        // Header contains secret payload salt; protect proof memory too.
+        let mut frame=Zeroizing::new(Vec::with_capacity(1+proof.len()));frame.push(COMMIT);frame.extend_from_slice(proof);
+        let r=client.request_bounded(&frame,e::COMMIT_RECEIPT_BYTES+1)?;
+        if r.status!=OK{return Err(bad("replicated peer did not confirm commit"));}
+        let receipt=CommitReceipt::verify(&self.membership,proof,&r.data)?;
+        if receipt.node!=node{return Err(bad("replicated commit receipt differs from pinned endpoint node"));}Ok(receipt)
     }
 }
 
@@ -152,6 +181,7 @@ impl Inner{
     }
 }
 pub struct CampaignReport{pub term:u64,pub votes:usize,pub unavailable:usize,pub denied:usize,pub superseded:bool,pub certificate:Option<Vec<u8>>}
+pub struct ReplicationReport{pub position:e::LogPosition,pub accepted:usize,pub unavailable:usize,pub local_committed:bool,pub remote_committed:usize,pub superseded:bool}
 /// Shared owner of the exclusive native ElectionNode. Campaign network I/O
 /// never holds the node mutex; an inbound newer-term grant can supersede it.
 pub struct ElectionControl{inner:Mutex<Inner>,peers:ElectionPeerMap,timeout:Duration}
@@ -166,6 +196,59 @@ impl ElectionControl{
         // Even a valid denial may advance the durable term. Do not emit
         // response (vote or denial) until local floor output is durable.
         inner.persist()?;Ok(vote)
+    }
+    fn accept_entry(&self,election:&[u8],artifact:&[u8])->Result<Vec<u8>>{
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;
+        let ack=inner.node.append_entry(election,artifact)?;inner.persist()?;Ok(ack)
+    }
+    fn confirm_commit(&self,proof:&[u8])->Result<Vec<u8>>{
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;
+        let receipt=inner.node.commit_entry_receipt(proof)?;inner.persist()?;Ok(receipt)
+    }
+    pub fn replicate(&self,election:&[u8],payload:&[u8])->Result<ReplicationReport>{
+        let (artifact,ack)={
+            let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
+            let state=inner.state()?;
+            if state.last!=state.committed{return Err(bad("replicated uncommitted tail requires exact resume"));}
+            let result=inner.node.propose_entry(election,payload)?;inner.persist()?;result
+        };
+        self.replicate_artifact(election,&artifact,ack)
+    }
+    pub fn resume_replication(&self,index:u64)->Result<ReplicationReport>{
+        let (election,artifact,ack)={
+            let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
+            if index==0||index!=s.last.index{return Err(bad("replication resume requires exact latest accepted entry"));}
+            let (cert,artifact)=inner.node.accepted_artifact(index)?;
+            let h=EntryHeader::verify(&self.peers.membership,&cert,&artifact[..e::ENTRY_HEADER_BYTES])?;
+            if !Self::current(s,h){return Err(bad("replication resume no longer current elected candidate"));}
+            let ack=inner.node.append_entry(&cert,&artifact)?;inner.persist()?;(cert,artifact,ack)
+        };
+        self.replicate_artifact(&election,&artifact,ack)
+    }
+    fn current(s:NodeState,h:EntryHeader)->bool{
+        s.checkpoint.node==h.leader&&s.term==h.term&&s.voted_for==Some(h.leader)&&s.request_digest==h.election_request_digest
+    }
+    fn replicate_artifact(&self,election:&[u8],artifact:&[u8],local_ack:Vec<u8>)->Result<ReplicationReport>{
+        let header=&artifact[..e::ENTRY_HEADER_BYTES];let h=EntryHeader::verify(&self.peers.membership,election,header)?;
+        let mut acks=vec![local_ack];let mut accepted_peers=Vec::new();let mut unavailable=0;
+        for peer in self.peers.endpoints.keys().copied().filter(|p|*p!=h.leader){
+            let state=self.state()?;if !Self::current(state,h){return Ok(ReplicationReport{position:h.position(),accepted:acks.len(),unavailable,local_committed:state.committed.index>=h.index,remote_committed:0,superseded:true});}
+            match self.peers.append_entry(peer,election,artifact,self.timeout){Ok(ack)=>{acks.push(ack);accepted_peers.push(peer);},Err(_)=>unavailable+=1}
+        }
+        let proof={
+            let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
+            let superseded=!Self::current(s,h);
+            if superseded||acks.len()<self.peers.membership.quorum(){
+                return Ok(ReplicationReport{position:h.position(),accepted:acks.len(),unavailable,local_committed:s.committed.index>=h.index,remote_committed:0,superseded});
+            }
+            let proof=Zeroizing::new(CommitCertificate::build(&self.peers.membership,election,header,&acks)?);
+            inner.node.commit_entry(&proof)?;inner.persist()?;proof
+        };
+        let mut remote_committed=0;
+        // The local current-term quorum proof was committed before release.
+        // Remote commit confirmation can lag, and is reported separately.
+        for peer in accepted_peers{if self.peers.commit_entry(peer,&proof,self.timeout).is_ok(){remote_committed+=1;}}
+        Ok(ReplicationReport{position:h.position(),accepted:acks.len(),unavailable,local_committed:true,remote_committed,superseded:!Self::current(self.state()?,h)})
     }
     pub fn campaign(&self,resume:bool)->Result<CampaignReport>{
         let (artifact,self_vote,requested)={
@@ -208,7 +291,8 @@ impl ElectionNetwork{
         if node.membership().pin()!=peers.membership.pin(){return Err(bad("election node/endpoint membership mismatch"));}
         let self_peer=peers.peer(state.checkpoint.node)?;
         if !allow_remote&&!self_peer.address.ip().is_loopback(){return Err(bad("remote election listener requires explicit allow-remote"));}
-        let tls=tls_config_for(cert.as_ref(),key.as_ref(),ELECTION_ALPN,true,Some(self_peer.leaf))?;
+        let mut tls=tls_config_for(cert.as_ref(),key.as_ref(),ELECTION_ALPN,true,Some(self_peer.leaf))?;
+        Arc::get_mut(&mut tls).ok_or(Error::Poisoned)?.alpn_protocols.push(REPLICATED_LOG_ALPN.to_vec());
         let floor=FloorSink::open(floor_dir.as_ref(),&node)?;
         let listener=TcpListener::bind(self_peer.address)?;listener.set_nonblocking(true)?;
         let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node,floor,failed:false}),peers,timeout});
@@ -248,13 +332,28 @@ fn serve_one(socket:TcpStream,tls:Arc<TlsConfig>,control:Arc<ElectionControl>,ti
     let mut conn=ServerConnection::new(tls).map_err(io_other)?;conn.set_buffer_limit(Some(64*1024));
     let mut socket=DeadlineSocket::new(socket,timeout)?;
     while conn.is_handshaking(){conn.complete_io(&mut socket)?;}
-    if conn.alpn_protocol()!=Some(ELECTION_ALPN)||!pq_connection_ok(conn.negotiated_key_exchange_group(),conn.negotiated_cipher_suite()){
-        return Err(bad("election TLS ALPN/profile mismatch"));
+    let is_election=conn.alpn_protocol()==Some(ELECTION_ALPN);
+    if !is_election&&conn.alpn_protocol()!=Some(REPLICATED_LOG_ALPN)||!pq_connection_ok(conn.negotiated_key_exchange_group(),conn.negotiated_cipher_suite()){
+        return Err(bad("election/replication TLS ALPN/profile mismatch"));
     }
     let mut stream=StreamOwned::new(conn,socket);stream.sock.reset();
-    let Some(frame)=read_frame(&mut stream,e::REQUEST_BYTES)? else{return Ok(());};
-    if frame.len()!=e::REQUEST_BYTES{return Err(bad("election request frame length"));}
-    let response=control.grant(&frame);
+    let Some(frame)=read_frame(&mut stream,if is_election{e::REQUEST_BYTES}else{MAX_LOG_FRAME})? else{return Ok(());};
+    let response=if is_election{
+        if frame.len()!=e::REQUEST_BYTES{return Err(bad("election request frame length"));}
+        control.grant(&frame)
+    }else{
+        match frame[0]{
+            APPEND if frame.len()>=5=>{
+                let n=u32::from_be_bytes(frame[1..5].try_into().unwrap())as usize;
+                if n>e::MAX_CERTIFICATE_BYTES||frame.len()<5+n+e::ENTRY_HEADER_BYTES||frame.len()>5+n+e::MAX_ENTRY_BYTES{
+                    return Err(bad("replicated network append frame length"));
+                }
+                control.accept_entry(&frame[5..5+n],&frame[5+n..]).map(Some)
+            }
+            COMMIT if frame.len()<=1+e::MAX_COMMIT_CERTIFICATE_BYTES=>control.confirm_commit(&frame[1..]).map(Some),
+            _=>return Err(bad("replicated network command/frame")),
+        }
+    };
     stream.sock.reset();
     match response{
         Ok(Some(vote))=>reply(&mut stream,OK,&vote)?,

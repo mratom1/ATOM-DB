@@ -1,6 +1,6 @@
 # Security status — 2026-12-26
 
-**Current release gate:** unreleased 0.4.0, Linux engine checkpoint 322 tests passed / 0 failed across unit, integration and serial relational TLS suites, not production-certified. See [current feature matrix](CURRENT_FEATURE_MATRIX.md) and [current limitations](KNOWN_LIMITATIONS.md) for authoritative outstanding work. Individual sections describe specific mechanisms and historical development scopes; historical omissions must not be read as claiming later features are absent. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/SECURITY.md) preserves the previous text.
+**Current release gate:** unreleased 0.4.0, Linux engine checkpoint 323 tests passed / 0 failed across unit, integration and serial relational TLS suites, not production-certified. See [current feature matrix](CURRENT_FEATURE_MATRIX.md) and [current limitations](KNOWN_LIMITATIONS.md) for authoritative outstanding work. Individual sections describe specific mechanisms and historical development scopes; historical omissions must not be read as claiming later features are absent. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/SECURITY.md) preserves the previous text.
 
 Development-only independent embedded engine with optional authenticated Rust TLS server and encrypted local storage. This document distinguishes verified security mechanisms from unfinished production controls. Do not use this version for sensitive production data; no independent security certification. CRC32C is NOT cryptographic authentication; a malicious file can forge checksums. File permissions are OS-controlled. Exclusive advisory lock protects cooperating processes, not hostile writers. Use isolated unprivileged processes for testing untrusted files.
 
@@ -19,14 +19,14 @@ Legacy native raw v1 and relational v2 databases remain plaintext unless explici
 - Archive limits: fixed 1 MiB chunks, 64 MiB Argon2 memory, checked total byte arithmetic; no arbitrary header-controlled KDF parameters. The underlying DB validation has its existing bounded logical cache and 16 MiB individual value maximum, not a full RSS guarantee. Untrusted archives can consume bounded KDF memory and time proportional to physical file size; restore requires sufficient disk. Do not restore untrusted files into privileged environments. No independent review, cryptographic side-channel review, real power-loss simulation or cross-platform security certification yet.
 
 ## Opt-in live encryption (development)
-The ATOMENC1 backing encrypts individual 4–64 KiB pages and independent header slots with standard XChaCha20-Poly1305 and Argon2id password/optional key-file protection. Create/open/migrate/backup/restore APIs work offline. Plaintext compaction and record export are refused on protected sources. Explicit encrypted copy-compaction into a freshly authenticated destination is implemented; see ENCRYPTED_COMPACTION.md. Encrypted-origin backup archives require restore directly to an encrypted database. See LIVE_ENCRYPTION_FORMAT.md for exact layout and threat model, including lack of adversarial rollback prevention, strict ordinary-open failure on torn authenticated superblocks and separate explicit selected-generation recovery, plaintext process memory, and no automatic password-attempt destruction. No production security claim.
+The ATOMENC1 backing encrypts individual 4–64 KiB pages and independent header slots with standard XChaCha20-Poly1305 and Argon2id password/optional key-file protection. Create/open/migrate/backup/restore APIs work offline. Plaintext compaction and record export are refused on protected sources. Explicit encrypted copy-compaction into a freshly authenticated destination is implemented; see ENCRYPTED_COMPACTION.md. Encrypted-origin backup archives require restore directly to an encrypted database. See SECURITY_DETAILS.md for exact layout and threat model, including lack of adversarial rollback prevention, strict ordinary-open failure on torn authenticated superblocks and separate explicit selected-generation recovery, plaintext process memory, and no automatic password-attempt destruction. No production security claim.
 
 Explicit surviving authenticated header recovery is separate from normal open: inspect each slot, select exact generation, read-only source lock, full selected reachable-value verification and fresh encrypted output. No automatic fallback or in-place repair; possible later commit loss reported. See ENCRYPTED_RECOVERY.md.
 
 Native ABI is not a sandbox: invalid foreign pointers, data races, caller process memory and arbitrary native code are outside its trust boundary. Callback data is plaintext in-process, per caller authorization. See NATIVE_ABI.md.
 
 ## Externally trusted rollback anchor
-Optional exact committed encrypted checkpoint verification implemented: BLAKE2b-512 streaming ciphertext digest plus identity/generation/physical boundary; detects whole-file and same-location ciphertext replay if external anchor remains trusted. Not automatic external trust storage, not atomic cross-system advancement. See ROLLBACK_ANCHOR.md and its test report.
+Optional exact committed encrypted checkpoint verification implemented: BLAKE2b-512 streaming ciphertext digest plus identity/generation/physical boundary; detects whole-file and same-location ciphertext replay if external anchor remains trusted. Not automatic external trust storage, not atomic cross-system advancement. See SECURITY_DETAILS.md and its test report.
 
 Authenticated write-ahead raw COW intent journal uses XChaCha20-Poly1305 with distinct AAD and fresh random nonce, prior/next generation identity and exact appended ciphertext digest. Unix durable ordering and explicit new-file recovery tested; trusted directory required; deletion/whole-file rollback requires external trust policy. See ENCRYPTED_COMMIT_JOURNAL.md.
 
@@ -38,21 +38,21 @@ Optional raw TLS1.3 server and verified CA/hostname Rust client implemented. Arg
 
 ### Relational TLS checkpoint
 
-Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURE_RELATIONAL_TLS_SERVER.md). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.
+Optional default-off `server` feature: authenticated TLS 1.3 relational single-statement prepared access, parsed AST persistent table-ID ACL, separate ALPN from raw mode, bounded typed streaming, read-only/writer/admin enforcement and local cancellation. See [relational TLS protocol and limitations](SECURITY_DETAILS.md#doc-secure-relational-tls-server). This is not connection pooling, distributed SQL, full role/privilege administration, or arbitrary-query cancellation; see scope and actual test report.
 
 ### Bounded embedded ORDER BY / DISTINCT with encrypted spill
 
-Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_EXTERNAL_SORT.md](SQL_EXTERNAL_SORT.md) for semantics, threat limits, partial result rules and unsupported syntax. New sort AST remains remote-denied.
+Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-external-sort) for semantics, threat limits, partial result rules and unsupported syntax. New sort AST remains remote-denied.
 
-See [FOREIGN_KEYS.md](FOREIGN_KEYS.md) for the ATCAT011 immediate unsigned foreign keys, bidirectional dependency metadata, RESTRICT semantics, and remote ACL requirements. Composite/self/cascade/deferred foreign keys remain pending; supported separate schema rename, ADD COLUMN and DROP TABLE RESTRICT are linked below.
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-foreign-keys) for the ATCAT011 immediate unsigned foreign keys, bidirectional dependency metadata, RESTRICT semantics, and remote ACL requirements. Composite/self/cascade/deferred foreign keys remain pending; supported separate schema rename, ADD COLUMN and DROP TABLE RESTRICT are linked below.
 
-See [SCHEMA_RENAME.md](SCHEMA_RENAME.md) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](SCHEMA_RENAME_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-rename) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-rename-test-report).
 
-See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTRICT, durable identity/name history, logical counts, ACL safety, compaction and limitations. [Actual tests and benchmark](SCHEMA_DROP_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-drop) for explicit transactional DROP TABLE RESTRICT, durable identity/name history, logical counts, ACL safety, compaction and limitations. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-drop-test-report).
 
-See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-uuid-type) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](TEST_REPORT_ENGINE.md#doc-uuid-type-test-report).
 
-See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-decimal-type) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-decimal-type-test-report).
 
 ## Post-quantum development profiles
 
@@ -76,7 +76,7 @@ Hostile-file traversal guards cap recursive visits at committed page count and r
 
 See MANAGED_DEK_ROTATION.md. Optional Unix authenticated CURRENT manifest + journaled native epoch files enable actual fresh-DEK re-encryption, identity-preserving live shared handle cutover, explicitly inspected intended journal recovery into new epoch, and independently retained minimum checkpoint. Strict PQ TLS server and Python/C ABI managed clients use the real feature. Source and retired keys remain historically decryptable; no silent erasure, no nonblocking guarantee. Quiesced copy blocks database I/O and may exceed client deadlines. Independently saved external exact rollback anchor is still required for within-epoch ciphertext rollback. Windows embedded SDK runtime verified separately; managed directory sync is Unix-only.
 
-See ACCOUNT_LIVE_RELOAD.md and ACCOUNT_DURABLE_ACTIVATION.md: trusted-local live account replacement CAS and authorization drain barrier; optional authenticated immutable durable activation journal verifies current store and retired keys after restart and supports externally retained ancestor checkpoint. No network operator control, old sessions denied after activation. Management keys must be independently protected, not the database or TLS key. Persist externally trusted checkpoints after successful changes. Independent certification, OS HSM/secure storage, certificate revocation and automated operational controls remain unverified.
+See SECURITY_DETAILS.md and SECURITY_DETAILS.md: trusted-local live account replacement CAS and authorization drain barrier; optional authenticated immutable durable activation journal verifies current store and retired keys after restart and supports externally retained ancestor checkpoint. No network operator control, old sessions denied after activation. Management keys must be independently protected, not the database or TLS key. Persist externally trusted checkpoints after successful changes. Independent certification, OS HSM/secure storage, certificate revocation and automated operational controls remain unverified.
 
 ## Physical generation archive and sharded client checkpoint
 Source-authenticated PITR association sidecar protects modern ordinary open paths against accidentally continuing without the archive. Its base checkpoint is authenticated under the source native DEK; separately encrypted physical redo archive has exact authenticated generation chain and independent trusted minimum checkpoint. A malicious/legacy writer that can ignore or delete the sidecar, copy/rename file without marker, or manipulate hard-link aliases is outside this guard; no hostile filesystem proof without externally advanced anchors. Explicit recovery to a new verified encrypted identity only, never source overwrite. See PHYSICAL_PITR_ARCHIVE.md. Static distributed client now checks independently pinned BLAKE2b-512 exact server leaf DER **before** any AUTH3 password and verifies strict PQ CA/name and source DB identity; this binds endpoint trust, not malicious-server attestation. No quorum consensus or account key reuse across unrelated endpoints implied; signed-target automatic archive following is separately described below. See DISTRIBUTED_RANGE_ROUTING.md.
@@ -84,7 +84,7 @@ Source-authenticated PITR association sidecar protects modern ordinary open path
 ## Signed static topology continuation
 
 Native raw RF=1 signed static ownership is now implemented in `src/topology.rs`,
-`src/server.rs`, and `src/distributed.rs`; see [SIGNED_STATIC_TOPOLOGY.md](SIGNED_STATIC_TOPOLOGY.md)
+`src/server.rs`, and `src/distributed.rs`; see [DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-signed-static-topology)
 for its exact trust model, actual CLI and Rust integration, evidence and
 remaining gates. Unix ownership only; not replication, quorum consensus,
 failover, dynamic rebalancing, distributed SQL or transactions.
@@ -95,7 +95,7 @@ New v2 archives authenticate a bounded Unix millisecond observation in every
 segment header, enforce a nondecreasing timeline and allow exact native
 generation restore selected by recorded time under one archive lock. Old v1
 archives remain generation-only and writable without conversion. See
-[RECORDED_TIME_PITR.md](RECORDED_TIME_PITR.md) for API, CLI and limitations.
+[DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-recorded-time-pitr) for API, CLI and limitations.
 This is still physical COW redo, not a complete logical WAL or independently
 trusted timing service.
 
@@ -104,7 +104,7 @@ trusted timing service.
 Native Rust `begin_ranges/read_range` validates original inclusive raw and
 relational primary-key intervals, including empty gaps, exact row bytes,
 read-your-writes, and stable table descriptors before staged publication.
-See [MVCC_RANGE_TRANSACTIONS.md](MVCC_RANGE_TRANSACTIONS.md). General SQL
+See [DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-mvcc-range-transactions). General SQL
 predicate MVCC, old-version GC and distributed transactions remain open.
 
 ## Authenticated incremental replica archive shipping
@@ -113,7 +113,7 @@ Native Unix primary archives now export bounded encrypted bundles to an
 independent enrolled read-only replica archive, authenticated against exact
 trusted predecessor/target checkpoints. Live trusted-local server export,
 independent restore and crash-prefix resumption supported; see
-[REPLICA_ARCHIVE_SHIPPING.md](REPLICA_ARCHIVE_SHIPPING.md). Explicit strict-PQ network pull now available for one locally configured full AUTH3 admin and independently pinned leaf/target, bounded ciphertext spool and 128 KiB chunks, revocation checked per chunk. A Unix signed-target watcher now admits independently ML-DSA-65-signed exact checkpoints under a dedicated policy, requires distinct login and authority keys, verifies observed intermediate pins before making segments authoritative, and retries only bounded transient I/O. Automatic separate authority discovery verifies native encrypted archive suffixes against its local authenticated floor before signing; primary proposals alone never authorize a target. Independent key custody, trusted floor retention/advancement, and cross-host manifest delivery remain operator-controlled. No consensus, leader election or promotion. No full distributed production claim.
+[DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-replica-archive-shipping). Explicit strict-PQ network pull now available for one locally configured full AUTH3 admin and independently pinned leaf/target, bounded ciphertext spool and 128 KiB chunks, revocation checked per chunk. A Unix signed-target watcher now admits independently ML-DSA-65-signed exact checkpoints under a dedicated policy, requires distinct login and authority keys, verifies observed intermediate pins before making segments authoritative, and retries only bounded transient I/O. Automatic separate authority discovery verifies native encrypted archive suffixes against its local authenticated floor before signing; primary proposals alone never authorize a target. Independent key custody, trusted floor retention/advancement, and cross-host manifest delivery remain operator-controlled. No consensus, leader election or promotion. No full distributed production claim.
 
 ### Separate durable election control
 
@@ -123,7 +123,7 @@ exact authenticated state floor. Per-node private locked immutable HMAC
 state records durably bind term and a single exact request digest/vote
 before releasing domain-separated signed grants. Certificates require a
 strict majority of distinct membership keys including the candidate self
-vote; see [durable election control](DISTRIBUTED_RANGE_ROUTING.md#durable-fixed-membership-election-control-unix-opt-in-pq-identity). This
+vote; see [durable election control](DISTRIBUTED_DETAILS.md#durable-fixed-membership-election-control-unix-opt-in-pq-identity). This
 is crash-fault election evidence only, not Byzantine tolerance, a lease,
 replicated log, native data commitment, fencing or writable promotion.
 The operator must retain the latest exact floor separately before vote
@@ -157,7 +157,9 @@ entry/salt/payload digest is retained in the node journal, although lengths
 and state metadata are observable. A distinct-member majority of signed
 durable append acknowledgements including elected leader is required
 before advancing the native log commit index; only the exact locally
-accepted entry and current term can advance commitment. No native DB
-write/application, network log replication or writer fencing is provided
-by this local state-machine checkpoint. Retain external floor before
-releasing receipts; trusted nodes must not clone/rollback keys and state.
+accepted entry and current term can advance commitment. The operator-triggered network log protocol uses a separate strict-PQ ALPN,
+independently pinned leaf before payload, bounded exact APPEND/COMMIT frames,
+and signed peer-specific ACK/commit receipts. Native journal and the separate
+external floor are durable before a success receipt is emitted. No native DB
+write/application, leader lease or writer fencing is provided yet. Trusted
+nodes must not clone/rollback keys and state.

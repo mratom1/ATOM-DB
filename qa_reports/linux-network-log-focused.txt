@@ -1,0 +1,5 @@
+
+running 1 test
+test consensus_election::tests::replicated_signed_commit_receipt_binds_exact_proof_and_durable_floor ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.36s

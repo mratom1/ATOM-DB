@@ -90,4 +90,4 @@ libatomdb.so path. From repo root:
     "$JDK/bin/java" -Xcheck:jni -Djava.library.path="$QA/lib" \
       -cp "$QA/classes" com.atomdb.Smoke "$dir"
 
-See JNI_SDK_TEST_REPORT.md for actual evidence.
+See TEST_REPORT_SDK.md for actual evidence.

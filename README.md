@@ -2,7 +2,7 @@
 
 Independent, Rust-native database engine for embedded applications and experimental TLS servers. No SQLite, PostgreSQL, MySQL, MongoDB or other database engine is used as storage.
 
-**Unreleased 0.4.0 · 322 Linux release tests passed across unit, integration and serial TLS suites, zero failed (16 intentional subprocess helpers ignored). Not production-ready.**
+**Unreleased 0.4.0 · 323 Linux release tests passed across unit, integration and serial TLS suites, zero failed (16 intentional subprocess helpers ignored). Not production-ready.**
 
 ## Start here
 
@@ -43,10 +43,20 @@ target/release/atomdb rel-create relational.atomdb
 target/release/atomdb sql relational.atomdb "CREATE TABLE words (id INTEGER PRIMARY KEY, word TEXT NOT NULL); INSERT INTO words VALUES(1,'hello'); SELECT * FROM words;"
 ```
 
-Raw reads print hexadecimal. Compaction writes a new destination and preserves the source. For protected databases, use the explicit [live encryption](LIVE_ENCRYPTION_FORMAT.md), [backup](BACKUP_FORMAT.md) and [recovery](ENCRYPTED_RECOVERY.md) interfaces. Use only synthetic test data until production gates are passed.
+Raw reads print hexadecimal. Compaction writes a new destination and preserves the source. For protected databases, use the explicit [live encryption](SECURITY_DETAILS.md#doc-live-encryption-format), [backup](SECURITY_DETAILS.md#doc-backup-format) and [recovery](SECURITY_DETAILS.md#doc-encrypted-recovery) interfaces. Use only synthetic test data until production gates are passed.
 
 ## Source and packaging
 
 Native engine and CLI: `src/`; language bindings: `sdk/`; Flutter Studio: `studio/`; deployment examples: `deploy/`. Platform-specific runtime evidence is recorded separately in the matrix. The archive contains no Git remote or separate open-source license; the owner controls distribution. Current full production installers, universal SDK packages and Apple runtime verification are not yet complete.
 
-Latest engine evidence: [release verification logs and report](DISTRIBUTED_RANGE_ROUTING_TEST_REPORT.md#encrypted-replicated-log-and-durable-local-quorum-proof-2026-12-26) and [replica verification](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md), including encrypted local replicated-log entries and majority commit proofs, strict-PQ network election campaigns and fixed-membership durable majority election certificates, automatic independent native-verifying checkpoint authority, signed-target strict-PQ follower, offline retry and restart, revocation, exact recovery and bounded native/SQL batch updates.
+Latest engine evidence: [release verification logs and report](TEST_REPORT_DISTRIBUTED.md#strict-pq-network-replicated-log-delivery-2026-12-26) and [replica verification](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report), including encrypted replicated-log entries and majority commit proofs, strict-PQ network append/ACK/commit receipts and election campaigns and fixed-membership durable majority election certificates, automatic independent native-verifying checkpoint authority, signed-target strict-PQ follower, offline retry and restart, revocation, exact recovery and bounded native/SQL batch updates.
+
+## Detailed documentation
+
+- [Distributed system, MVCC and replica details](DISTRIBUTED_DETAILS.md)
+- [Security, encryption and recovery details](SECURITY_DETAILS.md)
+- [SQL, data types, indexes and schema details](SQL_DETAILS.md)
+- [Distributed and recovery verification reports](TEST_REPORT_DISTRIBUTED.md)
+- [Engine and SQL verification reports](TEST_REPORT_ENGINE.md)
+- [SDK, platform and migration verification reports](TEST_REPORT_SDK.md)
+- [Security and fault-injection verification reports](TEST_REPORT_SECURITY.md)

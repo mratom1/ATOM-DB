@@ -84,7 +84,7 @@ mod platform{
                 if cmd=="stop"{break;}
                 if cmd=="status"{
                     let state=control.state()?;
-                    println!("election_status term={} sequence={} voted_for={} last_index={}",state.term,state.checkpoint.sequence,state.voted_for.map(|id|text_hex(&id)).unwrap_or_else(||"none".into()),state.last.index);
+                    println!("election_status term={} sequence={} voted_for={} last_index={} committed_index={}",state.term,state.checkpoint.sequence,state.voted_for.map(|id|text_hex(&id)).unwrap_or_else(||"none".into()),state.last.index,state.committed.index);
                 }else if let Some((op,path))=cmd.split_once('\t').filter(|(op,_)|*op=="campaign"||*op=="resume"){
                     let attempt=(||->Result<()>{
                         let out=fresh(path)?;
@@ -95,6 +95,23 @@ mod platform{
                         println!("election_campaign term={} votes={} unavailable={} denied={} superseded={} certified={}",report.term,report.votes,report.unavailable,report.denied,report.superseded,certified);Ok(())
                     })();
                     if let Err(e)=attempt{println!("election_control_error {e}");}
+                }else if cmd.starts_with("replicate\t")||cmd.starts_with("replicate-resume\t"){
+                    let attempt=(||->Result<()>{
+                        let fields:Vec<_>=cmd.split('\t').collect();
+                        let report=match fields.as_slice(){
+                            ["replicate",cert,payload]=>{
+                                let election=read(cert,e::MAX_CERTIFICATE_BYTES,false)?;
+                                let bytes=Zeroizing::new(read(payload,e::MAX_LOG_PAYLOAD,false)?);
+                                control.replicate(&election,&bytes)?
+                            }
+                            ["replicate-resume",index]=>control.resume_replication(number(index)?)?,
+                            _=>return Err(invalid("replicate requires CERT and PAYLOAD_FILE or exact resume index")),
+                        };
+                        println!("replication_result term={} index={} accepted={} unavailable={} local_committed={} remote_committed={} superseded={}",
+                            report.position.term,report.position.index,report.accepted,report.unavailable,report.local_committed,report.remote_committed,report.superseded);
+                        Ok(())
+                    })();
+                    if let Err(error)=attempt{println!("election_control_error {error}");}
                 }else{println!("election_control_error invalid command");}
                 io::stdout().flush()?;
             }
@@ -145,6 +162,13 @@ mod platform{
                 let output=outputs(arg(a,10)?,&[arg(a,12)?])?;let mut n=node(a)?;
                 let floor=n.enable_replicated_log()?;write_out(&output[0],&floor.to_bytes())?;report(&n)?;
             }
+            "node-log-check"=>{
+                if a.len()!=14{return Err(invalid("node-log-check COMMON OLD_FLOOR INDEX EXPECTED_FILE"));}
+                let n=node(a)?;let expected=Zeroizing::new(read(arg(a,13)?,e::MAX_LOG_PAYLOAD,false)?);
+                let actual=n.committed_payload(number(arg(a,12)?)?)?;
+                if *actual!=*expected{return Err(invalid("committed payload differs from explicit expected bytes"));}
+                println!("verified_committed_payload=true index={} length={}",arg(a,12)?,actual.len());
+            }
             "node-inspect"=>{
                 if a.len()!=13{return Err(invalid("node-inspect COMMON OLD_FLOOR NEW_FLOOR"));}
                 let output=outputs(arg(a,10)?,&[arg(a,12)?])?;let n=node(a)?;
@@ -175,7 +199,7 @@ mod platform{
                 let m=membership(a)?;let r=e::verify_certificate(&m,&read(arg(a,7)?,e::MAX_CERTIFICATE_BYTES,false)?)?;
                 println!("historical_election_certificate=true term={} candidate={} request_digest={}",r.term,text_hex(&r.candidate),text_hex(&r.request_digest()));
             }
-            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\nnode-log-enable COMMON OLD_FLOOR NEW_FLOOR (empty genesis only; no native DB apply)\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nTrusted stdin: status, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
+            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\nnode-log-enable COMMON OLD_FLOOR NEW_FLOOR (empty genesis only; no native DB apply)\nnode-log-check COMMON OLD_FLOOR INDEX EXPECTED_FILE\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nTrusted stdin: status, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, replicate<TAB>CERT_FILE<TAB>PAYLOAD_FILE, replicate-resume<TAB>INDEX, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
             _=>return Err(invalid("unknown election command"))
         }
         Ok(())

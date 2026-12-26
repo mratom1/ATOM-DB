@@ -147,3 +147,36 @@ pub(super) fn open_payload(key:&[u8;32],m:[u8;64],node:NodeId,nonce:[u8;24],aad:
     let k=payload_key(key,m,node);let cipher=XChaCha20Poly1305::new_from_slice(k.as_ref()).expect("fixed log key");
     let mut buffer=Zeroizing::new(encrypted.to_vec());cipher.decrypt_in_place(XNonce::from_slice(&nonce),aad,&mut *buffer).map_err(|_|Error::Corrupt("replicated log payload authentication"))?;Ok(buffer)
 }
+
+const RECEIPT_MAGIC:&[u8;8]=b"ATELRCP1";
+const RB:usize=8+64+16+POSITION_BYTES*2+64+CHECKPOINT_BYTES;
+pub const COMMIT_RECEIPT_BYTES:usize=RB+SIGNATURE_BYTES;
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub struct CommitReceipt{pub node:NodeId,pub entry:LogPosition,pub committed:LogPosition,pub floor:Checkpoint,pub proof_digest:[u8;64]}
+impl CommitReceipt{
+    fn check(self,m:&VerifiedMembership,proof:&[u8])->Result<Self>{
+        let c=CommitCertificate::verify(m,proof)?;
+        if self.entry!=c.entry.position()||self.proof_digest!=digest(proof)||self.floor.membership!=m.pin||self.floor.node!=self.node||
+            self.committed.index<self.entry.index||self.committed.term<self.entry.term||self.committed.index==self.entry.index&&self.committed!=self.entry{
+            return Err(invalid("replicated commit receipt exact proof/floor mismatch"));
+        }
+        m.key(self.node)?;self.committed.validate()?;Checkpoint::from_bytes(&self.floor.to_bytes())?;Ok(self)
+    }
+    fn body(self,m:&VerifiedMembership)->Vec<u8>{
+        let mut b=Vec::with_capacity(RB);b.extend_from_slice(RECEIPT_MAGIC);b.extend_from_slice(&m.pin);b.extend_from_slice(&self.node);
+        b.extend_from_slice(&self.entry.bytes());b.extend_from_slice(&self.committed.bytes());b.extend_from_slice(&self.proof_digest);b.extend_from_slice(&self.floor.to_bytes());b
+    }
+    pub fn verify(m:&VerifiedMembership,proof:&[u8],artifact:&[u8])->Result<Self>{
+        if artifact.len()!=COMMIT_RECEIPT_BYTES||&artifact[..8]!=RECEIPT_MAGIC||artifact[8..72]!=m.pin{return Err(invalid("replicated commit receipt format/membership"));}
+        let r=Self{node:artifact[72..88].try_into().unwrap(),entry:LogPosition::parse(&artifact[88..168])?,committed:LogPosition::parse(&artifact[168..248])?,
+            proof_digest:artifact[248..312].try_into().unwrap(),floor:Checkpoint::from_bytes(&artifact[312..RB])?}.check(m,proof)?;
+        pq_identity::verify_election_body(6,m.key(r.node)?,&artifact[..RB],&artifact[RB..])?;Ok(r)
+    }
+}
+#[cfg(feature="server-pq")]
+pub(super) fn sign_commit_receipt(m:&VerifiedMembership,signer:&OwnerSigningKey,state:NodeState,proof:&[u8])->Result<Vec<u8>>{
+    let c=CommitCertificate::verify(m,proof)?;
+    let r=CommitReceipt{node:state.checkpoint.node,entry:c.entry.position(),committed:state.committed,floor:state.checkpoint,proof_digest:digest(proof)}.check(m,proof)?;
+    m.node_key(r.node,signer)?;
+    let mut b=r.body(m);let sig=signer.sign_election_body(6,&b)?;b.extend_from_slice(&sig);Ok(b)
+}

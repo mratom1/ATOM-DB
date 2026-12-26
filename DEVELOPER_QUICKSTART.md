@@ -94,7 +94,7 @@ Use complete source checkout or delivered source package as local Cargo path dep
 
 ## Backend / website
 
-Native library built with strict hybrid X25519MLKEM768 TLS1.3 + AES-256-GCM and optional database-pinned ML-DSA owner/reader login (AUTH3). Backend holds its own scoped credentials/private key, not the browser. Provision trusted users in OWNER_KEY_AUTH.md, initialize schema through trusted embedded tool, then:
+Native library built with strict hybrid X25519MLKEM768 TLS1.3 + AES-256-GCM and optional database-pinned ML-DSA owner/reader login (AUTH3). Backend holds its own scoped credentials/private key, not the browser. Provision trusted users in SECURITY_DETAILS.md, initialize schema through trusted embedded tool, then:
 
     native/linux-x64/atomdb-server serve-rel db.atomdb db-password-file users-file tls-cert.pem tls-key.pem audit.log 127.0.0.1:7040 --require-owner-keys --rel-journal
 
@@ -114,7 +114,7 @@ examples/developer/python/backend.py is a real loopback-only HTTP API with beare
 
 ## Deliberate limits
 
-Remote statements/resource budgets enforced. Rows provisional until success; transport failure/cancellation may leave write outcome uncertain, never blindly retry. Embedded atomic scripts and local nested savepoints available. Full multi-writer MVCC, key lifecycle, PostgreSQL/MySQL/MongoDB direct migration, distributed clusters, Windows/Android/Apple packages and full platform runtime validation remain incomplete. See SDK_INTEGRATION_TEST_REPORT.md and CURRENT_FEATURE_MATRIX.md.
+Remote statements/resource budgets enforced. Rows provisional until success; transport failure/cancellation may leave write outcome uncertain, never blindly retry. Embedded atomic scripts and local nested savepoints available. Full multi-writer MVCC, key lifecycle, PostgreSQL/MySQL/MongoDB direct migration, distributed clusters, Windows/Android/Apple packages and full platform runtime validation remain incomplete. See TEST_REPORT_SDK.md and CURRENT_FEATURE_MATRIX.md.
 
 ## Atomic batches and verified record interchange
 

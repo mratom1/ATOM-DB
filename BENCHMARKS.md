@@ -67,10 +67,10 @@ Two independent tables, same u64 IDs in each, Unicode TEXT (`မြန်မာ`
 Reproduce with `cargo build --release --offline --examples` then `target/release/examples/relational_bench NEW_FILE.atomdb 10000000` for 10M rows per table (20M total). Benchmark JSON in `benchmarks/relational-0.4*-linux.json`. Synthetic SQL correctness and transaction/crash regression tests passed; this is typed storage API bulk, not SQL parser throughput. No billion record v2, general SQL performance, concurrency, cold-cache, server or distributed claims.
 
 ## Opt-in live encrypted backing benchmark
-Paired same-engine 100k, 1M and 10M synthetic Linux records (64-byte values, sorted bulk commit with sync enabled, 4KiB pages), plus Windows 100k, 1M, 10M and 100M, actual exact full-value verification. Reproduce using examples/encrypted_bench.rs. See LIVE_ENCRYPTION_TEST_REPORT.md for complete measured results, hardware, settings, and explicit limitations. Windows 100M encrypted insert 29.929540s vs plaintext 26.862727s, exact every record. No 1B encrypted claim.
+Paired same-engine 100k, 1M and 10M synthetic Linux records (64-byte values, sorted bulk commit with sync enabled, 4KiB pages), plus Windows 100k, 1M, 10M and 100M, actual exact full-value verification. Reproduce using examples/encrypted_bench.rs. See TEST_REPORT_SECURITY.md for complete measured results, hardware, settings, and explicit limitations. Windows 100M encrypted insert 29.929540s vs plaintext 26.862727s, exact every record. No 1B encrypted claim.
 
 ## Offline encrypted copy-compaction churn
-Linux 100,000 initial keys, 5 rounds of 1,000-key durable transactions, 50,000 live records, 64-byte values and 4KiB pages: encrypted physical bytes 96,666,552 → 4,533,016 (95.311% reduction), 2.326588s churn, 0.915315s compaction including checks, rekey and byte-for-byte comparison, then independent reopen+full verification 0.232316s. Exact all 50,000 visible records. Reproduce cargo run --release --locked --offline --example encrypted_churn -- 100000. See ENCRYPTED_COMPACTION_TEST_REPORT.md for hardware/settings/limitations.
+Linux 100,000 initial keys, 5 rounds of 1,000-key durable transactions, 50,000 live records, 64-byte values and 4KiB pages: encrypted physical bytes 96,666,552 → 4,533,016 (95.311% reduction), 2.326588s churn, 0.915315s compaction including checks, rekey and byte-for-byte comparison, then independent reopen+full verification 0.232316s. Exact all 50,000 visible records. Reproduce cargo run --release --locked --offline --example encrypted_churn -- 100000. See TEST_REPORT_SECURITY.md for hardware/settings/limitations.
 
 Windows same workload: churn 4.289242s, compaction 0.417934s, independent reopen+verify 0.112232s, identical physical sizes and 95.311% reduction; exact all 50,000 records verified.
 
@@ -80,7 +80,7 @@ Linux same 100,000 synthetic relational rows, 64 deterministic equality lookups 
 Linux 1M exact indexed mappings and 64 comparisons: scan P95 313,873.300us vs index 251.563us, index build 15.662936s. Windows 100k: scan P95 23,656.1us vs index 37.2us, index build 0.741271s. Windows 1M: scan P95 584,607.5us vs index 198.4us, index build 14.331862s. All sample workloads verified; one run each, no production performance guarantee.
 
 ## Nonunique encrypted numeric posting-tree benchmark
-Linux 100k encrypted rows, 80k hot-value duplicates and 128 other groups; 32 selective queries, exact 5,001 matches compared to forced scans; hot 80,000 posting streamed, full 100,000 mappings verified. Forced scan P95 136,088.896us vs posting P95 6,233.075us; index build 4.464847s and full check .247258s. Measured high COW build overhead: physical 9,686,472→170,738,176 bytes, packed encrypted compaction 12,197,024 bytes in 2.236081s, all 100k verified. One synthetic run; see NONUNIQUE_INDEX_TEST_REPORT.md and nonunique_index_bench example.
+Linux 100k encrypted rows, 80k hot-value duplicates and 128 other groups; 32 selective queries, exact 5,001 matches compared to forced scans; hot 80,000 posting streamed, full 100,000 mappings verified. Forced scan P95 136,088.896us vs posting P95 6,233.075us; index build 4.464847s and full check .247258s. Measured high COW build overhead: physical 9,686,472→170,738,176 bytes, packed encrypted compaction 12,197,024 bytes in 2.236081s, all 100k verified. One synthetic run; see TEST_REPORT_ENGINE.md and nonunique_index_bench example.
 
 Windows same encrypted 100k skew test: build 1.585824s, check 0.150281s, 80k streamed hot group 0.106868s, forced scan P95 90,356us vs posting 2,332.4us, packed compaction 1.436273s. Exact 5,001 selective matches and all 100,000 values verified; same physical sizes as Linux.
 
@@ -105,19 +105,19 @@ Linux tmpfs encrypted raw 100k/1M exact values, post-envelope ciphertext byte-id
 
 ### Globally sorted hash index bulk construction
 
-Text and composite hash index create/rebuild use authenticated bounded external sorting of fixed-size hash/u64-ID pairs, then sorted singleton/posting chunks, rather than globally random COW insert order. Exact collision/uniqueness and format unchanged; see [HASH_INDEX_BULK_BUILD.md](HASH_INDEX_BULK_BUILD.md) and actual benchmark report. Temporary budget and uncommitted COW tail limits remain explicit.
+Text and composite hash index create/rebuild use authenticated bounded external sorting of fixed-size hash/u64-ID pairs, then sorted singleton/posting chunks, rather than globally random COW insert order. Exact collision/uniqueness and format unchanged; see [SQL_DETAILS.md](SQL_DETAILS.md#doc-hash-index-bulk-build) and actual benchmark report. Temporary budget and uncommitted COW tail limits remain explicit.
 
-See [FOREIGN_KEYS_TEST_REPORT.md](FOREIGN_KEYS_TEST_REPORT.md) for actual 100k/1M encrypted FK and packed numeric posting benchmarks, including incomplete old 1M baseline and temporary capacity caveat.
+See [TEST_REPORT_ENGINE.md](TEST_REPORT_ENGINE.md#doc-foreign-keys-test-report) for actual 100k/1M encrypted FK and packed numeric posting benchmarks, including incomplete old 1M baseline and temporary capacity caveat.
 
-See [SCHEMA_RENAME.md](SCHEMA_RENAME.md) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](SCHEMA_RENAME_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-rename) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-rename-test-report).
 
-See [SCHEMA_ADD_COLUMN.md](SCHEMA_ADD_COLUMN.md) for transactional append-only column migration, canonical fill/default/CHECK, preserved index/FK metadata, bounded COW rewrite and limitations. [Actual tests and benchmark](SCHEMA_ADD_COLUMN_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-add-column) for transactional append-only column migration, canonical fill/default/CHECK, preserved index/FK metadata, bounded COW rewrite and limitations. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-add-column-test-report).
 
-See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTRICT, durable identity/name history, logical counts, ACL safety, compaction and limitations. [Actual tests and benchmark](SCHEMA_DROP_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-drop) for explicit transactional DROP TABLE RESTRICT, durable identity/name history, logical counts, ACL safety, compaction and limitations. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-drop-test-report).
 
-See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-uuid-type) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](TEST_REPORT_ENGINE.md#doc-uuid-type-test-report).
 
-See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-decimal-type) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-decimal-type-test-report).
 
 ## SQLite migration (verified, development)
 
@@ -152,13 +152,13 @@ No hardware power-cut proof, mixed analytical comparison or billion-record claim
 
 ## Managed actual fresh-DEK rotation (unreleased 0.4.0)
 
-See MANAGED_DEK_ROTATION_TEST_REPORT.md; native journaled relational encrypted 100k, 1M, 10M rows, exact rekey and reopen checks. On shared Linux ext4 VM the 10M 64-byte BLOB workload rotated 1,038,098,736-byte active file to same-size new physical epoch in 42.181541s, verified all 10M after reopen (20.349343s). Peak child RSS 67,424 KiB; old file retained. This is a serialized maintenance window, not lock-free zero-time cutover. 100M/1B actual rekey not executed due disk limits; the separate earlier 100M journal workload is not a rekey benchmark.
+See TEST_REPORT_SECURITY.md; native journaled relational encrypted 100k, 1M, 10M rows, exact rekey and reopen checks. On shared Linux ext4 VM the 10M 64-byte BLOB workload rotated 1,038,098,736-byte active file to same-size new physical epoch in 42.181541s, verified all 10M after reopen (20.349343s). Peak child RSS 67,424 KiB; old file retained. This is a serialized maintenance window, not lock-free zero-time cutover. 100M/1B actual rekey not executed due disk limits; the separate earlier 100M journal workload is not a rekey benchmark.
 
 ## Point concurrency and authenticated physical generation recovery (Linux, development)
 
 Actual synchronized 100,000 encrypted raw 64-byte-record fixture with eight threads, 100 waves and 16 disjoint keys per writer: 800 attempted commits. Whole-generation validation accepted 100, rejected 700; exact point-set validation accepted all 800, no conflicts. Elapsed update stages 0.423894s and 0.767282s respectively (1,600 vs 12,800 actual updated rows). All 100,000 reopened values verified. This is avoidable conflict reduction, **not** a speed ratio or external-engine comparison. See MVCC_POINT_TRANSACTIONS.md.
 
-Authenticated native physical redo archive verified 100,000 and 1,000,000 32-byte raw record fixtures, 12 segments each, previous/current generation restored to new independently encrypted file with all values exact. 1M source 58,379,600 bytes + archive 57,806,480 bytes; baseline journal writes 1.129146s, archived writes 2.911687s, full previous generation recovery 5.354217s, current 3.707974s, peak child RSS 68,408 KiB, separate exact verification 2.986672s / 2.506258s. Shared Linux ext4 virtual host; not cache-controlled comparison. See PITR_TEST_REPORT.md and benchmarks/pitr-linux-20261226.json. Additional actual 10M raw 32-byte generation recovery: 12 segments, 100k updated, archive 577,015,088 bytes in addition to source 582,650,688 bytes, latest restore 16.763001s and complete exact check 8.164317s; earlier restore 22.258874s and exact check 8.881589s. Peak child RSS 68,916 KiB. Baseline/archived writes 12.924113s/26.631904s. Full 10M exact values verified at both generations. No 100M/billion PITR or distributed throughput benchmark claimed.
+Authenticated native physical redo archive verified 100,000 and 1,000,000 32-byte raw record fixtures, 12 segments each, previous/current generation restored to new independently encrypted file with all values exact. 1M source 58,379,600 bytes + archive 57,806,480 bytes; baseline journal writes 1.129146s, archived writes 2.911687s, full previous generation recovery 5.354217s, current 3.707974s, peak child RSS 68,408 KiB, separate exact verification 2.986672s / 2.506258s. Shared Linux ext4 virtual host; not cache-controlled comparison. See TEST_REPORT_DISTRIBUTED.md and benchmarks/pitr-linux-20261226.json. Additional actual 10M raw 32-byte generation recovery: 12 segments, 100k updated, archive 577,015,088 bytes in addition to source 582,650,688 bytes, latest restore 16.763001s and complete exact check 8.164317s; earlier restore 22.258874s and exact check 8.881589s. Peak child RSS 68,916 KiB. Baseline/archived writes 12.924113s/26.631904s. Full 10M exact values verified at both generations. No 100M/billion PITR or distributed throughput benchmark claimed.
 
 ## Authenticated recorded-time recovery benchmark
 
@@ -166,7 +166,7 @@ Executed historical and latest recorded-time restore and exact byte/count
 verification for 100k, 1M and 10M native raw records. For 10M (32-byte
 values, 4KiB pages, encrypted journal and archive), selection 0.988166 s,
 historical restore 8.583761 s, current restore 7.943447 s, peak RSS
-75,288 KiB. See [RECORDED_TIME_PITR_TEST_REPORT.md](RECORDED_TIME_PITR_TEST_REPORT.md)
+75,288 KiB. See [TEST_REPORT_DISTRIBUTED.md](TEST_REPORT_DISTRIBUTED.md#doc-recorded-time-pitr-test-report)
 for actual host, workload and caveats. 100M/1B recorded-time restore unexecuted.
 
 ## Exact primary-key range MVCC benchmark
@@ -177,7 +177,7 @@ zero conflict versus 100/800 whole-generation, 12,800 vs 1,600
 actual updates; exact data reopened and checked in both modes. At 10M
 range update stage 1.258735s, baseline 0.278746s; full range verification
 4.916507s, peak child RSS 74,796 KiB. This is conflict reduction, not
-8x throughput. See [MVCC_RANGE_TRANSACTIONS_TEST_REPORT.md](MVCC_RANGE_TRANSACTIONS_TEST_REPORT.md).
+8x throughput. See [TEST_REPORT_DISTRIBUTED.md](TEST_REPORT_DISTRIBUTED.md#doc-mvcc-range-transactions-test-report).
 
 ## Authenticated archive replica shipping benchmark
 
@@ -186,8 +186,8 @@ pre-update/latest follower restore. For 10M 32-byte values, bootstrap
 571,147,488 bytes, suffix after 100k updates 5,722,696 bytes. Local
 export/import 6.092784/3.269467s initial, 2.107852/1.961932s suffix,
 peak child RSS 75,340 KiB; both restored versions fully verified.
-Not WAN throughput or consensus. See [REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md).
+Not WAN throughput or consensus. See [TEST_REPORT_DISTRIBUTED.md](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report).
 
-Strict-PQ remote relational replica pull: actual 100k, 1M and 10,000,000 exact recovered rows; see [replica transport test report](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md) and [measured benchmark log](qa_reports/linux-replica-pull-bench.txt). Per-row relational update COW amplification is measured explicitly; no WAN or billion-record claim.
+Strict-PQ remote relational replica pull: actual 100k, 1M and 10,000,000 exact recovered rows; see [replica transport test report](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report) and [measured benchmark log](qa_reports/linux-replica-pull-bench.txt). Per-row relational update COW amplification is measured explicitly; no WAN or billion-record claim.
 
-Unindexed native/SQL point update coalescing: 1M exact same-host physical suffix 163,843,000 → 709,112 bytes; 10M historical row baseline 2,048,031,752 → 6,984,280 bytes. See [executed comparison](qa_reports/linux-batch-update-bench.txt) and [existing replica report](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md). Times scoped to observed workloads; not WAN or all-indexed throughput.
+Unindexed native/SQL point update coalescing: 1M exact same-host physical suffix 163,843,000 → 709,112 bytes; 10M historical row baseline 2,048,031,752 → 6,984,280 bytes. See [executed comparison](qa_reports/linux-batch-update-bench.txt) and [existing replica report](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report). Times scoped to observed workloads; not WAN or all-indexed throughput.

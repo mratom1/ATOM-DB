@@ -11,7 +11,7 @@ use zeroize::Zeroizing;
 
 #[path="consensus_log.rs"]
 mod replicated_log;
-pub use replicated_log::{EntryHeader,AppendAck,CommitCertificate,MAX_LOG_PAYLOAD,MAX_ENTRY_BYTES,ENTRY_HEADER_BYTES,ACK_BYTES,MAX_COMMIT_CERTIFICATE_BYTES};
+pub use replicated_log::{EntryHeader,AppendAck,CommitCertificate,CommitReceipt,COMMIT_RECEIPT_BYTES,MAX_LOG_PAYLOAD,MAX_ENTRY_BYTES,ENTRY_HEADER_BYTES,ACK_BYTES,MAX_COMMIT_CERTIFICATE_BYTES};
 use replicated_log::{entry_parts,verify_entry,sign_entry,sign_ack,seal_payload,open_payload};
 #[path="consensus_log_journal.rs"]
 mod log_journal;
@@ -451,6 +451,11 @@ impl ElectionNode{
         let b=log_journal::commit_record(next,s.checkpoint.tag,&self.key,proof)?;
         self.persist_record(b)?;Ok(self.state.checkpoint)
     }
+    #[cfg(feature="server-pq")]
+    pub(crate) fn commit_entry_receipt(&mut self,proof:&[u8])->Result<Vec<u8>>{
+        self.commit_entry(proof)?;
+        replicated_log::sign_commit_receipt(&self.membership,&self.signer,self.state()?,proof)
+    }
     /// Inspect accepted metadata and read an authenticated payload into
     /// zeroizing memory. Callers must use committed_payload before apply;
     /// this implementation deliberately does not mutate a native DB.
@@ -620,6 +625,28 @@ mod tests{
         fault("commit","before_publish",91);let a=reopen(accepted);assert!(a.committed_payload(1).is_err());drop(a);
         fault("commit","after_publish",92);let a=reopen(accepted);assert_eq!(a.state().unwrap().committed.index,1);
         assert_eq!(&*a.committed_payload(1).unwrap(),b"private crash payload");
+    }
+
+    #[cfg(feature="server-pq")]
+    #[test]
+    fn replicated_signed_commit_receipt_binds_exact_proof_and_durable_floor(){
+        let d=tempfile::tempdir().unwrap();let p=d.path();let owner=OwnerSigningKey::generate().unwrap();
+        let leader=OwnerSigningKey::generate().unwrap();let peer=OwnerSigningKey::generate().unwrap();let third=OwnerSigningKey::generate().unwrap();
+        let artifact=Membership::new([0x71;32],1,vec![member(1,&leader),member(2,&peer),member(3,&third)]).unwrap().sign(&owner).unwrap();
+        let m=VerifiedMembership::verify(&artifact,&owner.public_key().unwrap(),[0x71;32],1,digest(&artifact)).unwrap();
+        for name in ["a","b"]{let dir=p.join(name);fs::create_dir(&dir).unwrap();fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();}
+        let mut a=ElectionNode::create(p.join("a"),&[0x51;32],m.clone(),[1;16],leader,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        let mut b=ElectionNode::create(p.join("b"),&[0x52;32],m.clone(),[2;16],peer,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        a.enable_replicated_log().unwrap();b.enable_replicated_log().unwrap();
+        let (req,v)=a.start_election().unwrap();let vb=b.grant(&req).unwrap().unwrap();
+        let cert=certificate(&m,&req,&[v,vb]).unwrap();
+        let (entry,ack)=a.propose_entry(&cert,b"receipt fixture").unwrap();let back=b.append_entry(&cert,&entry).unwrap();
+        let proof=CommitCertificate::build(&m,&cert,&entry[..ENTRY_HEADER_BYTES],&[ack,back]).unwrap();
+        let receipt=b.commit_entry_receipt(&proof).unwrap();let r=CommitReceipt::verify(&m,&proof,&receipt).unwrap();
+        assert_eq!(r.node,[2;16]);assert_eq!(r.floor,b.state().unwrap().checkpoint);assert_eq!(r.committed,b.state().unwrap().committed);
+        let mut forged=receipt.clone();let end=forged.len()-1;forged[end]^=1;assert!(CommitReceipt::verify(&m,&proof,&forged).is_err());
+        let mut wrong=proof.clone();let end=wrong.len()-1;wrong[end]^=1;assert!(CommitReceipt::verify(&m,&wrong,&receipt).is_err());
+        let retry=b.commit_entry_receipt(&proof).unwrap();assert_eq!(CommitReceipt::verify(&m,&proof,&retry).unwrap(),r);
     }
 
 }

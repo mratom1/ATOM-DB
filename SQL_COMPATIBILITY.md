@@ -4,7 +4,7 @@ Current consolidated scope: CURRENT_FEATURE_MATRIX.md and REPOSITORY_AUDIT.md. F
 Independent Rust tokenizer/parser and evaluator, no existing SQL engine. `atomdb rel-create FILE.atomdb`, `atomdb sql FILE.atomdb 'SCRIPT'` or `sql-file FILE.atomdb SCRIPT_PATH`, `rel-check FILE.atomdb`. Raw v1 commands remain separate. CLI emits tab-separated values/events; output during a script is provisional until `transaction=commit`.
 
 Implemented:
-- `CREATE TABLE name (id INTEGER PRIMARY KEY, column TEXT NOT NULL, ...)`; first ID column mandatory, `INTEGER`/`UNSIGNED` primary IDs are unsigned u64; non-ID types INTEGER (i64), UNSIGNED (u64), REAL (finite f64), BOOLEAN, TEXT (UTF-8), BLOB, NULL, NOT NULL. Up to 256 non-ID columns, 128-byte ASCII identifier; case-insensitive canonical names. Explicit u64 IDs and opt-in persistent AUTOINCREMENT (see AUTO_ID.md). Separate table B+ roots, duplicate primary ID fails.
+- `CREATE TABLE name (id INTEGER PRIMARY KEY, column TEXT NOT NULL, ...)`; first ID column mandatory, `INTEGER`/`UNSIGNED` primary IDs are unsigned u64; non-ID types INTEGER (i64), UNSIGNED (u64), REAL (finite f64), BOOLEAN, TEXT (UTF-8), BLOB, NULL, NOT NULL. Up to 256 non-ID columns, 128-byte ASCII identifier; case-insensitive canonical names. Explicit u64 IDs and opt-in persistent AUTOINCREMENT (see SQL_DETAILS.md). Separate table B+ roots, duplicate primary ID fails.
 - `INSERT INTO table VALUES(id,...),(id,...)` (all columns in declared order).
 - `SELECT *`, named columns, `COUNT(*)`; optional single `WHERE id = N` (indexed point query) or column `= literal`, `LIKE 'prefix%'` (case-sensitive prefix scan), `IS NULL`; optional `ORDER BY id [ASC]`, `LIMIT N`. Other column filters may use verified secondary, composite, partial, covering or exact-token index paths when eligible; otherwise bounded streaming scans. NULL equality yields no match. Results streamed through callbacks; no unbounded result collection by engine.
 - `UPDATE table SET column=literal,... WHERE id=N`, `DELETE FROM table WHERE id=N`. Updates to `id`, missing update target and unsupported statements error. Duplicate insert errors roll back the script. Consecutive point UPDATE statements on the same unindexed table are coalesced inside one local script or explicit remote prepared batch. Each statement is still validated, authorized on remote, charged against its work budget and emits its own provisional affected-row event. Repeated IDs read the previous staged row; SELECT, savepoints, DDL and other tables form boundaries. Indexed updates retain per-row index maintenance, and failure or cancellation before commit rolls the transaction back.
@@ -46,43 +46,43 @@ CREATE INDEX and CREATE UNIQUE INDEX also support TEXT exact UTF-8 hash equality
 
 ### Bounded embedded SQL analytics
 
-Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_ANALYTICS.md](SQL_ANALYTICS.md). New analytical AST deliberately disabled for remote TLS. JOIN, DISTINCT, generalized ORDER BY, external spilling and full analytical engine remain pending.
+Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-analytics). New analytical AST deliberately disabled for remote TLS. JOIN, DISTINCT, generalized ORDER BY, external spilling and full analytical engine remain pending.
 
 ### Bounded indexed embedded INNER JOIN
 
-Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_JOIN.md](SQL_JOIN.md). New join AST is remote-denied; broader joins, aliases, arbitrary ordering, composite and distributed join planning remain pending.
+Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-join). New join AST is remote-denied; broader joins, aliases, arbitrary ordering, composite and distributed join planning remain pending.
 
 ### Bounded embedded ORDER BY / DISTINCT with encrypted spill
 
-Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_EXTERNAL_SORT.md](SQL_EXTERNAL_SORT.md) for semantics, threat limits, partial result rules and unsupported syntax. New sort AST remains remote-denied.
+Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-external-sort) for semantics, threat limits, partial result rules and unsupported syntax. New sort AST remains remote-denied.
 
 ### Composite exact tuple hash index checkpoint
 
-ATCAT006 persistent composite (2–8 ordered typed columns) unique/nonunique equality routing with exact collision-safe singleton/posting B+ trees, transactional DML and lifecycle preservation. Embedded flat typed WHERE AND (up to 16), complete-tuple planner/EXPLAIN, residual checks; remote new AND AST denied. See [COMPOSITE_HASH_INDEX.md](COMPOSITE_HASH_INDEX.md). Composite ordered range/left-prefix, covering/partial/full-text and full optimizer pending.
+ATCAT006 persistent composite (2–8 ordered typed columns) unique/nonunique equality routing with exact collision-safe singleton/posting B+ trees, transactional DML and lifecycle preservation. Embedded flat typed WHERE AND (up to 16), complete-tuple planner/EXPLAIN, residual checks; remote new AND AST denied. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-composite-hash-index). Composite ordered range/left-prefix, covering/partial/full-text and full optimizer pending.
 
 ### Partial numeric equality-predicate index checkpoint
 
-ATCAT007 persistent partial single numeric UNIQUE/nonunique B+ index with exact one-column typed equality predicate. Atomic eligibility entry/removal, conservative exact WHERE implication and named lookup, complete checks and lifecycle preservation. See [PARTIAL_NUMERIC_INDEX.md](PARTIAL_NUMERIC_INDEX.md). Broader/compound predicates, partial range planner, text/composite partial, covering/full-text pending.
+ATCAT007 persistent partial single numeric UNIQUE/nonunique B+ index with exact one-column typed equality predicate. Atomic eligibility entry/removal, conservative exact WHERE implication and named lookup, complete checks and lifecycle preservation. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-partial-numeric-index). Broader/compound predicates, partial range planner, text/composite partial, covering/full-text pending.
 
 ### Numeric UNIQUE covering index checkpoint
 
-ATCAT008 typed bounded INCLUDE payloads and actual index-only equality projection, atomic same-key covered-field updates, exact payload/table integrity check, encrypted lifecycle. Uncovered projection uses regular path. See [COVERING_NUMERIC_INDEX.md](COVERING_NUMERIC_INDEX.md). Nonunique/composite/text or partial covering, range index-only, schema alterations and full planner pending.
+ATCAT008 typed bounded INCLUDE payloads and actual index-only equality projection, atomic same-key covered-field updates, exact payload/table integrity check, encrypted lifecycle. Uncovered projection uses regular path. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-covering-numeric-index). Nonunique/composite/text or partial covering, range index-only, schema alterations and full planner pending.
 
-See [FULLTEXT_INDEX.md](FULLTEXT_INDEX.md) for the current persistent exact-token index, supported syntax, format compatibility and explicit limitations.
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-fulltext-index) for the current persistent exact-token index, supported syntax, format compatibility and explicit limitations.
 
-See [CONSTRAINTS.md](CONSTRAINTS.md) for persisted typed DEFAULT, scalar CHECK, engine enforcement, column-list INSERT and catalog compatibility.
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-constraints) for persisted typed DEFAULT, scalar CHECK, engine enforcement, column-list INSERT and catalog compatibility.
 
-For currently verified immediate unsigned foreign keys, typed DEFAULT/CHECK and column-list INSERT, see [FOREIGN_KEYS.md](FOREIGN_KEYS.md) and [CONSTRAINTS.md](CONSTRAINTS.md). The consolidated [current feature matrix](CURRENT_FEATURE_MATRIX.md) supersedes historical subset statements.
+For currently verified immediate unsigned foreign keys, typed DEFAULT/CHECK and column-list INSERT, see [SQL_DETAILS.md](SQL_DETAILS.md#doc-foreign-keys) and [SQL_DETAILS.md](SQL_DETAILS.md#doc-constraints). The consolidated [current feature matrix](CURRENT_FEATURE_MATRIX.md) supersedes historical subset statements.
 
-See [SCHEMA_RENAME.md](SCHEMA_RENAME.md) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](SCHEMA_RENAME_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-rename) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-rename-test-report).
 
-See [SCHEMA_ADD_COLUMN.md](SCHEMA_ADD_COLUMN.md) for transactional append-only column migration, canonical fill/default/CHECK, preserved index/FK metadata, bounded COW rewrite and limitations. [Actual tests and benchmark](SCHEMA_ADD_COLUMN_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-add-column) for transactional append-only column migration, canonical fill/default/CHECK, preserved index/FK metadata, bounded COW rewrite and limitations. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-add-column-test-report).
 
-See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTRICT, durable identity/name history, logical counts, ACL safety, compaction and limitations. [Actual tests and benchmark](SCHEMA_DROP_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-drop) for explicit transactional DROP TABLE RESTRICT, durable identity/name history, logical counts, ACL safety, compaction and limitations. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-drop-test-report).
 
-See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-uuid-type) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](TEST_REPORT_ENGINE.md#doc-uuid-type-test-report).
 
-See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-decimal-type) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-decimal-type-test-report).
 
 ## Local transaction savepoints
 

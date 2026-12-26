@@ -64,4 +64,4 @@ Actual smoke from sdk/dart:
     dart compile exe test/smoke.dart -o /tmp/atomdb-dart-smoke
     /tmp/atomdb-dart-smoke /absolute/path/to/libatomdb.so
 
-See DART_SDK_TEST_REPORT.md for validated platforms.
+See TEST_REPORT_SDK.md for validated platforms.

@@ -9,7 +9,7 @@ Page CRC u32 at 0, covering bytes 4..end; kind byte at 4 (1 leaf, 2 inner, 3 blo
 
 Leaf slots 24 bytes: key u64, value length u32, inline offset u32, first overflow ID u64. Entries sorted strictly ascending. Inline bytes pack backward from page end, no gaps. Values up to 512 bytes inline; larger values use overflow pages. Maximum supported value 16 MiB. Zero-length value legal. Inner slots 16 bytes: right-subtree lower fence key u64 and child page ID u64, with leftmost child stored at offset 16. A singleton inner page is legal during sorted bulk loading; all leaves share depth. Upper fence exclusive; deletion leaves empty nodes rather than merging. Blob header points to next (lower) ID, payload exactly length bytes. Chains must total declared length. All pointers to earlier pages; maximum tree depth 64.
 
-Commit: write private immutable pages; sync_data; write alternate header; sync_all; only then report success. Rollback never publishes root. A failed sync or header write is uncertain, close and reopen; not safe to retry without reconciliation. The old snapshot remains reachable until removed by a future explicitly implemented compaction. File creation directory-entry durability and power-loss behavior of actual devices are not certified. Format migration, page recycling, free-space reclamation, WAL remains pending; opt-in authenticated page backing is separately specified in LIVE_ENCRYPTION_FORMAT.md; preserve v1 test fixtures and avoid production data until compatibility is stabilized.
+Commit: write private immutable pages; sync_data; write alternate header; sync_all; only then report success. Rollback never publishes root. A failed sync or header write is uncertain, close and reopen; not safe to retry without reconciliation. The old snapshot remains reachable until removed by a future explicitly implemented compaction. File creation directory-entry durability and power-loss behavior of actual devices are not certified. Format migration, page recycling, free-space reclamation, WAL remains pending; opt-in authenticated page backing is separately specified in SECURITY_DETAILS.md; preserve v1 test fixtures and avoid production data until compatibility is stabilized.
 
 ## Logical export stream (.atomrows)
 Experimental plaintext, versioned stream (`ATOMEX01` 8-byte magic, u64 row count, u32 CRC32C of those 16 bytes). Each record: u64 key, u32 byte length, u32 CRC32C of key+length+payload, payload. Strict ascending keys, exactly declared count, no trailing bytes. Import into a newly created empty DB builds a sorted tree, publishes only after full validation; errors do not commit. Export verifies tree before streaming, CLI creates new files only. A failed import/export can leave an empty logical destination or partial stream file; never delete or overwrite source automatically. No encryption or cryptographic authenticity. Export/import to a fresh DB is a manual non-destructive copy-compaction path, not online vacuum.
@@ -26,41 +26,41 @@ Materialize private table roots before updating the catalog descriptor; append c
 Android 0.4.0 uses Bionic POSIX `flock` exclusive/nonblocking (`LOCK_EX|LOCK_NB`) and explicit unlock for local private files because Rust 1.90 std `File::try_lock` does not include Android. The Android-specific OS FFI is small, fail-closed and tested for lock conflict/release semantics on Linux; final Android device test pending. Other platforms keep std file lock. No format change to v1.
 
 ## Opt-in ATOMENC1 encrypted backing
-The unchanged logical v1/v2 format is stored in independently authenticated random-access frames. See LIVE_ENCRYPTION_FORMAT.md for physical offsets, envelope, credentials, nonce/AAD, migration and threat model. Legacy files remain readable and writable without conversion; protected files require explicit credentials and cannot silently downgrade.
+The unchanged logical v1/v2 format is stored in independently authenticated random-access frames. See SECURITY_DETAILS.md for physical offsets, envelope, credentials, nonce/AAD, migration and threat model. Legacy files remain readable and writable without conversion; protected files require explicit credentials and cannot silently downgrade.
 
 ## Indexed relational table descriptors (ATCAT003)
-Unindexed ATCAT002 descriptors retain exact previous bytes. Numeric unique indexed tables use an explicitly versioned descriptor with names, column positions, roots and entry counts. Independent persistent index B+ trees are published atomically with data/catalog roots; leaf numeric key encodes signed order or unsigned directly, value exactly 8-byte row ID. See UNIQUE_NUMERIC_INDEX.md for complete layout, compatibility and archive/compaction/recovery semantics.
+Unindexed ATCAT002 descriptors retain exact previous bytes. Numeric unique indexed tables use an explicitly versioned descriptor with names, column positions, roots and entry counts. Independent persistent index B+ trees are published atomically with data/catalog roots; leaf numeric key encodes signed order or unsigned directly, value exactly 8-byte row ID. See SQL_DETAILS.md for complete layout, compatibility and archive/compaction/recovery semantics.
 
 ## Numeric posting-index descriptors (ATCAT004)
-Mixed/nonunique index tables use distinct explicit descriptor marker ATCAT004 (ATCAT002 and unique-only ATCAT003 unchanged). Outer numeric B+ values are 16-byte posting root/count; posting B+ keys are full u64 row IDs and payload empty. See NONUNIQUE_NUMERIC_INDEX.md for exact layout, authentication and compatibility.
+Mixed/nonunique index tables use distinct explicit descriptor marker ATCAT004 (ATCAT002 and unique-only ATCAT003 unchanged). Outer numeric B+ values are 16-byte posting root/count; posting B+ keys are full u64 row IDs and payload empty. See SQL_DETAILS.md for exact layout, authentication and compatibility.
 
 ## Text equality indexed descriptor ATCAT005
-TEXT hash indexes extend existing indexed descriptor with key kind; native v2 and older ATCAT002/003/004 retain exact formats. BLAKE2b-512 truncated routing, inline singleton full row ID and separate persistent collision/duplicate posting B+ trees. Exact row UTF-8 byte verification; no ordered text index. See TEXT_EQUALITY_INDEX.md for format and lifecycle.
+TEXT hash indexes extend existing indexed descriptor with key kind; native v2 and older ATCAT002/003/004 retain exact formats. BLAKE2b-512 truncated routing, inline singleton full row ID and separate persistent collision/duplicate posting B+ trees. Exact row UTF-8 byte verification; no ordered text index. See SQL_DETAILS.md for format and lifecycle.
 
 ### Composite exact tuple hash index checkpoint
 
-ATCAT006 persistent composite (2–8 ordered typed columns) unique/nonunique equality routing with exact collision-safe singleton/posting B+ trees, transactional DML and lifecycle preservation. Embedded flat typed WHERE AND (up to 16), complete-tuple planner/EXPLAIN, residual checks; remote new AND AST denied. See [COMPOSITE_HASH_INDEX.md](COMPOSITE_HASH_INDEX.md). Composite ordered range/left-prefix, covering/partial/full-text and full optimizer pending.
+ATCAT006 persistent composite (2–8 ordered typed columns) unique/nonunique equality routing with exact collision-safe singleton/posting B+ trees, transactional DML and lifecycle preservation. Embedded flat typed WHERE AND (up to 16), complete-tuple planner/EXPLAIN, residual checks; remote new AND AST denied. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-composite-hash-index). Composite ordered range/left-prefix, covering/partial/full-text and full optimizer pending.
 
 ### Partial numeric equality-predicate index checkpoint
 
-ATCAT007 persistent partial single numeric UNIQUE/nonunique B+ index with exact one-column typed equality predicate. Atomic eligibility entry/removal, conservative exact WHERE implication and named lookup, complete checks and lifecycle preservation. See [PARTIAL_NUMERIC_INDEX.md](PARTIAL_NUMERIC_INDEX.md). Broader/compound predicates, partial range planner, text/composite partial, covering/full-text pending.
+ATCAT007 persistent partial single numeric UNIQUE/nonunique B+ index with exact one-column typed equality predicate. Atomic eligibility entry/removal, conservative exact WHERE implication and named lookup, complete checks and lifecycle preservation. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-partial-numeric-index). Broader/compound predicates, partial range planner, text/composite partial, covering/full-text pending.
 
 ### Numeric UNIQUE covering index checkpoint
 
-ATCAT008 typed bounded INCLUDE payloads and actual index-only equality projection, atomic same-key covered-field updates, exact payload/table integrity check, encrypted lifecycle. Uncovered projection uses regular path. See [COVERING_NUMERIC_INDEX.md](COVERING_NUMERIC_INDEX.md). Nonunique/composite/text or partial covering, range index-only, schema alterations and full planner pending.
+ATCAT008 typed bounded INCLUDE payloads and actual index-only equality projection, atomic same-key covered-field updates, exact payload/table integrity check, encrypted lifecycle. Uncovered projection uses regular path. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-covering-numeric-index). Nonunique/composite/text or partial covering, range index-only, schema alterations and full planner pending.
 
-See [FULLTEXT_INDEX.md](FULLTEXT_INDEX.md) for the current persistent exact-token index, supported syntax, format compatibility and explicit limitations.
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-fulltext-index) for the current persistent exact-token index, supported syntax, format compatibility and explicit limitations.
 
-See [CONSTRAINTS.md](CONSTRAINTS.md) for persisted typed DEFAULT, scalar CHECK, engine enforcement, column-list INSERT and catalog compatibility.
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-constraints) for persisted typed DEFAULT, scalar CHECK, engine enforcement, column-list INSERT and catalog compatibility.
 
-See [FOREIGN_KEYS.md](FOREIGN_KEYS.md) for the ATCAT011 immediate unsigned foreign keys, bidirectional dependency metadata, RESTRICT semantics, and remote ACL requirements. Composite/self/cascade/deferred and ALTER/DROP support remain pending.
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-foreign-keys) for the ATCAT011 immediate unsigned foreign keys, bidirectional dependency metadata, RESTRICT semantics, and remote ACL requirements. Composite/self/cascade/deferred and ALTER/DROP support remain pending.
 
-See [SCHEMA_RENAME.md](SCHEMA_RENAME.md) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](SCHEMA_RENAME_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-rename) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-rename-test-report).
 
-See [SCHEMA_ADD_COLUMN.md](SCHEMA_ADD_COLUMN.md) for transactional append-only column migration, canonical fill/default/CHECK, preserved index/FK metadata, bounded COW rewrite and limitations. [Actual tests and benchmark](SCHEMA_ADD_COLUMN_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-add-column) for transactional append-only column migration, canonical fill/default/CHECK, preserved index/FK metadata, bounded COW rewrite and limitations. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-add-column-test-report).
 
-See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTRICT, durable identity/name history, logical counts, ACL safety, compaction and limitations. [Actual tests and benchmark](SCHEMA_DROP_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-schema-drop) for explicit transactional DROP TABLE RESTRICT, durable identity/name history, logical counts, ACL safety, compaction and limitations. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-schema-drop-test-report).
 
-See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-uuid-type) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](TEST_REPORT_ENGINE.md#doc-uuid-type-test-report).
 
-See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+See [SQL_DETAILS.md](SQL_DETAILS.md#doc-decimal-type) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](TEST_REPORT_ENGINE.md#doc-decimal-type-test-report).

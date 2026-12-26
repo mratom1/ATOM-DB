@@ -21,7 +21,7 @@ Distribute the exact target binary and `include/atomdb.h` together:
 | iOS | aarch64-apple-ios / aarch64-apple-ios-sim / x86_64-apple-ios | static libatomdb.a per device/simulator target |
 
 This is a packaging layout, not a claim that every binary has been built or
-runtime validated. See NATIVE_ABI_TEST_REPORT.md for exact evidence. Do not mix
+runtime validated. See TEST_REPORT_SDK.md for exact evidence. Do not mix
 architecture artifacts or device/simulator binaries. The Android file is a
 native library, not a Java JNI wrapper or AAR. Flutter can access the C ABI
 with dart:ffi; no tested Dart wrapper is included yet. iOS integrate the
