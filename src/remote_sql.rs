@@ -39,6 +39,7 @@ fn value_encode(out:&mut Vec<u8>,v:&Value,max:usize)->Result<()>{
         Value::Date(b)=>{append(out,&[9],max)?;append(out,b.as_bytes(),max)},
         Value::Time(b)=>{append(out,&[10],max)?;append(out,b.as_bytes(),max)},
         Value::Timestamp(b)=>{append(out,&[11],max)?;append(out,b.as_bytes(),max)},
+        Value::Json(j)=>{append(out,&[12],max)?;field(out,j.as_bytes(),max)},
     }
 }
 fn field(out:&mut Vec<u8>,b:&[u8],max:usize)->Result<()>{
@@ -70,6 +71,7 @@ fn value_decode(b:&mut &[u8],max:usize)->Result<Value>{
         9=>Ok(Value::Date(crate::relational::Date::from_bytes(take(b,4)?.try_into().unwrap())?)),
         10=>Ok(Value::Time(crate::relational::Time::from_bytes(take(b,8)?.try_into().unwrap())?)),
         11=>Ok(Value::Timestamp(crate::relational::Timestamp::from_bytes(take(b,8)?.try_into().unwrap())?)),
+        12=>{let n=u32v(b)?as usize;if n>max||n>crate::relational::MAX_JSON_BYTES{return Err(Error::Invalid("remote JSON limit"));}let data=take(b,n)?;Ok(Value::Json(crate::relational::Json::parse(std::str::from_utf8(data).map_err(|_|Error::Invalid("remote JSON UTF8"))?)?))},
         _=>Err(Error::Invalid("remote SQL type tag")),
     }
 }

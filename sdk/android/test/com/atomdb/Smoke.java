@@ -76,6 +76,13 @@ public final class Smoke {
                 List<Event> temporal=new ArrayList<>();expect(db.sql("SELECT day,clock,stamp FROM words",null,e->{temporal.add(e);return true;}),"temporal select");
                 Value[] tv=temporal.stream().filter(e->e.kind==ROW).findFirst().orElseThrow().values;
                 expect(tv[0].asDateDays()==-1&&tv[1].asTimeMicros()==86399999999L&&tv[2].asTimestampMicros()==-1,"signed temporal exact");
+                String rawJson="{\"မြန်မာ\":\"စာ\",\"n\":123456789012345678901234567890.0}";
+                expect(db.sql("ALTER TABLE words ADD COLUMN doc JSON",null,null),"JSON column");
+                expect(db.sql("UPDATE words SET doc=? WHERE id=?",new Value[]{Value.json(rawJson),Value.unsigned(max)},null),"JSON bind");
+                List<Event> docs=new ArrayList<>();
+                expect(db.sql("SELECT doc FROM words",null,e->{docs.add(e);return true;}),"JSON select");
+                expect(docs.stream().filter(e->e.kind==ROW).findFirst().orElseThrow().values[0].asJson().equals(rawJson),"exact JSON");
+
 
 
 

@@ -68,7 +68,7 @@ fn check(a:&Analytics,schema:&Schema)->Result<Checked>{
     }else{None};
     Ok(Checked{group,specs,outputs,names,having,descending:a.order.as_ref().is_some_and(|x|x.1)})
 }
-fn tag(v:&Value)->u8{match v{Value::Null=>0,Value::Integer(_)=>1,Value::Unsigned(_)=>2,Value::Real(_)=>3,Value::Boolean(_)=>4,Value::Text(_)=>5,Value::Blob(_)=>6,Value::Uuid(_)=>7,Value::Decimal(_)=>8,Value::Date(_)=>9,Value::Time(_)=>10,Value::Timestamp(_)=>11}}
+fn tag(v:&Value)->u8{match v{Value::Null=>0,Value::Integer(_)=>1,Value::Unsigned(_)=>2,Value::Real(_)=>3,Value::Boolean(_)=>4,Value::Text(_)=>5,Value::Blob(_)=>6,Value::Uuid(_)=>7,Value::Decimal(_)=>8,Value::Date(_)=>9,Value::Time(_)=>10,Value::Timestamp(_)=>11,Value::Json(_)=>12}}
 pub(super) fn cmp(a:&Value,b:&Value)->Ordering{
     match (a,b){
         (Value::Integer(a),Value::Integer(b))=>a.cmp(b),
@@ -82,6 +82,7 @@ pub(super) fn cmp(a:&Value,b:&Value)->Ordering{
         (Value::Date(a),Value::Date(b))=>a.cmp(b),
         (Value::Time(a),Value::Time(b))=>a.cmp(b),
         (Value::Timestamp(a),Value::Timestamp(b))=>a.cmp(b),
+        (Value::Json(a),Value::Json(b))=>a.cmp(b),
         _=>tag(a).cmp(&tag(b)),
     }
 }
@@ -90,7 +91,7 @@ impl PartialEq for Key{fn eq(&self,o:&Self)->bool{cmp(&self.0,&o.0)==Ordering::E
 impl Eq for Key{}
 impl PartialOrd for Key{fn partial_cmp(&self,o:&Self)->Option<Ordering>{Some(self.cmp(o))}}
 impl Ord for Key{fn cmp(&self,o:&Self)->Ordering{cmp(&self.0,&o.0)}}
-fn payload(v:&Value)->usize{match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>0}}
+fn payload(v:&Value)->usize{match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>0}}
 fn charge(bytes:&mut usize,n:usize)->Result<()>{
     *bytes=bytes.checked_add(n).ok_or(Error::Invalid("aggregation memory overflow"))?;
     if *bytes>MAX_STATE_BYTES{return Err(Error::Invalid("aggregation memory budget exceeded"));}Ok(())

@@ -77,6 +77,7 @@ pub enum Type {
     Date,
     Time,
     Timestamp,
+    Json,
 }
 impl Type {
     pub(crate) fn is_ordered_key(self)->bool{matches!(self,Self::Integer|Self::Unsigned|Self::Date|Self::Time|Self::Timestamp)}
@@ -93,6 +94,7 @@ impl Type {
             Self::Date => 9,
             Self::Time => 10,
             Self::Timestamp => 11,
+            Self::Json => 12,
         }
     }
     fn from_tag(t: u8) -> Result<Self> {
@@ -108,6 +110,7 @@ impl Type {
             9 => Ok(Self::Date),
             10 => Ok(Self::Time),
             11 => Ok(Self::Timestamp),
+            12 => Ok(Self::Json),
             _ => Err(Error::Corrupt("unknown column type")),
         }
     }
@@ -126,6 +129,7 @@ pub enum Value {
     Date(Date),
     Time(Time),
     Timestamp(Timestamp),
+    Json(Json),
 }
 #[path="uuid_type.rs"] mod uuid_type;
 pub use uuid_type::{parse_uuid,format_uuid};
@@ -134,6 +138,9 @@ pub use decimal_type::Decimal;
 pub(crate) use decimal_type::DecimalAccumulator;
 #[path="temporal_type.rs"] mod temporal_type;
 pub use temporal_type::{Date,Time,Timestamp};
+#[path="json_type.rs"]
+mod json_type;
+pub use json_type::{Json,MAX_JSON_BYTES};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Column {
     pub name: String,
@@ -271,7 +278,7 @@ fn make_predicate(columns:&[Column],column:u16,mut value:Value)->Result<IndexPre
     let ty=columns.get(column as usize).ok_or(Error::Invalid("partial predicate column"))?.data_type;
     if matches!(value,Value::Null)||!typed_component(&value,ty){return Err(Error::Invalid("partial predicate requires nonnull exact typed value"));}
     if let Value::Real(v)=&mut value{if !v.is_finite(){return Err(Error::Invalid("nonfinite partial predicate"));}if *v==0.{*v=0.;}}
-    if match &value{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),_=>0}>MAX_PREDICATE_BYTES{return Err(Error::Invalid("partial predicate bytes"));}
+    if match &value{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),_=>0}>MAX_PREDICATE_BYTES{return Err(Error::Invalid("partial predicate bytes"));}
     let p=IndexPredicate{column,value};predicate_bytes(columns,&p)?;Ok(p)
 }
 fn predicate_bytes(columns:&[Column],p:&IndexPredicate)->Result<Vec<u8>>{
@@ -467,7 +474,7 @@ fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Resu
                 match key_kind{
                     IndexKeyKind::Numeric=>parts.len()==1&&columns.get(column as usize).is_some_and(|c|c.data_type.is_ordered_key()),
                     IndexKeyKind::TextHash=>parts.len()==1&&columns.get(column as usize).is_some_and(|c|c.data_type==Type::Text),
-                    IndexKeyKind::CompositeHash=>parts.len()>=2||(parts.len()==1&&columns.get(column as usize).is_some_and(|c|matches!(c.data_type,Type::Uuid|Type::Decimal))),
+                    IndexKeyKind::CompositeHash=>parts.len()>=2||(parts.len()==1&&columns.get(column as usize).is_some_and(|c|matches!(c.data_type,Type::Uuid|Type::Decimal|Type::Json))),
                     IndexKeyKind::FullTextHash=>parts.len()==1&&!unique&&columns.get(column as usize).is_some_and(|c|c.data_type==Type::Text),
                 };
             let predicate=if partial{
@@ -567,6 +574,11 @@ fn encode_row(schema: &Schema, values: &[Value]) -> Result<Vec<u8>> {
             (Type::Date,Value::Date(value))=>b.extend_from_slice(value.as_bytes()),
             (Type::Time,Value::Time(value))=>b.extend_from_slice(value.as_bytes()),
             (Type::Timestamp,Value::Timestamp(value))=>b.extend_from_slice(value.as_bytes()),
+            (Type::Json,Value::Json(value))=>{
+                let n=value.as_bytes().len();
+                if n>MAX_JSON_BYTES||b.len().checked_add(4+n).is_none_or(|n|n>MAX_VALUE){return Err(Error::Invalid("row JSON byte limit"));}
+                b.extend_from_slice(&(n as u32).to_le_bytes());b.extend_from_slice(value.as_bytes());
+            },
             (Type::Blob, Value::Blob(s)) => {
                 if s.len() > MAX_VALUE
                     || b.len()
@@ -616,6 +628,7 @@ pub(crate) fn decode_row(schema: &Schema, id: u64, mut b: &[u8]) -> Result<Row> 
                 Type::Date=>Value::Date(Date::from_bytes(take(&mut b,4)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid stored date"))?),
                 Type::Time=>Value::Time(Time::from_bytes(take(&mut b,8)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid stored time"))?),
                 Type::Timestamp=>Value::Timestamp(Timestamp::from_bytes(take(&mut b,8)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid stored timestamp"))?),
+                Type::Json=>{let n=get_u32(&mut b)? as usize;if n>MAX_JSON_BYTES{return Err(Error::Corrupt("stored JSON byte limit"));}let raw=take(&mut b,n)?;Value::Json(Json::parse(std::str::from_utf8(raw).map_err(|_|Error::Corrupt("stored JSON UTF8"))?).map_err(|_|Error::Corrupt("invalid stored JSON"))?)},
                 Type::Text | Type::Blob => {
                     let n = get_u32(&mut b)? as usize;
                     if n > MAX_VALUE {
@@ -1575,7 +1588,7 @@ fn cover_schema(t:&TableInfo,i:&IndexInfo)->Result<Schema>{
 fn cover_payload(t:&TableInfo,i:&IndexInfo,row:&Row)->Result<Vec<u8>>{
     let schema=cover_schema(t,i)?;
     let estimate=i.included.iter().try_fold(64usize,|sum,c|{
-        let v=&row.values[*c as usize];let n=match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>8};
+        let v=&row.values[*c as usize];let n=match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>8};
         sum.checked_add(n).and_then(|n|n.checked_add(16)).ok_or(Error::Invalid("covering payload overflow"))
     })?;
     if estimate>MAX_COVER_BYTES{return Err(Error::Invalid("covering payload exceeds 64 KiB"));}
@@ -1856,31 +1869,53 @@ impl RelTx<'_>{
     fn build_unique(&mut self,t:&TableInfo,i:&mut UniqueIndex)->Result<()>{
         let cat=self.tx.m;
         i.root=0;i.entries=0;i.distinct_values=0;
-        // Stable source snapshot and bounded authenticated external sorting.
-        // Pack sorted distinct keys once rather than repeatedly updating pages.
-        let mut sorter=crate::sql::IndexPairSorter::new();
+        // Preflight the stable source in bounded key batches. Monotonic input
+        // bypasses external sorting, with no speculative page writes.
+        let mut monotonic=true;
+        let mut prior=None;
         let mut next=Some(0);
-        while let Some(start)=next{
+        'preflight:while let Some(start)=next{
             let(keys,following)=row_key_batch(self.tx.db,cat,t,i,start)?;
-            for(key,id)in keys{sorter.push(key,id)?;}
+            for(key,_)in keys{
+                if prior==Some(key){return Err(Error::Exists);}
+                if prior.is_some_and(|k|k>key){monotonic=false;break 'preflight;}
+                prior=Some(key);
+            }
             next=following;
         }
         self.tx.m=index_meta(cat,i);
         let mut builder=crate::PackedBuilder::new();
         let mut last=None;
-        sorter.finish(|key,id|{
+        let mut push=|tx:&mut crate::Tx<'_>,key:u64,id:u64|->Result<()>{
             if last==Some(key){return Err(Error::Exists);}
             if last.is_some_and(|k|k>key){return Err(Error::Corrupt("unordered unique index build"));}
             last=Some(key);
             if i.included.is_empty(){
-                builder.push(&mut self.tx,key,&id.to_le_bytes())?;
+                builder.push(tx,key,&id.to_le_bytes())?;
             }else{
-                let raw=self.tx.db.get_at(table_meta(cat,t),id)?.ok_or(Error::Corrupt("covering build row missing"))?;
+                let raw=tx.db.get_at(table_meta(cat,t),id)?.ok_or(Error::Corrupt("covering build row missing"))?;
                 let row=decode_checked_row(t,id,&raw)?;
-                builder.push(&mut self.tx,key,&cover_payload(t,i,&row)?)?;
+                builder.push(tx,key,&cover_payload(t,i,&row)?)?;
             }
             Ok(())
-        })?;
+        };
+        if monotonic{
+            let mut next=Some(0);
+            while let Some(start)=next{
+                let(keys,following)=row_key_batch(self.tx.db,cat,t,i,start)?;
+                for(key,id)in keys{push(&mut self.tx,key,id)?;}
+                next=following;
+            }
+        }else{
+            let mut sorter=crate::sql::IndexPairSorter::new();
+            let mut next=Some(0);
+            while let Some(start)=next{
+                let(keys,following)=row_key_batch(self.tx.db,cat,t,i,start)?;
+                for(key,id)in keys{sorter.push(key,id)?;}
+                next=following;
+            }
+            sorter.finish(|key,id|push(&mut self.tx,key,id))?;
+        }
         i.entries=builder.finish(&mut self.tx)?;
         self.tx.flush_staged()?;
         i.root=self.tx.m.root;i.distinct_values=i.entries;
@@ -1899,7 +1934,7 @@ impl RelTx<'_>{
             let name=ident(name)?;
             let mut t=self.find(table)?;
             let col=t.schema.column_index(column)?;
-            let key_kind=match t.schema.columns[col].data_type{ty if ty.is_ordered_key()=>IndexKeyKind::Numeric,Type::Text=>IndexKeyKind::TextHash,Type::Uuid|Type::Decimal=>IndexKeyKind::CompositeHash,_=>return Err(Error::Invalid("indexes currently require INTEGER/UNSIGNED/TEXT/UUID/DECIMAL/DATE/TIME/TIMESTAMP"))};
+            let key_kind=match t.schema.columns[col].data_type{ty if ty.is_ordered_key()=>IndexKeyKind::Numeric,Type::Text=>IndexKeyKind::TextHash,Type::Uuid|Type::Decimal|Type::Json=>IndexKeyKind::CompositeHash,_=>return Err(Error::Invalid("indexes currently require INTEGER/UNSIGNED/TEXT/UUID/DECIMAL/DATE/TIME/TIMESTAMP/JSON"))};
             if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.key_kind!=IndexKeyKind::FullTextHash&&i.predicate.is_none()&&i.included.is_empty()&&i.columns==[col as u16])||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
             let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate:None,included:vec![],entries:0,distinct_values:0,unique,key_kind,root:0};
             if key_kind!=IndexKeyKind::Numeric{self.build_text(&t,&mut i)?;}
@@ -2202,7 +2237,7 @@ fn covering_projection(db:&mut Db,m:Meta,t:&TableInfo,index:&str,key_value:&Valu
     // Actual index-only read: no table_meta/get_at on the row tree.
     let row=cover_decode(t,i,&bytes)?;
     let payload=positions.iter().try_fold(64usize,|n,pos|{
-        let len=match pos{Some(p)if *p!=usize::MAX=>match &row.values[*p]{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>8},_=>8};
+        let len=match pos{Some(p)if *p!=usize::MAX=>match &row.values[*p]{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>8},_=>8};
         n.checked_add(len).and_then(|n|n.checked_add(64)).ok_or(Error::Invalid("covering result size overflow"))
     })?;
     if payload>1024*1024{return Err(Error::Invalid("covering projected result exceeds 1 MiB"));}
@@ -2378,7 +2413,7 @@ fn scan_text_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,value:&Value,visi
     scan_hash_index(db,m,t,i,&[value],visit)
 }
 fn typed_component(v:&Value,ty:Type)->bool{
-    matches!((v,ty),(Value::Null,_)|(Value::Integer(_),Type::Integer)|(Value::Unsigned(_),Type::Unsigned)|(Value::Real(_),Type::Real)|(Value::Boolean(_),Type::Boolean)|(Value::Text(_),Type::Text)|(Value::Blob(_),Type::Blob)|(Value::Uuid(_),Type::Uuid)|(Value::Decimal(_),Type::Decimal)|(Value::Date(_),Type::Date)|(Value::Time(_),Type::Time)|(Value::Timestamp(_),Type::Timestamp))
+    matches!((v,ty),(Value::Null,_)|(Value::Integer(_),Type::Integer)|(Value::Unsigned(_),Type::Unsigned)|(Value::Real(_),Type::Real)|(Value::Boolean(_),Type::Boolean)|(Value::Text(_),Type::Text)|(Value::Blob(_),Type::Blob)|(Value::Uuid(_),Type::Uuid)|(Value::Decimal(_),Type::Decimal)|(Value::Date(_),Type::Date)|(Value::Time(_),Type::Time)|(Value::Timestamp(_),Type::Timestamp)|(Value::Json(_),Type::Json))
 }
 fn tuple_hash<'a>(values:impl Iterator<Item=&'a Value>)->Result<Option<u64>>{
     use blake2::{Blake2b512,Digest};
@@ -2400,6 +2435,7 @@ fn tuple_hash<'a>(values:impl Iterator<Item=&'a Value>)->Result<Option<u64>>{
             Value::Date(x)=>{h.update([9]);h.update(x.as_bytes());},
             Value::Time(x)=>{h.update([10]);h.update(x.as_bytes());},
             Value::Timestamp(x)=>{h.update([11]);h.update(x.as_bytes());},
+            Value::Json(x)=>{h.update([12]);h.update((x.as_bytes().len()as u64).to_le_bytes());h.update(x.as_bytes());},
         }
     }
     h.update([n]);let digest=h.finalize();let full=u64::from_le_bytes(digest[..8].try_into().unwrap());
@@ -2465,7 +2501,7 @@ fn scan_composite(db:&mut Db,m:Meta,t:&TableInfo,index:&str,values:&[Value],visi
     let name=ident(index)?;
     let i=t.indexes.iter().find(|i|i.key_kind==IndexKeyKind::CompositeHash&&i.name==name).ok_or(Error::Invalid("composite index not found"))?;
     if values.len()!=i.columns.len()||values.len()>MAX_COMPOSITE{return Err(Error::Invalid("composite index tuple arity mismatch"));}
-    let bytes=values.iter().try_fold(0usize,|n,v|n.checked_add(match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>8}).ok_or(Error::Invalid("composite key bytes overflow")))?;
+    let bytes=values.iter().try_fold(0usize,|n,v|n.checked_add(match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>8}).ok_or(Error::Invalid("composite key bytes overflow")))?;
     if bytes>MAX_VALUE{return Err(Error::Invalid("composite key byte limit"));}
     let expected=values.iter().collect::<Vec<_>>();scan_hash_index(db,m,t,i,&expected,visit)
 }

@@ -84,3 +84,31 @@ fn indexed_encrypted_backup_compaction_recovery_preserve_index_metadata_and_rows
     assert_eq!(r.lookup_unique("t","number",&Value::Unsigned(70)).unwrap().unwrap().id,1);
     assert!(r.lookup_unique("t","number",&Value::Unsigned(77)).unwrap().is_none());
 }
+
+#[test]
+fn monotonic_and_unsorted_unique_across_batches_and_duplicate_rollback(){
+    let d=tempfile::tempdir().unwrap();
+    let mut db=RelDb::create_encrypted(d.path().join("pack.atomdb"),4096,b"fixture",None).unwrap();
+    script(&mut db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY, a UNSIGNED, b UNSIGNED, label TEXT);");
+    let n=8192u64;
+    let mut tx=db.transaction().unwrap();
+    tx.bulk_insert_sorted("t",(0..n).map(|id| Ok(Row{id,values:vec![Value::Unsigned(id),Value::Unsigned((id*8191)%n),Value::Text(format!("row-{id}"))]}))).unwrap();
+    tx.commit().unwrap();
+    // Ascending keys (direct packed path), descending keys (authenticated sort).
+    script(&mut db,"CREATE UNIQUE INDEX ix_a ON t(a); CREATE UNIQUE INDEX ix_b ON t(b) INCLUDE(label);");
+    assert_eq!(db.check().unwrap(),(1,n));
+    assert_eq!(rows(&mut db,"SELECT id FROM t WHERE a=1024"),vec![vec![Value::Unsigned(1024)]]);
+    assert_eq!(rows(&mut db,"SELECT label FROM t WHERE b=1"),vec![vec![Value::Text("row-8191".into())]]);
+    script(&mut db,"DROP INDEX ix_a; DROP INDEX ix_b; UPDATE t SET a=1023 WHERE id=1024;");
+    let g=db.stats().unwrap().generation;
+    assert!(execute_script(&mut db,"CREATE UNIQUE INDEX ix_a ON t(a)",|_|Ok(())).is_err());
+    assert_eq!(db.stats().unwrap().generation,g);
+    assert!(db.table("t").unwrap().indexes.is_empty());
+    // Non-adjacent duplicate after the unsorted fallback.
+    script(&mut db,"UPDATE t SET b=0 WHERE id=8191;");
+    let g=db.stats().unwrap().generation;
+    assert!(execute_script(&mut db,"CREATE UNIQUE INDEX ix_b ON t(b) INCLUDE(label)",|_|Ok(())).is_err());
+    assert_eq!(db.stats().unwrap().generation,g);
+    assert!(db.table("t").unwrap().indexes.is_empty());
+    assert_eq!(db.check().unwrap(),(1,n));
+}

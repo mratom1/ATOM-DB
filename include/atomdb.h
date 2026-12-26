@@ -14,7 +14,7 @@ enum atomdb_status { ATOMDB_OK=0, ATOMDB_NOT_FOUND=1, ATOMDB_INVALID=2,
  ATOMDB_PANIC=7, ATOMDB_CANCELLED=8, ATOMDB_POISONED=9 };
 enum atomdb_open_flags { ATOMDB_CREATE=1, ATOMDB_RELATIONAL=2, ATOMDB_ENCRYPTED=4 };
 enum atomdb_tag { ATOMDB_NULL=0, ATOMDB_INTEGER=1, ATOMDB_UNSIGNED=2,
- ATOMDB_REAL=3, ATOMDB_BOOLEAN=4, ATOMDB_TEXT=5, ATOMDB_BLOB=6, ATOMDB_UUID=7, ATOMDB_DECIMAL=8, ATOMDB_DATE=9, ATOMDB_TIME=10, ATOMDB_TIMESTAMP=11 };
+ ATOMDB_REAL=3, ATOMDB_BOOLEAN=4, ATOMDB_TEXT=5, ATOMDB_BLOB=6, ATOMDB_UUID=7, ATOMDB_DECIMAL=8, ATOMDB_DATE=9, ATOMDB_TIME=10, ATOMDB_TIMESTAMP=11, ATOMDB_JSON=12 };
 enum atomdb_event_kind { ATOMDB_COLUMNS=1, ATOMDB_ROW=2, ATOMDB_AFFECTED=3, ATOMDB_TRANSACTION=4 };
 typedef uint64_t atomdb_handle;
 typedef struct atomdb_value {
@@ -68,6 +68,8 @@ int32_t atomdb_sql_v2(atomdb_handle handle,const uint8_t *sql_text,size_t sql_le
 /* DATE integer=days since Unix epoch; TIME unsigned=us since midnight;
  * TIMESTAMP integer=UTC us since Unix epoch. */
 #define ATOMDB_TEMPORAL_TYPES UINT64_C(0xfff)
+/* JSON bytes are exact validated UTF-8 document text, not a C string. */
+#define ATOMDB_JSON_TYPES UINT64_C(0x1fff)
 int32_t atomdb_sql_with_types(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
  const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,
  atomdb_sql_callback callback,void *user);

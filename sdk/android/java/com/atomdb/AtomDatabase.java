@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets;
 
 /** Synchronous native ATOM DB embedded binding. Close explicitly. */
 public final class AtomDatabase implements AutoCloseable {
-    public static final int NULL=0, INTEGER=1, UNSIGNED=2, REAL=3, BOOLEAN=4, TEXT=5, BLOB=6, UUID=7, DECIMAL=8, DATE=9, TIME=10, TIMESTAMP=11;
+    public static final int NULL=0, INTEGER=1, UNSIGNED=2, REAL=3, BOOLEAN=4, TEXT=5, BLOB=6, UUID=7, DECIMAL=8, DATE=9, TIME=10, TIMESTAMP=11, JSON=12;
     public static final int COLUMNS=1, ROW=2, AFFECTED=3, TRANSACTION=4;
     private static final BigInteger U64_MAX=BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
     static {
@@ -40,6 +40,8 @@ public final class AtomDatabase implements AutoCloseable {
         public static Value real(double n){if(Double.isNaN(n)||Double.isInfinite(n))throw new IllegalArgumentException("nonfinite real");return new Value(REAL,0,n,null);}
         public static Value bool(boolean n){return new Value(BOOLEAN,n?1:0,0,null);}
         public static Value text(String s){return new Value(TEXT,0,0,utf8(s));}
+        public static Value json(String raw){return new Value(JSON,0,0,utf8(raw));}
+        public String asJson(){if(tag!=JSON)throw new IllegalStateException("not JSON");return decode(bytes);}
         public static Value blob(byte[] b){return new Value(BLOB,0,0,b.clone());}
         public static Value uuid(byte[] b){if(b==null||b.length!=16)throw new IllegalArgumentException("UUID requires 16 bytes");return new Value(UUID,0,0,b.clone());}
         public byte[] asUuid(){if(tag!=UUID||bytes==null||bytes.length!=16)throw new IllegalStateException("not UUID");return bytes.clone();}

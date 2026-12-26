@@ -34,6 +34,11 @@ static int32_t temporal_cb(void *u,const atomdb_event *e){
  if(e->kind==ATOMDB_ROW){assert(e->count==3&&e->values[0].tag==ATOMDB_DATE&&e->values[0].integer==-1&&e->values[1].tag==ATOMDB_TIME&&e->values[1].unsigned_value==UINT64_C(86399999999)&&e->values[2].tag==ATOMDB_TIMESTAMP&&e->values[2].integer==-1);temporal_rows++;}
  return 0;
 }
+static unsigned json_rows;
+static const char json_fixture[]="{\"မြန်မာ\":\"စာ\",\"n\":123456789012345678901234567890.0,\"n\":2}";
+static int32_t json_cb(void *u,const atomdb_event *e){
+ (void)u;if(e->kind==ATOMDB_ROW){assert(e->count==1&&e->values[0].tag==ATOMDB_JSON&&e->values[0].len==sizeof(json_fixture)-1&&!memcmp(e->values[0].bytes,json_fixture,sizeof(json_fixture)-1));json_rows++;}return 0;
+}
 static int32_t cancel(void *u,const atomdb_event *e){(void)u;return e->kind==ATOMDB_AFFECTED;}
 static void ok(int32_t rc){if(rc){uint8_t buf[512];atomdb_last_error(buf,sizeof(buf));fprintf(stderr,"%d: %s\n",rc,buf);assert(!rc);}}
 int main(int argc,char **argv){
@@ -68,6 +73,12 @@ int main(int argc,char **argv){
  assert(atomdb_sql_with_types(h,B("UPDATE words SET day=?,clock=?,stamp=? WHERE id=18446744073709551615"),tv,3,ATOMDB_DECIMAL_TYPES,NULL,NULL)==ATOMDB_INVALID);
  ok(atomdb_sql_with_types(h,B("UPDATE words SET day=?,clock=?,stamp=? WHERE id=18446744073709551615"),tv,3,ATOMDB_TEMPORAL_TYPES,NULL,NULL));
  ok(atomdb_sql_with_types(h,B("SELECT day,clock,stamp FROM words"),NULL,0,ATOMDB_TEMPORAL_TYPES,temporal_cb,NULL));assert(temporal_rows==1);
+ ok(atomdb_sql_with_types(h,B("ALTER TABLE words ADD COLUMN doc JSON"),NULL,0,ATOMDB_JSON_TYPES,NULL,NULL));
+ atomdb_value jv={.tag=ATOMDB_JSON,.bytes=(const uint8_t*)json_fixture,.len=sizeof(json_fixture)-1};
+ assert(atomdb_sql_with_types(h,B("UPDATE words SET doc=? WHERE id=18446744073709551615"),&jv,1,ATOMDB_TEMPORAL_TYPES,NULL,NULL)==ATOMDB_INVALID);
+ ok(atomdb_sql_with_types(h,B("UPDATE words SET doc=? WHERE id=18446744073709551615"),&jv,1,ATOMDB_JSON_TYPES,NULL,NULL));
+ assert(atomdb_sql_with_types(h,B("SELECT doc FROM words"),NULL,0,ATOMDB_TEMPORAL_TYPES,json_cb,NULL)==ATOMDB_INVALID);
+ ok(atomdb_sql_with_types(h,B("SELECT doc FROM words"),NULL,0,ATOMDB_JSON_TYPES,json_cb,NULL));assert(json_rows==1);
  ok(atomdb_check(h,&t,&r)); assert(t==1&&r==1);ok(atomdb_close(h));
  puts("C ABI smoke passed");return 0;
 }

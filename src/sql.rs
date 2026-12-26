@@ -129,6 +129,7 @@ impl Literal {
             (Self::Text(s),Type::Date)=>Ok(Value::Date(crate::relational::Date::parse(s)?)),
             (Self::Text(s),Type::Time)=>Ok(Value::Time(crate::relational::Time::parse(s)?)),
             (Self::Text(s),Type::Timestamp)=>Ok(Value::Timestamp(crate::relational::Timestamp::parse(s)?)),
+            (Self::Text(s),Type::Json)=>Ok(Value::Json(crate::relational::Json::parse(s)?)),
             (Self::Bool(b), Type::Boolean) => Ok(Value::Boolean(*b)),
             (Self::Blob(b), Type::Blob) => Ok(Value::Blob(b.clone())),
             (Self::Bound(Value::Null), _) => Ok(Value::Null),
@@ -143,6 +144,7 @@ impl Literal {
             (Self::Bound(Value::Date(v)),Type::Date)=>Ok(Value::Date(*v)),
             (Self::Bound(Value::Time(v)),Type::Time)=>Ok(Value::Time(*v)),
             (Self::Bound(Value::Timestamp(v)),Type::Timestamp)=>Ok(Value::Timestamp(*v)),
+            (Self::Bound(Value::Json(v)),Type::Json)=>Ok(Value::Json(v.clone())),
             _ => Err(Error::Invalid("SQL literal type mismatch")),
         }
     }
@@ -370,7 +372,7 @@ impl Parser {
                 self.kw("column");let name=self.ident()?;
                 let ty=match self.ident()?.as_str(){
                     "int"|"integer"=>Type::Integer,"unsigned"=>Type::Unsigned,"real"=>Type::Real,
-                    "bool"|"boolean"=>Type::Boolean,"text"=>Type::Text,"blob"=>Type::Blob,"uuid"=>Type::Uuid,"decimal"=>Type::Decimal,"date"=>Type::Date,"time"=>Type::Time,"timestamp"=>Type::Timestamp,
+                    "bool"|"boolean"=>Type::Boolean,"text"=>Type::Text,"blob"=>Type::Blob,"uuid"=>Type::Uuid,"decimal"=>Type::Decimal,"date"=>Type::Date,"time"=>Type::Time,"timestamp"=>Type::Timestamp,"json"=>Type::Json,
                     _=>return Err(Error::Invalid("unsupported column type")),
                 };
                 let mut nullable=true;let mut seen_null=false;let mut default=None;let mut checks=Vec::new();
@@ -460,6 +462,7 @@ impl Parser {
                     "date" => Type::Date,
                     "time" => Type::Time,
                     "timestamp" => Type::Timestamp,
+                    "json" => Type::Json,
                     _ => return Err(Error::Invalid("unsupported column type")),
                 };
                 if columns.len()>=256{return Err(Error::Invalid("column count limit"));}
@@ -798,7 +801,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
     }
 }
 fn plan_label(p:&Plan)->String{
-    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,values)=>if values.len()==1{match &values[0]{Value::Uuid(_)=>format!("UUID HASH B+ EQUALITY LOOKUP {n}"),Value::Decimal(_)=>format!("DECIMAL HASH B+ EQUALITY LOOKUP {n}"),_=>format!("TYPED HASH B+ EQUALITY LOOKUP {n}")}}else{format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}")},Plan::PartialEq(n,_,unique)=>format!("PARTIAL {} B+ EQUALITY LOOKUP {n}",if *unique{"UNIQUE"}else{"POSTING"}),Plan::FullTextEq(n,_,_)=>format!("FULLTEXT TOKEN HASH B+ POSTING LOOKUP {n}")}
+    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,values)=>if values.len()==1{match &values[0]{Value::Uuid(_)=>format!("UUID HASH B+ EQUALITY LOOKUP {n}"),Value::Decimal(_)=>format!("DECIMAL HASH B+ EQUALITY LOOKUP {n}"),Value::Json(_)=>format!("JSON EXACT BYTES HASH B+ EQUALITY LOOKUP {n}"),_=>format!("TYPED HASH B+ EQUALITY LOOKUP {n}")}}else{format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}")},Plan::PartialEq(n,_,unique)=>format!("PARTIAL {} B+ EQUALITY LOOKUP {n}",if *unique{"UNIQUE"}else{"POSTING"}),Plan::FullTextEq(n,_,_)=>format!("FULLTEXT TOKEN HASH B+ POSTING LOOKUP {n}")}
 }
 fn execute(
     tx: &mut RelTx<'_>,
@@ -1061,6 +1064,7 @@ impl PreparedStatement {
             let bytes = match v {
                 Value::Text(s) => s.len(),
                 Value::Blob(b) => b.len(),
+                Value::Json(j) => j.as_bytes().len(),
                 Value::Uuid(_) => 16,
                 Value::Decimal(_) => 17,
                 Value::Real(n) if !n.is_finite() => {

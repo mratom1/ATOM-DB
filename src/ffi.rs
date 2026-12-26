@@ -40,10 +40,12 @@ pub const DECIMAL:u32=8;
 pub const DATE:u32=9;
 pub const TIME:u32=10;
 pub const TIMESTAMP:u32=11;
+pub const JSON:u32=12;
 pub const BASE_TYPES:u64=0x7f;
 pub const UUID_TYPES:u64=0xff;
 pub const DECIMAL_TYPES:u64=0x1ff;
-pub const SUPPORTED_TYPES:u64=0xfff;
+pub const TEMPORAL_TYPES:u64=0xfff;
+pub const SUPPORTED_TYPES:u64=0x1fff;
 fn allowed(mask:u64,tag:u32)->bool{1u64.checked_shl(tag).is_some_and(|bit|mask&bit!=0)}
 pub const COLUMNS:u32=1;
 pub const ROW:u32=2;
@@ -84,6 +86,7 @@ impl AtomValue{
             Value::Date(d)=>{let mut x=Self::new(DATE);x.integer=i64::from(d.days());x},
             Value::Time(d)=>{let mut x=Self::new(TIME);x.unsigned=d.micros();x},
             Value::Timestamp(d)=>{let mut x=Self::new(TIMESTAMP);x.integer=d.micros();x},
+            Value::Json(j)=>Self::bytes(JSON,j.as_bytes()),
         }
     }
 }
@@ -277,7 +280,7 @@ unsafe fn convert_params(params:*const AtomValue,count:usize,mask:u64)->FResult<
     for v in input{
         if v.reserved!=0{return Err(failure(INVALID,"SQL value reserved field must be zero"));}
         if !allowed(mask,v.tag){return Err(failure(INVALID,"SQL parameter type not negotiated"));}
-        let n=if matches!(v.tag,TEXT|BLOB|UUID|DECIMAL){v.len}else{8};
+        let n=if matches!(v.tag,TEXT|BLOB|UUID|DECIMAL|JSON){v.len}else{8};
         total=total.checked_add(n).ok_or_else(||failure(INVALID,"SQL binding length overflow"))?;
         if total>MAX_VALUE{return Err(failure(INVALID,"SQL binding bytes exceed 16 MiB"));}
         values.push(match v.tag{
@@ -290,6 +293,7 @@ unsafe fn convert_params(params:*const AtomValue,count:usize,mask:u64)->FResult<
             DATE=>Value::Date(crate::relational::Date::new(i32::try_from(v.integer).map_err(|_|failure(INVALID,"DATE day count overflow"))?)?),
             TIME=>Value::Time(crate::relational::Time::new(v.unsigned)?),
             TIMESTAMP=>Value::Timestamp(crate::relational::Timestamp::new(v.integer)?),
+            JSON=>Value::Json(crate::relational::Json::parse(unsafe{read_utf8(v.bytes,v.len,crate::relational::MAX_JSON_BYTES)?})?),
             _=>return Err(failure(INVALID,"invalid SQL value tag or scalar")),
         });
     }

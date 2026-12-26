@@ -20,7 +20,16 @@ const int _null = 0,
     _decimal = 8,
     _date = 9,
     _time = 10,
-    _timestamp = 11;
+    _timestamp = 11,
+    _json = 12;
+
+/// Exact JSON text; core engine performs strict validation on binding.
+final class AtomJson {
+  final String raw;
+  const AtomJson(this.raw);
+  @override bool operator ==(Object other)=>other is AtomJson&&raw==other.raw;
+  @override int get hashCode=>raw.hashCode;
+}
 
 final class AtomUuid {
   final Uint8List _value;
@@ -599,6 +608,8 @@ final class AtomDatabase {
         } else if (value is String) {
           a.tag = _text;
           data = utf8.encode(value);
+        } else if (value is AtomJson) {
+          a.tag = _json; data = utf8.encode(value.raw);
         } else if (value is AtomDate) {
           a.tag = _date; a.integer = value.days;
         } else if (value is AtomTime) {
@@ -651,6 +662,7 @@ final class AtomDatabase {
                 _date => AtomDate(v.integer),
                 _time => AtomTime(v.unsigned),
                 _timestamp => AtomTimestamp(v.integer),
+                _json => AtomJson(utf8.decode(_bytes(v.bytes,v.len))),
                 _ => throw StateError('unknown native value tag'),
               });
             }
@@ -676,7 +688,7 @@ final class AtomDatabase {
         text.length,
         args,
         params.length,
-        0xfff,
+        0x1fff,
         cb?.nativeFunction ?? nullptr,
         nullptr,
       );

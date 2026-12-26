@@ -46,7 +46,7 @@ fn check(q:&SortQuery,s:&Schema)->Result<Checked>{
     }else{Order{key:None,descending:false}};
     Ok(Checked{indices,names,order})
 }
-fn value_payload(v:&Value)->usize{match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>0}}
+fn value_payload(v:&Value)->usize{match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>0}}
 fn row_cost(values:&[Value])->Result<usize>{
     values.iter().try_fold(128usize,|n,v|n.checked_add(64).and_then(|x|x.checked_add(value_payload(v))).ok_or(Error::Invalid("sort row size overflow")))
 }
@@ -79,6 +79,7 @@ fn pack(row:&SortRow)->Result<Zeroizing<Vec<u8>>>{
             Value::Date(s)=>{b.push(9);b.extend_from_slice(s.as_bytes());},
             Value::Time(s)=>{b.push(10);b.extend_from_slice(s.as_bytes());},
             Value::Timestamp(s)=>{b.push(11);b.extend_from_slice(s.as_bytes());},
+            Value::Json(j)=>{b.push(12);field(&mut b,j.as_bytes())?;},
         }
     }
     if b.len()>ROW_BYTES{return Err(Error::Invalid("encoded sort row too large"));}
@@ -110,6 +111,7 @@ fn unpack(mut b:&[u8])->Result<SortRow>{
             9=>Value::Date(crate::relational::Date::from_bytes(take(&mut b,4)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid sort date"))?),
             10=>Value::Time(crate::relational::Time::from_bytes(take(&mut b,8)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid sort time"))?),
             11=>Value::Timestamp(crate::relational::Timestamp::from_bytes(take(&mut b,8)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid sort timestamp"))?),
+            12=>{let len=u32::from_le_bytes(take(&mut b,4)?.try_into().unwrap())as usize;if len>crate::relational::MAX_JSON_BYTES{return Err(Error::Corrupt("sort JSON bound"));}let raw=take(&mut b,len)?;Value::Json(crate::relational::Json::parse(std::str::from_utf8(raw).map_err(|_|Error::Corrupt("sort JSON UTF8"))?).map_err(|_|Error::Corrupt("sort JSON syntax"))?)},
             _=>return Err(Error::Corrupt("sort value type")),
         };values.push(v);
     }

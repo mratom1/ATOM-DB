@@ -20,7 +20,7 @@ impl Col{
         else{let i=s.column_index(c)?;Ok(Self{index:Some(i),ty:s.columns[i].data_type})}
     }
     fn payload(&self,row:&Row)->usize{
-        match self.index.map(|i|&row.values[i]){Some(Value::Text(s))=>s.len(),Some(Value::Blob(b))=>b.len(),Some(Value::Uuid(_))=>16,Some(Value::Decimal(_))=>17,_=>0}
+        match self.index.map(|i|&row.values[i]){Some(Value::Text(s))=>s.len(),Some(Value::Blob(b))=>b.len(),Some(Value::Json(j))=>j.as_bytes().len(),Some(Value::Uuid(_))=>16,Some(Value::Decimal(_))=>17,_=>0}
     }
     fn value(&self,row:&Row)->Value{self.index.map_or(Value::Unsigned(row.id),|i|row.values[i].clone())}
     fn key(&self,row:&Row)->Result<Option<u64>>{
@@ -62,7 +62,7 @@ fn check(j:&Join,l:&Schema,r:&Schema)->Result<Resolved>{
 fn row_bytes(row:&Row)->Result<usize>{
     let overhead=64usize.checked_add(row.values.len().checked_mul(64).ok_or(Error::Invalid("JOIN row size overflow"))?).ok_or(Error::Invalid("JOIN row size overflow"))?;
     row.values.iter().try_fold(overhead,|n,v|{
-        let payload=match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>0};
+        let payload=match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>0};
         n.checked_add(payload).ok_or(Error::Invalid("JOIN row size overflow"))
     })
 }

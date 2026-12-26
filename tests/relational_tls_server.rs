@@ -319,3 +319,19 @@ fn actual_tls_temporal_typed_roundtrip_negative_epoch(){
  invalid(&mut writer,"UPDATE public_data SET stamp=? WHERE id=0",&[Value::Integer(-1)]);
  denied(&mut reader,"SELECT stamp FROM private_data",&[]);drop(reader);drop(writer);f.shutdown();
 }
+
+#[test]
+fn actual_tls_exact_json_typed_validation_and_acl(){
+ use atomdb::relational::Json;
+ let mut f=Fixture::new();
+ f.db.sql("ALTER TABLE public_data ADD COLUMN doc JSON; CREATE INDEX ix_doc ON public_data(doc);",|_|Ok(())).unwrap();
+ let mut writer=f.client("writer",WRITE);let mut reader=f.client("reader",READ);
+ let raw=r#"{"မြန်မာ":"စာ","n":1000000000000000000000.0001,"n":2}"#;
+ let v=Value::Json(Json::parse(raw).unwrap());
+ assert_eq!(execute(&mut writer,"UPDATE public_data SET doc=? WHERE id=0",&[v.clone()]).0,server::OK);
+ let(status,events)=execute(&mut reader,"SELECT doc FROM public_data WHERE doc=?",&[v.clone()]);
+ assert_eq!(status,server::OK);assert_eq!(events.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![v]);
+ invalid(&mut writer,"UPDATE public_data SET doc=? WHERE id=0",&[Value::Text(raw.into())]);
+ invalid(&mut writer,"UPDATE public_data SET doc='[1,]' WHERE id=0",&[]);
+ denied(&mut reader,"SELECT doc FROM private_data",&[]);drop(reader);drop(writer);f.shutdown();
+}

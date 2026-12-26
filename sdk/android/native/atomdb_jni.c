@@ -121,7 +121,7 @@ static int32_t sql_callback(void *u,const atomdb_event *event){
     for(size_t i=0;i<event->count;i++){
         const atomdb_value *v=&event->values[i];
         jbyteArray b=NULL;
-        if(v->tag==ATOMDB_TEXT||v->tag==ATOMDB_BLOB||v->tag==ATOMDB_UUID||v->tag==ATOMDB_DECIMAL){b=output(e,v->bytes,v->len);if(!b)goto done;}
+        if(v->tag==ATOMDB_TEXT||v->tag==ATOMDB_BLOB||v->tag==ATOMDB_UUID||v->tag==ATOMDB_DECIMAL||v->tag==ATOMDB_JSON){b=output(e,v->bytes,v->len);if(!b)goto done;}
         jlong bits=(v->tag==ATOMDB_INTEGER||v->tag==ATOMDB_DATE||v->tag==ATOMDB_TIMESTAMP)?(jlong)v->integer:(jlong)v->unsigned_value;
         jobject val=(*e)->NewObject(e,ctx->value_cls,ctx->value_ctor,(jint)v->tag,bits,(jdouble)v->real,b);
         if(!val)goto done;
@@ -154,7 +154,7 @@ JNIEXPORT jboolean JNICALL Java_com_atomdb_AtomDatabase_nativeSql(JNIEnv *e,jcla
         (*e)->GetDoubleArrayRegion(e,reals,0,n,real_buf);if((*e)->ExceptionCheck(e))goto done;
         for(jsize i=0;i<n;i++){
             params[i].tag=(uint32_t)tag_buf[i];params[i].integer=(int64_t)bit_buf[i];params[i].unsigned_value=(uint64_t)bit_buf[i];params[i].real=(double)real_buf[i];
-            if(params[i].tag==ATOMDB_TEXT||params[i].tag==ATOMDB_BLOB||params[i].tag==ATOMDB_UUID||params[i].tag==ATOMDB_DECIMAL){
+            if(params[i].tag==ATOMDB_TEXT||params[i].tag==ATOMDB_BLOB||params[i].tag==ATOMDB_UUID||params[i].tag==ATOMDB_DECIMAL||params[i].tag==ATOMDB_JSON){
                 jbyteArray a=(jbyteArray)(*e)->GetObjectArrayElement(e,data,i);
                 if((*e)->ExceptionCheck(e))goto done;
                 if(!a){arg_error(e,"null text/blob binding bytes");goto done;}
@@ -176,7 +176,7 @@ JNIEXPORT jboolean JNICALL Java_com_atomdb_AtomDatabase_nativeSql(JNIEnv *e,jcla
         ctx.visit=(*e)->GetMethodID(e,vc,"visit","(L" CLASS "$Event;)Z");if(!ctx.visit)goto done;
     }
     {
-        int32_t rc=atomdb_sql_with_types((uint64_t)h,query.p,query.n,params,(size_t)n,ATOMDB_TEMPORAL_TYPES,visitor?sql_callback:NULL,&ctx);
+        int32_t rc=atomdb_sql_with_types((uint64_t)h,query.p,query.n,params,(size_t)n,ATOMDB_JSON_TYPES,visitor?sql_callback:NULL,&ctx);
         if(rc!=ATOMDB_CANCELLED)error(e,rc);
         complete=(rc==ATOMDB_OK)?JNI_TRUE:JNI_FALSE;
     }

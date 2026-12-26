@@ -375,6 +375,7 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
                                 Value::Date(d)=>write!(out,"{d}")?,
                                 Value::Time(d)=>write!(out,"{d}")?,
                                 Value::Timestamp(d)=>write!(out,"{d}")?,
+                                Value::Json(j)=>write!(out,"{j}")?,
                                 Value::Blob(b) => {
                                     write!(out, "0x")?;
                                     for x in b {

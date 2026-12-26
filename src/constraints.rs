@@ -18,7 +18,7 @@ pub struct TableConstraints{
 impl Eq for TableConstraints{}
 fn scalar(schema:&Schema,col:u16,value:&Value)->Result<Vec<u8>>{
     let c=schema.columns.get(col as usize).ok_or(Error::Invalid("constraint column"))?.clone();
-    let size=match value{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),_=>0};
+    let size=match value{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),_=>0};
     if size>MAX_SCALAR{return Err(Error::Invalid("constraint scalar exceeds 4096 bytes"));}
     let b=encode_row(&Schema{columns:vec![c]},std::slice::from_ref(value))?;
     if b.len()>MAX_SCALAR{return Err(Error::Invalid("constraint scalar exceeds 4096 bytes"));}

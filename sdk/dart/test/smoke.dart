@@ -128,6 +128,13 @@ void main(List<String> args) {
     expect(db.sql('SELECT day,clock,stamp FROM terms',visit:(e){temporalEvents.add(e);return true;}),'temporal query');
     final temporal=temporalEvents.singleWhere((e)=>e.kind==AtomEventKind.row).values;
     expect(temporal[0]==day&&temporal[1]==clock&&temporal[2]==stamp,'exact temporal values');
+    const doc=AtomJson('{"မြန်မာ":"စာ","n":123456789012345678901234567890.0}');
+    expect(db.sql('ALTER TABLE terms ADD COLUMN doc JSON'),'JSON column');
+    expect(db.sql('UPDATE terms SET doc=? WHERE id=?',params:[doc,AtomUnsigned(max)]),'JSON binding');
+    final docEvents=<AtomEvent>[];
+    expect(db.sql('SELECT doc FROM terms',visit:(e){docEvents.add(e);return true;}),'JSON query');
+    expect(docEvents.singleWhere((e)=>e.kind==AtomEventKind.row).values.single==doc,'JSON exact bytes');
+
 
 
 

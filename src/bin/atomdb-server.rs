@@ -83,6 +83,7 @@ fn main_run(a:&[String])->Result<()>{
                         "date"=>Value::Date(atomdb::relational::Date::parse(x)?),
                         "time"=>Value::Time(atomdb::relational::Time::parse(x)?),
                         "timestamp"=>Value::Timestamp(atomdb::relational::Timestamp::parse(x)?),
+                        "json"=>Value::Json(atomdb::relational::Json::parse(x)?),
                         "text-file"|"blob-file"=>{
                             let b=read_bounded(x,(16*1024*1024usize).saturating_sub(budget))?;
                             budget+=b.len();
