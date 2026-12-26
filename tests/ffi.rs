@@ -88,3 +88,33 @@ fn native_abi_enforces_default_and_check_atomically(){
  assert_eq!(d.rows,vec![vec![(INTEGER,"7".into())]]);
  let mut tables=0;let mut count=0;assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut count)},OK);assert_eq!((tables,count),(1,1));assert_eq!(atomdb_close(h),OK);
 }
+
+#[test]
+fn uuid_extended_abi_exact_bytes_and_legacy_fail_closed(){
+ unsafe extern "C" fn capture(user:*mut c_void,event:*const AtomEvent)->i32{
+  let e=unsafe{&*event};
+  if e.kind==ROW{
+   assert_eq!(e.count,1);
+   let v=unsafe{&*e.values};assert_eq!(v.tag,UUID);assert_eq!(v.len,16);
+   let out=unsafe{&mut *(user as *mut Vec<Vec<u8>>)};
+   out.push(unsafe{slice::from_raw_parts(v.bytes,v.len)}.to_vec());
+  }
+  0
+ }
+ let dir=tempfile::tempdir().unwrap();let p=dir.path().join("uuid.atomdb");
+ let (rc,h)=open(p.to_str().unwrap(),CREATE|RELATIONAL|ENCRYPTED,b"fixture",b"");assert_eq!(rc,OK);
+ assert_eq!(sql(h,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,uid UUID)",&[],None,ptr::null_mut()),OK);
+ let bytes=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,255];
+ let mut u=val(UUID);u.bytes=bytes.as_ptr();u.len=16;
+ let query="INSERT INTO t VALUES(1,?)";
+ assert_eq!(sql(h,query,&[u],None,ptr::null_mut()),INVALID);
+ assert_eq!(unsafe{atomdb_sql_v2(h,query.as_ptr(),query.len(),&u,1,None,ptr::null_mut())},OK);
+ let mut captures:Vec<Vec<u8>>=vec![];let user=&mut captures as *mut _ as *mut c_void;
+ let query="SELECT uid FROM t WHERE id=1";
+ assert_eq!(sql(h,query,&[],Some(capture),user),INVALID);assert!(captures.is_empty());
+ assert_eq!(unsafe{atomdb_sql_v2(h,query.as_ptr(),query.len(),ptr::null(),0,Some(capture),user)},OK);
+ assert_eq!(captures,vec![bytes.to_vec()]);
+ for size in [0,15,17]{let mut bad=u;bad.len=size;let q="INSERT INTO t VALUES(2,?)";assert_eq!(unsafe{atomdb_sql_v2(h,q.as_ptr(),q.len(),&bad,1,None,ptr::null_mut())},INVALID);}
+ let mut bad=u;bad.bytes=ptr::null();let q="INSERT INTO t VALUES(2,?)";assert_eq!(unsafe{atomdb_sql_v2(h,q.as_ptr(),q.len(),&bad,1,None,ptr::null_mut())},INVALID);
+ let (mut tables,mut records)=(0,0);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!((tables,records),(1,1));assert_eq!(atomdb_close(h),OK);
+}

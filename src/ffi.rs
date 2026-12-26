@@ -35,6 +35,7 @@ pub const REAL:u32=3;
 pub const BOOLEAN:u32=4;
 pub const TEXT:u32=5;
 pub const BLOB:u32=6;
+pub const UUID:u32=7;
 pub const COLUMNS:u32=1;
 pub const ROW:u32=2;
 pub const AFFECTED:u32=3;
@@ -69,6 +70,7 @@ impl AtomValue{
             Value::Boolean(n)=>{let mut x=Self::new(BOOLEAN);x.unsigned=u64::from(*n);x},
             Value::Text(s)=>Self::text(s),
             Value::Blob(b)=>Self::bytes(BLOB,b),
+            Value::Uuid(b)=>Self::bytes(UUID,b),
         }
     }
 }
@@ -253,7 +255,7 @@ pub unsafe extern "C" fn atomdb_check(handle:u64,tables:*mut u64,records:*mut u6
         })
     })
 }
-unsafe fn convert_params(params:*const AtomValue,count:usize)->FResult<Vec<Value>>{
+unsafe fn convert_params(params:*const AtomValue,count:usize,extended:bool)->FResult<Vec<Value>>{
     if count>MAX_PARAMS||count>isize::MAX as usize/std::mem::size_of::<AtomValue>(){return Err(failure(INVALID,"too many SQL bindings"));}
     if count==0{return Ok(Vec::new());}
     if params.is_null(){return Err(failure(INVALID,"null SQL bindings"));}
@@ -261,7 +263,7 @@ unsafe fn convert_params(params:*const AtomValue,count:usize)->FResult<Vec<Value
     let mut total=0usize;let mut values=Vec::with_capacity(count);
     for v in input{
         if v.reserved!=0{return Err(failure(INVALID,"SQL value reserved field must be zero"));}
-        let n=if matches!(v.tag,TEXT|BLOB){v.len}else{8};
+        let n=if matches!(v.tag,TEXT|BLOB|UUID){v.len}else{8};
         total=total.checked_add(n).ok_or_else(||failure(INVALID,"SQL binding length overflow"))?;
         if total>MAX_VALUE{return Err(failure(INVALID,"SQL binding bytes exceed 16 MiB"));}
         values.push(match v.tag{
@@ -269,12 +271,14 @@ unsafe fn convert_params(params:*const AtomValue,count:usize)->FResult<Vec<Value
             REAL if v.real.is_finite()=>Value::Real(v.real),BOOLEAN if v.unsigned<=1=>Value::Boolean(v.unsigned==1),
             TEXT=>Value::Text(unsafe{read_utf8(v.bytes,v.len,MAX_VALUE)?}.to_owned()),
             BLOB=>Value::Blob(unsafe{read_bytes(v.bytes,v.len,MAX_VALUE)?}.to_vec()),
+            UUID if extended&&v.len==16=>Value::Uuid(unsafe{read_bytes(v.bytes,v.len,16)?}.try_into().unwrap()),
             _=>return Err(failure(INVALID,"invalid SQL value tag or scalar")),
         });
     }
     Ok(values)
 }
-fn deliver_sql(callback:SqlCallback,user:*mut c_void,event:Event,cancelled:&mut bool)->crate::Result<()>{
+fn deliver_sql(callback:SqlCallback,user:*mut c_void,event:Event,cancelled:&mut bool,extended:bool)->crate::Result<()>{
+    if !extended&&matches!(&event,Event::Row(row) if row.iter().any(|v|matches!(v,Value::Uuid(_)))){return Err(Error::Invalid("UUID result requires atomdb_sql_v2"));}
     let Some(cb)=callback else{return Ok(());};
     let kind;let affected;
     let mut values=Vec::new();
@@ -299,13 +303,23 @@ fn deliver_sql(callback:SqlCallback,user:*mut c_void,event:Event,cancelled:&mut 
 pub unsafe extern "C" fn atomdb_sql(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     callback:SqlCallback,user:*mut c_void
+)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,false)}}
+/// Same struct layout as ABI v1, with explicitly opted-in extended typed values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_sql_v2(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    callback:SqlCallback,user:*mut c_void
+)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,true)}}
+unsafe fn sql_impl(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    callback:SqlCallback,user:*mut c_void,extended:bool
 )->i32{
     boundary(||{
         let sql_text=unsafe{read_utf8(sql_text,sql_len,MAX_SQL)?};
-        let values=unsafe{convert_params(params,param_count)?};
+        let values=unsafe{convert_params(params,param_count,extended)?};
         with_rel(handle,|db|{
             let mut cancelled=false;
-            let out=|event|deliver_sql(callback,user,event,&mut cancelled);
+            let out=|event|deliver_sql(callback,user,event,&mut cancelled,extended);
             let result=if param_count==0{sql::execute_script(db,sql_text,out)}else{sql::execute_prepared(db,sql_text,&values,out)};
             if cancelled{return Err(failure(CANCELLED,"SQL callback cancelled; provisional transaction rolled back"));}
             result?;Ok(())

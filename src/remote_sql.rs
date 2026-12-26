@@ -34,6 +34,7 @@ fn value_encode(out:&mut Vec<u8>,v:&Value,max:usize)->Result<()>{
         Value::Boolean(n)=>append(out,&[4,u8::from(*n)],max),
         Value::Text(s)=>{append(out,&[5],max)?;field(out,s.as_bytes(),max)},
         Value::Blob(b)=>{append(out,&[6],max)?;field(out,b,max)},
+        Value::Uuid(b)=>{append(out,&[7],max)?;append(out,b,max)},
     }
 }
 fn field(out:&mut Vec<u8>,b:&[u8],max:usize)->Result<()>{
@@ -60,6 +61,7 @@ fn value_decode(b:&mut &[u8],max:usize)->Result<Value>{
             let data=take(b,n)?;
             if kind==5{Ok(Value::Text(std::str::from_utf8(data).map_err(|_|Error::Invalid("remote SQL UTF8"))?.to_owned()))}else{Ok(Value::Blob(data.to_vec()))}
         },
+        7=>Ok(Value::Uuid(take(b,16)?.try_into().unwrap())),
         _=>Err(Error::Invalid("remote SQL type tag")),
     }
 }
@@ -120,7 +122,7 @@ mod tests{
     use crate::fuzz_regression::{Rng,mutate};
     #[test]
     fn bounded_typed_frame_mutation_and_exact_roundtrip(){
-        let values=vec![Value::Null,Value::Integer(-8),Value::Unsigned(u64::MAX),Value::Real(3.25),Value::Boolean(true),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1])];
+        let values=vec![Value::Null,Value::Integer(-8),Value::Unsigned(u64::MAX),Value::Real(3.25),Value::Boolean(true),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1]),Value::Uuid([0xff;16])];
         let q=encode_query("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?, ?)",&values,5,4096).unwrap();
         let decoded=decode_query(&q,4096).unwrap();assert_eq!(decoded.params,values);
         let event=encode_event(&Event::Row(values.clone()),4096).unwrap().unwrap();assert_eq!(decode_event(&event).unwrap().values,values);

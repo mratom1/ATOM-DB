@@ -109,6 +109,13 @@ void main(List<String> args) {
           row[6] == null,
       'exact copied values',
     );
+    final uuid = AtomUuid([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,255]);
+    expect(db.sql('ALTER TABLE terms ADD COLUMN uid UUID'),'uuid column');
+    expect(db.sql('UPDATE terms SET uid=? WHERE id=?',params:[uuid,AtomUnsigned(max)]),'uuid bind');
+    final uuidEvents=<AtomEvent>[];
+    expect(db.sql('SELECT uid FROM terms',visit:(e){uuidEvents.add(e);return true;}),'uuid query');
+    expect(uuidEvents.singleWhere((e)=>e.kind==AtomEventKind.row).values.single==uuid,'uuid bytes');
+
     expect(
       events.last.kind == AtomEventKind.transaction &&
           events.last.values.single == 'commit',

@@ -124,6 +124,7 @@ impl Literal {
                 Ok(Value::Real(v))
             }
             (Self::Text(s), Type::Text) => Ok(Value::Text(s.clone())),
+            (Self::Text(s), Type::Uuid) => Ok(Value::Uuid(crate::relational::parse_uuid(s)?)),
             (Self::Bool(b), Type::Boolean) => Ok(Value::Boolean(*b)),
             (Self::Blob(b), Type::Blob) => Ok(Value::Blob(b.clone())),
             (Self::Bound(Value::Null), _) => Ok(Value::Null),
@@ -133,6 +134,7 @@ impl Literal {
             (Self::Bound(Value::Boolean(v)), Type::Boolean) => Ok(Value::Boolean(*v)),
             (Self::Bound(Value::Text(v)), Type::Text) => Ok(Value::Text(v.clone())),
             (Self::Bound(Value::Blob(v)), Type::Blob) => Ok(Value::Blob(v.clone())),
+            (Self::Bound(Value::Uuid(v)), Type::Uuid) => Ok(Value::Uuid(*v)),
             _ => Err(Error::Invalid("SQL literal type mismatch")),
         }
     }
@@ -360,7 +362,7 @@ impl Parser {
                 self.kw("column");let name=self.ident()?;
                 let ty=match self.ident()?.as_str(){
                     "int"|"integer"=>Type::Integer,"unsigned"=>Type::Unsigned,"real"=>Type::Real,
-                    "bool"|"boolean"=>Type::Boolean,"text"=>Type::Text,"blob"=>Type::Blob,
+                    "bool"|"boolean"=>Type::Boolean,"text"=>Type::Text,"blob"=>Type::Blob,"uuid"=>Type::Uuid,
                     _=>return Err(Error::Invalid("unsupported column type")),
                 };
                 let mut nullable=true;let mut seen_null=false;let mut default=None;let mut checks=Vec::new();
@@ -445,6 +447,7 @@ impl Parser {
                     "bool" | "boolean" => Type::Boolean,
                     "text" => Type::Text,
                     "blob" => Type::Blob,
+                    "uuid" => Type::Uuid,
                     _ => return Err(Error::Invalid("unsupported column type")),
                 };
                 if columns.len()>=256{return Err(Error::Invalid("column count limit"));}
@@ -741,6 +744,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
             if let Some(i)=t.indexes.iter().find(|i|i.key_kind!=crate::relational::IndexKeyKind::FullTextHash&&i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1&&i.column as usize==idx){
                 let ty=t.schema.columns[idx].data_type;let v=l.typed(ty)?;
                 if i.key_kind==crate::relational::IndexKeyKind::TextHash{Ok(Plan::TextEq(i.name.clone(),c.clone(),v))}
+                else if i.key_kind==crate::relational::IndexKeyKind::CompositeHash{Ok(Plan::CompositeEq(i.name.clone(),vec![v]))}
                 else if i.unique{Ok(Plan::UniqueEq(i.name.clone(),c.clone(),v))}
                 else{let key=if matches!(v,Value::Null){None}else{Some(crate::relational::encode_index_bound(&v,ty)?)};Ok(Plan::PostingEq(i.name.clone(),c.clone(),key))}
             }else{Ok(Plan::Scan)}
@@ -761,7 +765,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
     }
 }
 fn plan_label(p:&Plan)->String{
-    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,_)=>format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}"),Plan::PartialEq(n,_,unique)=>format!("PARTIAL {} B+ EQUALITY LOOKUP {n}",if *unique{"UNIQUE"}else{"POSTING"}),Plan::FullTextEq(n,_,_)=>format!("FULLTEXT TOKEN HASH B+ POSTING LOOKUP {n}")}
+    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,values)=>if values.len()==1{format!("UUID HASH B+ EQUALITY LOOKUP {n}")}else{format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}")},Plan::PartialEq(n,_,unique)=>format!("PARTIAL {} B+ EQUALITY LOOKUP {n}",if *unique{"UNIQUE"}else{"POSTING"}),Plan::FullTextEq(n,_,_)=>format!("FULLTEXT TOKEN HASH B+ POSTING LOOKUP {n}")}
 }
 fn execute(
     tx: &mut RelTx<'_>,
@@ -1024,6 +1028,7 @@ impl PreparedStatement {
             let bytes = match v {
                 Value::Text(s) => s.len(),
                 Value::Blob(b) => b.len(),
+                Value::Uuid(_) => 16,
                 Value::Real(n) if !n.is_finite() => {
                     return Err(Error::Invalid("nonfinite real parameter"));
                 }

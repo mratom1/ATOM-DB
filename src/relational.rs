@@ -72,6 +72,7 @@ pub enum Type {
     Boolean,
     Text,
     Blob,
+    Uuid,
 }
 impl Type {
     fn tag(self) -> u8 {
@@ -82,6 +83,7 @@ impl Type {
             Self::Boolean => 4,
             Self::Text => 5,
             Self::Blob => 6,
+            Self::Uuid => 7,
         }
     }
     fn from_tag(t: u8) -> Result<Self> {
@@ -92,6 +94,7 @@ impl Type {
             4 => Ok(Self::Boolean),
             5 => Ok(Self::Text),
             6 => Ok(Self::Blob),
+            7 => Ok(Self::Uuid),
             _ => Err(Error::Corrupt("unknown column type")),
         }
     }
@@ -105,7 +108,10 @@ pub enum Value {
     Boolean(bool),
     Text(String),
     Blob(Vec<u8>),
+    Uuid([u8;16]),
 }
+#[path="uuid_type.rs"] mod uuid_type;
+pub use uuid_type::{parse_uuid,format_uuid};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Column {
     pub name: String,
@@ -439,7 +445,7 @@ fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Resu
                 match key_kind{
                     IndexKeyKind::Numeric=>parts.len()==1&&columns.get(column as usize).is_some_and(|c|matches!(c.data_type,Type::Integer|Type::Unsigned)),
                     IndexKeyKind::TextHash=>parts.len()==1&&columns.get(column as usize).is_some_and(|c|c.data_type==Type::Text),
-                    IndexKeyKind::CompositeHash=>parts.len()>=2,
+                    IndexKeyKind::CompositeHash=>parts.len()>=2||(parts.len()==1&&columns.get(column as usize).is_some_and(|c|c.data_type==Type::Uuid)),
                     IndexKeyKind::FullTextHash=>parts.len()==1&&!unique&&columns.get(column as usize).is_some_and(|c|c.data_type==Type::Text),
                 };
             let predicate=if partial{
@@ -534,6 +540,7 @@ fn encode_row(schema: &Schema, values: &[Value]) -> Result<Vec<u8>> {
                 b.extend_from_slice(&(s.len() as u32).to_le_bytes());
                 b.extend_from_slice(s.as_bytes());
             }
+            (Type::Uuid, Value::Uuid(bytes)) => b.extend_from_slice(bytes),
             (Type::Blob, Value::Blob(s)) => {
                 if s.len() > MAX_VALUE
                     || b.len()
@@ -578,6 +585,7 @@ pub(crate) fn decode_row(schema: &Schema, id: u64, mut b: &[u8]) -> Result<Row> 
                     1 => Value::Boolean(true),
                     _ => return Err(Error::Corrupt("invalid Boolean")),
                 },
+                Type::Uuid=>Value::Uuid(take(&mut b,16)?.try_into().unwrap()),
                 Type::Text | Type::Blob => {
                     let n = get_u32(&mut b)? as usize;
                     if n > MAX_VALUE {
@@ -1018,6 +1026,20 @@ impl RelTx<'_> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uuid_hash_collision_preserves_exact_unique_values(){
+        let mut seen=std::collections::BTreeMap::new();let mut pair=None;
+        for i in 0..1024u128{
+            let v=Value::Uuid(i.to_be_bytes());let hash=tuple_hash(std::iter::once(&v)).unwrap().unwrap();
+            if let Some(old)=seen.insert(hash,v.clone()){pair=Some((old,v));break;}
+        }
+        let (a,b)=pair.unwrap();assert_ne!(a,b);
+        let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("uuid-collision.atomdb"),4096).unwrap();
+        let mut tx=db.transaction().unwrap();tx.create_table("t",Schema{columns:vec![Column{name:"u".into(),data_type:Type::Uuid,nullable:false}]}).unwrap();
+        tx.insert("t",Row{id:1,values:vec![a.clone()]}).unwrap();tx.insert("t",Row{id:2,values:vec![b.clone()]}).unwrap();tx.create_unique_index("ix","t","u").unwrap();tx.commit().unwrap();
+        assert_eq!(db.lookup_unique("t","u",&a).unwrap().unwrap().id,1);assert_eq!(db.lookup_unique("t","u",&b).unwrap().unwrap().id,2);
+        let mut tx=db.transaction().unwrap();assert!(tx.insert("t",Row{id:3,values:vec![a.clone()]}).is_err());assert!(tx.commit().is_err());assert_eq!(db.check().unwrap(),(1,2));
+    }
     #[test]
     fn catalog_history_encoding_corruption_and_retired_cap_fail_closed(){
         let hist=CatalogHistory{retired_max_id:9,names:vec!["a".into(),"old".into()]};
@@ -1505,7 +1527,7 @@ fn cover_schema(t:&TableInfo,i:&IndexInfo)->Result<Schema>{
 fn cover_payload(t:&TableInfo,i:&IndexInfo,row:&Row)->Result<Vec<u8>>{
     let schema=cover_schema(t,i)?;
     let estimate=i.included.iter().try_fold(64usize,|sum,c|{
-        let v=&row.values[*c as usize];let n=match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),_=>8};
+        let v=&row.values[*c as usize];let n=match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,_=>8};
         sum.checked_add(n).and_then(|n|n.checked_add(16)).ok_or(Error::Invalid("covering payload overflow"))
     })?;
     if estimate>MAX_COVER_BYTES{return Err(Error::Invalid("covering payload exceeds 64 KiB"));}
@@ -1588,7 +1610,7 @@ pub(crate) fn unique_lookup(db:&mut Db,m:Meta,t:&TableInfo,column:&str,value:&Va
     let i=t.indexes.iter().find(|i|i.predicate.is_none()&&i.included.is_empty()&&i.unique&&i.columns.len()==1&&i.column as usize==col).ok_or(Error::Invalid("column has no unique numeric index"))?;
     if i.key_kind!=IndexKeyKind::Numeric{
         let mut out=None;
-        scan_text(db,m,t,column,value,|r|{if out.is_some(){return Err(Error::Corrupt("unique text index duplicate exact value"));}out=Some(r);Ok(true)})?;
+        scan_hash_index(db,m,t,i,&[value],|r|{if out.is_some(){return Err(Error::Corrupt("unique hash index duplicate exact value"));}out=Some(r);Ok(true)})?;
         return Ok(out);
     }
     let Some(key)=numeric_key(value,t.schema.columns[col].data_type)? else{return Ok(None);};
@@ -1816,7 +1838,7 @@ impl RelTx<'_>{
             let name=ident(name)?;
             let mut t=self.find(table)?;
             let col=t.schema.column_index(column)?;
-            let key_kind=match t.schema.columns[col].data_type{Type::Integer|Type::Unsigned=>IndexKeyKind::Numeric,Type::Text=>IndexKeyKind::TextHash,_=>return Err(Error::Invalid("indexes currently require INTEGER/UNSIGNED/TEXT"))};
+            let key_kind=match t.schema.columns[col].data_type{Type::Integer|Type::Unsigned=>IndexKeyKind::Numeric,Type::Text=>IndexKeyKind::TextHash,Type::Uuid=>IndexKeyKind::CompositeHash,_=>return Err(Error::Invalid("indexes currently require INTEGER/UNSIGNED/TEXT/UUID"))};
             if t.indexes.len()>=MAX_COLUMNS||t.indexes.iter().any(|i|i.key_kind!=IndexKeyKind::FullTextHash&&i.predicate.is_none()&&i.included.is_empty()&&i.columns==[col as u16])||find_index_owner(self.tx.db,self.tx.m,&name)?.is_some(){return Err(Error::Exists);}
             let mut i=IndexInfo{name,column:col as u16,columns:vec![col as u16],predicate:None,included:vec![],entries:0,distinct_values:0,unique,key_kind,root:0};
             if key_kind!=IndexKeyKind::Numeric{self.build_text(&t,&mut i)?;}
@@ -2119,7 +2141,7 @@ fn covering_projection(db:&mut Db,m:Meta,t:&TableInfo,index:&str,key_value:&Valu
     // Actual index-only read: no table_meta/get_at on the row tree.
     let row=cover_decode(t,i,&bytes)?;
     let payload=positions.iter().try_fold(64usize,|n,pos|{
-        let len=match pos{Some(p)if *p!=usize::MAX=>match &row.values[*p]{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),_=>8},_=>8};
+        let len=match pos{Some(p)if *p!=usize::MAX=>match &row.values[*p]{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,_=>8},_=>8};
         n.checked_add(len).and_then(|n|n.checked_add(64)).ok_or(Error::Invalid("covering result size overflow"))
     })?;
     if payload>1024*1024{return Err(Error::Invalid("covering projected result exceeds 1 MiB"));}
@@ -2295,7 +2317,7 @@ fn scan_text_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,value:&Value,visi
     scan_hash_index(db,m,t,i,&[value],visit)
 }
 fn typed_component(v:&Value,ty:Type)->bool{
-    matches!((v,ty),(Value::Null,_)|(Value::Integer(_),Type::Integer)|(Value::Unsigned(_),Type::Unsigned)|(Value::Real(_),Type::Real)|(Value::Boolean(_),Type::Boolean)|(Value::Text(_),Type::Text)|(Value::Blob(_),Type::Blob))
+    matches!((v,ty),(Value::Null,_)|(Value::Integer(_),Type::Integer)|(Value::Unsigned(_),Type::Unsigned)|(Value::Real(_),Type::Real)|(Value::Boolean(_),Type::Boolean)|(Value::Text(_),Type::Text)|(Value::Blob(_),Type::Blob)|(Value::Uuid(_),Type::Uuid))
 }
 fn tuple_hash<'a>(values:impl Iterator<Item=&'a Value>)->Result<Option<u64>>{
     use blake2::{Blake2b512,Digest};
@@ -2312,6 +2334,7 @@ fn tuple_hash<'a>(values:impl Iterator<Item=&'a Value>)->Result<Option<u64>>{
             Value::Boolean(x)=>h.update([4,u8::from(*x)]),
             Value::Text(x)=>{h.update([5]);h.update((x.len()as u64).to_le_bytes());h.update(x.as_bytes());},
             Value::Blob(x)=>{h.update([6]);h.update((x.len()as u64).to_le_bytes());h.update(x);},
+            Value::Uuid(x)=>{h.update([7]);h.update(x);},
         }
     }
     h.update([n]);let digest=h.finalize();let full=u64::from_le_bytes(digest[..8].try_into().unwrap());
@@ -2377,7 +2400,7 @@ fn scan_composite(db:&mut Db,m:Meta,t:&TableInfo,index:&str,values:&[Value],visi
     let name=ident(index)?;
     let i=t.indexes.iter().find(|i|i.key_kind==IndexKeyKind::CompositeHash&&i.name==name).ok_or(Error::Invalid("composite index not found"))?;
     if values.len()!=i.columns.len()||values.len()>MAX_COMPOSITE{return Err(Error::Invalid("composite index tuple arity mismatch"));}
-    let bytes=values.iter().try_fold(0usize,|n,v|n.checked_add(match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),_=>8}).ok_or(Error::Invalid("composite key bytes overflow")))?;
+    let bytes=values.iter().try_fold(0usize,|n,v|n.checked_add(match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,_=>8}).ok_or(Error::Invalid("composite key bytes overflow")))?;
     if bytes>MAX_VALUE{return Err(Error::Invalid("composite key byte limit"));}
     let expected=values.iter().collect::<Vec<_>>();scan_hash_index(db,m,t,i,&expected,visit)
 }

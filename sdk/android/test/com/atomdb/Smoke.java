@@ -59,6 +59,13 @@ public final class Smoke {
                 final boolean[] blocked={false};
                 expect(db.sql("SELECT * FROM words",null,e->{try{db.check();}catch(IllegalStateException x){blocked[0]=true;}return true;}),"callback query");
                 expect(blocked[0],"reentry blocked");
+                expect(db.sql("ALTER TABLE words ADD COLUMN uid UUID",null,null),"uuid column");
+                byte[] uuid={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,(byte)255};
+                expect(db.sql("UPDATE words SET uid=? WHERE id=?",new Value[]{Value.uuid(uuid),Value.unsigned(max)},null),"uuid bind");
+                List<Event> uuids=new ArrayList<>();
+                expect(db.sql("SELECT uid FROM words",null,e->{uuids.add(e);return true;}),"uuid select");
+                expect(Arrays.equals(uuids.stream().filter(e->e.kind==ROW).findFirst().orElseThrow().values[0].asUuid(),uuid),"UUID bytes");
+
             }
             try(AtomDatabase db=AtomDatabase.open(rel,false,true,true,0,password,key)){
                 expect(db.check().records.equals(BigInteger.ONE),"reopened relational");

@@ -10,7 +10,7 @@ import java.nio.charset.StandardCharsets;
 
 /** Synchronous native ATOM DB embedded binding. Close explicitly. */
 public final class AtomDatabase implements AutoCloseable {
-    public static final int NULL=0, INTEGER=1, UNSIGNED=2, REAL=3, BOOLEAN=4, TEXT=5, BLOB=6;
+    public static final int NULL=0, INTEGER=1, UNSIGNED=2, REAL=3, BOOLEAN=4, TEXT=5, BLOB=6, UUID=7;
     public static final int COLUMNS=1, ROW=2, AFFECTED=3, TRANSACTION=4;
     private static final BigInteger U64_MAX=BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
     static {
@@ -40,6 +40,8 @@ public final class AtomDatabase implements AutoCloseable {
         public static Value bool(boolean n){return new Value(BOOLEAN,n?1:0,0,null);}
         public static Value text(String s){return new Value(TEXT,0,0,utf8(s));}
         public static Value blob(byte[] b){return new Value(BLOB,0,0,b.clone());}
+        public static Value uuid(byte[] b){if(b==null||b.length!=16)throw new IllegalArgumentException("UUID requires 16 bytes");return new Value(UUID,0,0,b.clone());}
+        public byte[] asUuid(){if(tag!=UUID||bytes==null||bytes.length!=16)throw new IllegalStateException("not UUID");return bytes.clone();}
         public BigInteger asUnsigned(){if(tag!=UNSIGNED)throw new IllegalStateException("not unsigned");return unsignedBits(bits);}
         public String asText(){if(tag!=TEXT)throw new IllegalStateException("not text");return decode(bytes);}
     }

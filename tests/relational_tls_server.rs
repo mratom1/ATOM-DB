@@ -275,3 +275,19 @@ fn local_drop_cannot_rebind_live_or_restarted_acl(){
  let mut users=Users::new().unwrap();users.add_relational("reader",Role::ReadOnly,READ,&["public_data".into()]).unwrap();
  assert!(Server::bind_relational("127.0.0.1:0".parse().unwrap(),f.db.clone(),users,server::tls_config_relational(&crt,&key).unwrap(),restart.path().join("drop-restart-audit"),Options::default()).is_err());
 }
+
+#[test]
+fn actual_tls_uuid_typed_bind_roundtrip_and_acl(){
+ let mut f=Fixture::new();
+ f.db.sql("ALTER TABLE public_data ADD COLUMN uid UUID; CREATE INDEX ix_uuid ON public_data(uid);",|_|Ok(())).unwrap();
+ let mut writer=f.client("writer",WRITE);let mut reader=f.client("reader",READ);
+ let val=Value::Uuid([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,255]);
+ assert_eq!(execute(&mut writer,"UPDATE public_data SET uid=? WHERE id=0",&[val.clone()]).0,server::OK);
+ let (status,ev)=execute(&mut reader,"SELECT uid FROM public_data WHERE id=0",&[]);
+ assert_eq!(status,server::OK);
+ assert_eq!(ev.iter().find(|x|x.kind==remote_sql::ROW).unwrap().values,vec![val.clone()]);
+ invalid(&mut writer,"UPDATE public_data SET uid=? WHERE id=0",&[Value::Blob(vec![0;16])]);
+ denied(&mut reader,"SELECT uid FROM private_data",&[]);
+ assert_eq!(execute(&mut reader,"SELECT id FROM public_data WHERE uid=?",&[val]).0,server::OK);
+ drop(reader);drop(writer);f.shutdown();
+}

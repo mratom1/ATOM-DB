@@ -15,7 +15,35 @@ const int _null = 0,
     _real = 3,
     _boolean = 4,
     _text = 5,
-    _blob = 6;
+    _blob = 6,
+    _uuid = 7;
+
+final class AtomUuid {
+  final Uint8List _value;
+  AtomUuid(List<int> bytes) : _value = _validated(bytes);
+  static Uint8List _validated(List<int> bytes) {
+    if (bytes.length != 16 || bytes.any((v) => v < 0 || v > 255)) {
+      throw ArgumentError('UUID requires exactly 16 bytes');
+    }
+    return Uint8List.fromList(bytes);
+  }
+  Uint8List get bytes => Uint8List.fromList(_value);
+  @override
+  bool operator ==(Object other) {
+    if (other is! AtomUuid) return false;
+    for (var i=0;i<16;i++) { if (_value[i]!=other._value[i]) return false; }
+    return true;
+  }
+  @override
+  int get hashCode => Object.hashAll(_value);
+  @override
+  String toString() {
+    final s = StringBuffer();
+    for (var i=0;i<16;i++) { if (i==4||i==6||i==8||i==10) s.write('-'); s.write(_value[i].toRadixString(16).padLeft(2,'0')); }
+    return s.toString();
+  }
+}
+
 final BigInt _two64 = BigInt.one << 64;
 final BigInt _two63 = BigInt.one << 63;
 
@@ -179,7 +207,7 @@ final class AtomDbLibrary {
           Pointer<NativeFunction<_SqlCb>>,
           Pointer<Void>,
         )
-      >('atomdb_sql') {
+      >('atomdb_sql_v2') {
     final actual = _version();
     if (actual != atomdbAbi) throw StateError('Unsupported native ABI $actual');
   }
@@ -495,6 +523,9 @@ final class AtomDatabase {
         } else if (value is String) {
           a.tag = _text;
           data = utf8.encode(value);
+        } else if (value is AtomUuid) {
+          a.tag = _uuid;
+          data = value.bytes;
         } else if (value is Uint8List) {
           a.tag = _blob;
           data = value;
@@ -530,6 +561,7 @@ final class AtomDatabase {
                 _boolean => v.unsigned != 0,
                 _text => utf8.decode(_bytes(v.bytes, v.len)),
                 _blob => _bytes(v.bytes, v.len),
+                _uuid => AtomUuid(_bytes(v.bytes, v.len)),
                 _ => throw StateError('unknown native value tag'),
               });
             }

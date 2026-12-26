@@ -14,7 +14,7 @@ enum atomdb_status { ATOMDB_OK=0, ATOMDB_NOT_FOUND=1, ATOMDB_INVALID=2,
  ATOMDB_PANIC=7, ATOMDB_CANCELLED=8, ATOMDB_POISONED=9 };
 enum atomdb_open_flags { ATOMDB_CREATE=1, ATOMDB_RELATIONAL=2, ATOMDB_ENCRYPTED=4 };
 enum atomdb_tag { ATOMDB_NULL=0, ATOMDB_INTEGER=1, ATOMDB_UNSIGNED=2,
- ATOMDB_REAL=3, ATOMDB_BOOLEAN=4, ATOMDB_TEXT=5, ATOMDB_BLOB=6 };
+ ATOMDB_REAL=3, ATOMDB_BOOLEAN=4, ATOMDB_TEXT=5, ATOMDB_BLOB=6, ATOMDB_UUID=7 };
 enum atomdb_event_kind { ATOMDB_COLUMNS=1, ATOMDB_ROW=2, ATOMDB_AFFECTED=3, ATOMDB_TRANSACTION=4 };
 typedef uint64_t atomdb_handle;
 typedef struct atomdb_value {
@@ -54,6 +54,10 @@ int32_t atomdb_check(atomdb_handle handle,uint64_t *tables,uint64_t *records);
  * Earlier result events are provisional. Callback can be NULL to discard.
  * Same handle re-entry returns BUSY. Do not close from a callback. */
 int32_t atomdb_sql(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
+ const atomdb_value *params,size_t param_count,atomdb_sql_callback callback,void *user);
+/* Extended typed SQL entry point: UUID is exactly 16 network-order bytes.
+ * Legacy atomdb_sql refuses UUID parameters and row results. */
+int32_t atomdb_sql_v2(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
  const atomdb_value *params,size_t param_count,atomdb_sql_callback callback,void *user);
 #ifdef __cplusplus
 }

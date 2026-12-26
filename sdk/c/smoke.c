@@ -14,6 +14,13 @@ static int32_t sql_cb(void *u,const atomdb_event *e) {
  if(e->kind==ATOMDB_TRANSACTION) commits++;
  return 0;
 }
+static unsigned uuid_rows;
+static const uint8_t uuid_fixture[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,255};
+static int32_t uuid_cb(void *u,const atomdb_event *e){
+ (void)u;
+ if(e->kind==ATOMDB_ROW){assert(e->count==1&&e->values[0].tag==ATOMDB_UUID&&e->values[0].len==16);assert(memcmp(e->values[0].bytes,uuid_fixture,16)==0);uuid_rows++;}
+ return 0;
+}
 static int32_t cancel(void *u,const atomdb_event *e){(void)u;return e->kind==ATOMDB_AFFECTED;}
 static void ok(int32_t rc){if(rc){uint8_t buf[512];atomdb_last_error(buf,sizeof(buf));fprintf(stderr,"%d: %s\n",rc,buf);assert(!rc);}}
 int main(int argc,char **argv){
@@ -31,6 +38,12 @@ int main(int argc,char **argv){
  ok(atomdb_sql(h,B("SELECT * FROM words WHERE id = ?"),v,1,sql_cb,NULL));
  assert(rows==1 && commits==1);
  assert(atomdb_sql(h,B("DELETE FROM words WHERE id = ?"),v,1,cancel,NULL)==ATOMDB_CANCELLED);
+ ok(atomdb_sql_v2(h,B("ALTER TABLE words ADD COLUMN uid UUID"),NULL,0,NULL,NULL));
+ atomdb_value uv={.tag=ATOMDB_UUID,.bytes=uuid_fixture,.len=16};
+ assert(atomdb_sql(h,B("UPDATE words SET uid=? WHERE id=18446744073709551615"),&uv,1,NULL,NULL)==ATOMDB_INVALID);
+ ok(atomdb_sql_v2(h,B("UPDATE words SET uid=? WHERE id=18446744073709551615"),&uv,1,NULL,NULL));
+ assert(atomdb_sql(h,B("SELECT uid FROM words"),NULL,0,uuid_cb,NULL)==ATOMDB_INVALID);
+ ok(atomdb_sql_v2(h,B("SELECT uid FROM words"),NULL,0,uuid_cb,NULL));assert(uuid_rows==1);
  ok(atomdb_check(h,&t,&r)); assert(t==1&&r==1);ok(atomdb_close(h));
  puts("C ABI smoke passed");return 0;
 }
