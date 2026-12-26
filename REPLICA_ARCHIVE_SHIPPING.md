@@ -3,7 +3,7 @@
 ATOM DB can now ship immutable encrypted native PITR archive segments
 from a live or closed primary and restore a separate replica without the
 primary database file/password. This is **operator-driven asynchronous
-physical archive replication**, not a continuously streaming replication
+physical archive replication**, including an explicit authenticated network pull. It is not a continuously streaming replication
 daemon, leader election, quorum acknowledgement, read replica query
 server, automatic failover, multi-primary or distributed consensus.
 
@@ -72,6 +72,72 @@ pitr-export-bundle<TAB>PREVIOUS_CP_OR_-<TAB>TARGET_CP<TAB>NEW_BUNDLE<TAB>MAX_BYT
 The process reports verified generation/segment/byte totals. Operator
 then transfers the file to the independent follower host and invokes the
 import command. For actual server use see `tools/qa/pitr_server_e2e.py`.
+
+## Strict PQ remote pull (explicit opt-in, Unix)
+
+On the existing journaled relational PITR primary, add the following
+flags to the strict-PQ AUTH3 server invocation:
+
+```sh
+mkdir -m 700 private-pull-spool
+# In addition to --rel-journal, --pitr-archive-dir, --pitr-key-file,
+# --pitr-minimum-file, --require-owner-keys and --strict-pq-certs:
+# --replica-pull AUTH3_ADMIN private-pull-spool MAX_BYTES
+```
+
+The named existing full-access AUTH3 admin alone is permitted, not other
+admins or table-scoped readers/writers. A normal listener has no pull
+permission. The explicit constructor `Server::bind_relational_replica`
+builds strict ML-DSA-65 X.509 TLS and requires the native attached archive.
+Obtain the exact previous/target checkpoint files, DB identity, TLS CA
+and the BLAKE2b-512 digest of the leaf's DER bytes via independent trusted
+channels. The recipient keeps its own password, account signing private
+key and archive decryption key local. Pull and apply from the follower:
+
+```sh
+atomdb-server --strict-pq-certs --key-login DB_ID PRIVATE_DER \
+  client-pitr-pull HOST:PORT HOST CA_PEM AUTH3_ADMIN PASSWORD_FILE \
+  TLS_LEAF_BLAKE2B512_HEX PREVIOUS_CP_OR_- TARGET_CP REPLICA_ARCHIVE ARCHIVE_KEY_FILE MAX_BYTES
+```
+
+`ReplicaClient::connect` enforces CA/hostname, hybrid X25519MLKEM768,
+AES-256-GCM, ML-DSA-65 certificate signatures and handshake, independently
+pinned leaf **before** the application password, then database-bound
+AUTH3 proof. `ReplicaClient::pull` consumes the connection and only
+publishes authenticated, exact contiguous native archive segments using
+the existing independent pin and no-clobber importer. The archive key
+never travels to the primary as part of pull.
+
+Protocol extension: BEGIN (24) carries explicit u64 BE max bytes, prior
+flag and two exact 112-byte checkpoint slots. Reply is the u64 BE total.
+NEXT (25) carries expected u64 BE offset and returns the same offset
+and up to 128 KiB of ciphertext; sequential offsets, bounded client
+reply size, exact final length. CANCEL (26) drops staging. Per server,
+one active bounded spool; a private empty operator directory is required
+and exclusively reserved using PULL.LOCK. An unrelated command,
+disconnect, invalid offset, cancel, reload invalidation or end drops the
+private spool. The 900-second transfer lifetime is checked before/after
+staging and at chunk admission, plus existing per-I/O timeout.
+Each chunk crosses the existing AUTH3 epoch admission gate; a completed
+revocation prevents any subsequent old-session request. A request already
+admitted may drain before reload acknowledgement. A verified full bundle
+already downloaded cannot be revoked retroactively.
+
+A process crash can leave encrypted spool/reservation files; startup
+refuses a nonempty spool rather than deleting them. Operators must
+inspect and explicitly remove abandoned staging or configure a new
+private empty spool. Export still serializes with primary writes and
+authenticates the full current archive before staging; this is not a
+nonblocking background replication daemon. Pull is relational Unix only;
+raw partition routing stays separate. The named account is a full admin,
+not a least-privilege separate replica role. Local certificate/pin/account
+and independent checkpoint distribution remain operator responsibilities.
+No autonomous continuous replication, quorum commit, promotion, leader
+election, distributed transactions or WAN throughput guarantee.
+
+Working separate-process example: `tools/qa/replica_pull_e2e.py`.
+Reproducible loopback benchmark: `examples/replica_pull_bench.rs`
+(RECORDS TEMP_PARENT ROOT_PEM LEAF_PEM LEAF_KEY).
 
 ## Bundle / replica format and validation
 

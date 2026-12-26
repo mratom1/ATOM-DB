@@ -81,3 +81,32 @@ runtime. This is an explicitly authorized independent replica recovery
 foundation using the actual native database and archive engine.
 
 Full final-source release regression: `cargo test --offline --locked --release --features server-pq -- --test-threads=2` exit 0, **293 passed, 0 failed, 14 intentional subprocess helper ignores**. See `qa_reports/linux-replica-full.txt`.
+
+## Strict PQ authenticated remote pull — executed continuation
+
+Source: `src/replica_pull.rs`, `src/server.rs`, `src/bin/atomdb-server.rs`; no archive/file format changes. Real strict-PQ listener and native follower application, named full-admin privilege, independently pinned TLS leaf before AUTH3 credentials, exact pins, bounded spool and chunks, separate archive key on follower.
+- `cargo test --offline --locked --features server-pq --release --lib server::replica_pull::tests -- --test-threads=1`: 2 passed (frame bounds, live bootstrap/suffix, permission denial even other admins, wrong pin/key/budget, duplicate/out-of-order, single spool admission, cancel/disconnect cleanup, revocation after first chunk, exact independent recovery).
+- `cargo build --offline --locked --release --features server-pq --lib --bins --example replica_pull_bench` then `python tools/qa/replica_pull_e2e.py`: PASS real separate primary and follower CLI, wrong pre-auth pin/byte budget and replay denied, 21 exact Unicode rows restored with primary offline.
+- Full final release `cargo test --offline --locked --release --features server-pq -- --test-threads=2`: **295 passed, 0 failed, 14 intentional child helper ignores**. No-default and classical server checks passed.
+- Actual logs: `qa_reports/linux-replica-pull-*.txt`.
+
+Loopback benchmark (AMD EPYC 7763 reported, 9 available logical CPUs, 9.7 GiB RAM, 20 GB virtual disk; Rust 1.90.0 release, no LTO, 8 codegen units; encrypted relational 4 KiB pages, 32-byte BLOB per row, 1% per-row updates; concurrent build/regression). Time includes authentication, source export, TLS transfer and authenticated import. No WAN throughput or general performance promise. Every restored row and value checked.
+
+| Rows | Bootstrap bytes | Delta bytes | Bootstrap pull + import s | Delta pull + import s | Restore s | Exact verification s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100,000 | 6,984,528 | 16,384,744 | 0.891102 | 0.853697 | 0.972946 | 0.633438 |
+| 1,000,000 | 69,715,728 | 163,843,000 | 2.099508 | 5.438153 | 6.819813 | 2.383090 |
+| 10,000,000 | 696,999,024 | 2,048,031,752 | 58.590584 | 143.632512 | 128.861996 | 14.313802 |
+
+At 10M the initial pull + import took 58.590584 s, 100,000 per-row updates 127.130398 s, delta pull + import 143.632512 s, recovery 128.861996 s, full exact comparison 14.313802 s, total 521.691 s, peak child RSS 82,100 KiB. The delta is the physical COW tail, not just changed logical rows. In this workload, the existing per-row relational mutation flushes table and catalog staging, making the suffix larger than the initial packed load. Optimize batched relational update staging before claiming efficient delta size. The earlier raw benchmark had different write behavior; do not compare them as identical. Full 10M/100M/1B claims only where an actual benchmark completed.
+
+Release artifact SHA-256 (actual build):
+
+```
+b7998740be74f2ec025724b550805665a65df2ecea17617f41a2b7a8b84d0d1a  target/release/atomdb
+2cbbb25eed275d7b5aff3082d2f8e7f97ba20744f890f2360720f1200b4ee514  target/release/atomdb-server
+fd06aaa91188c381048f9ee3954d7f8400fa9e7a98836af9fbbe9cb93c884352  target/release/libatomdb.so
+e4b8c108bc48330e51165859599f6dfb3c2b4d47de6a78a09419b781efb03ba8  target/release/examples/replica_pull_bench
+```
+
+No autonomous continuous replication, quorum/leader election, failover or production certification. Explicit network pull does not eliminate independent pin management or bounded export's synchronous primary lock.

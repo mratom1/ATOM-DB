@@ -1,0 +1,1 @@
+PASS strict PQ live primary -> independent follower CLI bootstrap/suffix, wrong pre-auth leaf and budget rejected, replay denied, 21 exact Unicode rows recovered with primary offline

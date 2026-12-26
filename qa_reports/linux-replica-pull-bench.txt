@@ -1,0 +1,13 @@
+available logical CPUs 9
+model name	: AMD EPYC 7763 64-Core Processor
+               total        used        free      shared  buff/cache   available
+Mem:            9967         967        7782           0        1503        8999
+Swap:              0           0           0
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/vdb         20G  1.4G   18G   8% <checkout-parent>
+{"rows":100000,"updated":1000,"bytes_per_value":32,"bootstrap_bytes":6984528,"delta_bytes":16384744,"bulk_s":0.255702,"bootstrap_pull_import_s":0.891102,"update_s":0.654997,"delta_pull_import_s":0.853697,"restore_s":0.972946,"exact_check_s":0.633438,"all_exact":true}
+records=100000 elapsed=5.121972s peak_rss_kib=74500 exit=0
+{"rows":1000000,"updated":10000,"bytes_per_value":32,"bootstrap_bytes":69715728,"delta_bytes":163843000,"bulk_s":2.463213,"bootstrap_pull_import_s":2.099508,"update_s":5.336464,"delta_pull_import_s":5.438153,"restore_s":6.819813,"exact_check_s":2.383090,"all_exact":true}
+records=1000000 elapsed=26.264438s peak_rss_kib=75360 exit=0
+{"rows":10000000,"updated":100000,"bytes_per_value":32,"bootstrap_bytes":696999024,"delta_bytes":2048031752,"bulk_s":31.228225,"bootstrap_pull_import_s":58.590584,"update_s":127.130398,"delta_pull_import_s":143.632512,"restore_s":128.861996,"exact_check_s":14.313802,"all_exact":true}
+records=10000000 elapsed=521.691000s peak_rss_kib=82100 exit=0

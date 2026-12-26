@@ -1,0 +1,56 @@
+   Compiling libc v0.2.192
+   Compiling cfg-if v1.0.5
+   Compiling version_check v0.9.5
+   Compiling typenum v1.20.1
+   Compiling generic-array v0.14.7
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling zeroize v1.8.1
+   Compiling pkg-config v0.3.34
+   Compiling subtle v2.6.1
+   Compiling dunce v1.0.5
+   Compiling aws-lc-rs v1.20.0
+   Compiling cpufeatures v0.2.17
+   Compiling inout v0.1.4
+   Compiling block-buffer v0.10.4
+   Compiling rustls-pki-types v1.16.0
+   Compiling getrandom v0.2.16
+   Compiling rand_core v0.6.4
+   Compiling jobserver v0.1.36
+   Compiling crypto-common v0.1.7
+   Compiling rustix v1.1.7
+   Compiling cc v1.16.0
+   Compiling untrusted v0.9.0
+   Compiling getrandom v0.3.4
+   Compiling cipher v0.4.4
+   Compiling digest v0.10.7
+   Compiling universal-hash v0.5.1
+   Compiling once_cell v1.21.4
+   Compiling rustls v0.23.49
+   Compiling bitflags v2.13.2
+   Compiling linux-raw-sys v0.12.1
+   Compiling opaque-debug v0.3.1
+   Compiling base64ct v1.8.3
+   Compiling password-hash v0.5.0
+   Compiling cmake v0.1.58
+   Compiling poly1305 v0.8.0
+   Compiling aws-lc-sys v0.48.0
+   Compiling ring v0.17.14
+   Compiling blake2 v0.10.6
+   Compiling chacha20 v0.9.1
+   Compiling aead v0.5.2
+   Compiling fastrand v2.5.0
+   Compiling tempfile v3.20.0
+   Compiling chacha20poly1305 v0.10.1
+   Compiling argon2 v0.5.3
+   Compiling rustls-pemfile v2.2.0
+   Compiling rustls-webpki v0.103.17
+   Compiling atomdb v0.4.0 (<checkout>/ATOM-DB)
+    Finished `release` profile [optimized] target(s) in 6m 59s
+     Running unittests src/lib.rs (target/release/deps/atomdb-f4bd2b1e1e56d256)
+
+running 2 tests
+test server::replica_pull::tests::live_strict_pull_bounded_spool_revoke_and_exact_replica ... ok
+test server::replica_pull::tests::strict_target_frame_and_budget ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 78 filtered out; finished in 9.44s

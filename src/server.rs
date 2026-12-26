@@ -481,11 +481,19 @@ impl AuthState{
     }
 }
 
+#[cfg(all(unix,feature="server-pq"))]
+#[path="replica_pull.rs"]
+mod replica_pull;
+#[cfg(all(unix,feature="server-pq"))]
+pub use replica_pull::{ReplicaClient,ReplicaPullOptions};
+
 struct RawPartition{first:u64,last:u64,binding:Vec<u8>}
 struct State{
     db:Backend,protocol:&'static [u8],auth:AuthState,tls:Arc<TlsConfig>,audit:Audit,
     rate:Mutex<Rate>,auth_active:Arc<AtomicUsize>,options:Options,
     raw_partition:Option<RawPartition>,
+    #[cfg(all(unix,feature="server-pq"))]
+    pull:Option<replica_pull::PullState>,
 }
 pub struct Server{listener:TcpListener,state:Arc<State>,monitor:Monitor}
 impl Server{
@@ -498,6 +506,23 @@ impl Server{
         if !db.stats()?.encrypted{return Err(Error::Invalid("server requires encrypted relational database"));}
         users.resolve_tables(&db)?;
         Self::bind_backend(addr,Backend::Relational(db),REL_ALPN,users,tls,audit_path.as_ref(),options,None)
+    }
+    /// Bind an opt-in full-archive pull endpoint on a strict PQ relational listener.
+    /// A regular relational listener never enables this extension.
+    #[cfg(all(unix,feature="server-pq"))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_relational_replica(addr:SocketAddr,db:SharedRelDb,users:Users,cert:impl AsRef<Path>,key:impl AsRef<Path>,
+        audit_path:impl AsRef<Path>,options:Options,pull:ReplicaPullOptions)->Result<Self>{
+        options.validate()?;
+        if !options.require_owner_keys||options.max_value_bytes+9<2*crate::pitr::PITR_CHECKPOINT_BYTES+10{
+            return Err(Error::Invalid("replica pull requires AUTH3 and minimum frame budget"));
+        }
+        db.pitr_checkpoint()?; // fail before binding if no native attached archive
+        let state=replica_pull::PullState::new(pull,&users)?;
+        let tls=tls_config_relational_strict_pq(cert,key)?;
+        let mut server=Self::bind_relational(addr,db,users,tls,audit_path,options)?;
+        Arc::get_mut(&mut server.state).ok_or(Error::Poisoned)?.pull=Some(state);
+        Ok(server)
     }
     /// Open one durable, immutable, signed raw partition; the server owns the
     /// exclusive source handle, and every network key is checked before
@@ -529,7 +554,7 @@ impl Server{
         let listener=TcpListener::bind(addr)?;listener.set_nonblocking(true)?;
         let audit=Audit::open(audit_path,options.max_audit_bytes)?;
         let rate=Rate{peers:BTreeMap::new(),window:options.auth_window,limit:options.attempts_per_window};
-        let state=Arc::new(State{db,protocol,auth:AuthState::new(users),tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options,raw_partition});
+        let state=Arc::new(State{db,protocol,auth:AuthState::new(users),tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options,raw_partition,#[cfg(all(unix,feature="server-pq"))]pull:None});
         Ok(Self{listener,state,monitor:Monitor{active:Arc::new(AtomicUsize::new(0)),rejected:Arc::new(AtomicUsize::new(0))}})
     }
     pub fn local_addr(&self)->Result<SocketAddr>{Ok(self.listener.local_addr()?)}
@@ -697,6 +722,8 @@ impl State{
         self.audit.log(peer,&name,"auth","ok")?;
         stream.sock.reset();reply(&mut stream,OK,&[])?;
         drop(auth_permit);drop(auth_users);
+        #[cfg(all(unix,feature="server-pq"))]
+        let mut transfer=None;
         loop{
             if stop.load(Ordering::Acquire){break;}
             stream.sock.reset();
@@ -714,6 +741,15 @@ impl State{
             };
             let cmd=b[0];
             if let Backend::Relational(db)=&self.db{
+                #[cfg(all(unix,feature="server-pq"))]
+                {
+                    if replica_pull::is_command(cmd){
+                        self.pull_command(db,&role,peer,&name,&b,&mut stream,&mut transfer)?;
+                        continue;
+                    }
+                    // Unrelated commands terminate any outstanding spool.
+                    transfer=None;
+                }
                 if cmd==QUIT&&b.len()==1{
                     self.audit.log(peer,&name,"quit","ok")?;stream.sock.reset();reply(&mut stream,OK,&[])?;break;
                 }
@@ -875,9 +911,12 @@ impl Client{
         self.stream.conn.send_close_notify();self.stream.sock.reset();let _=self.stream.flush();
     }
     pub fn request(&mut self,b:&[u8])->Result<Reply>{
+        self.request_bounded(b,MAX_VALUE+1)
+    }
+    fn request_bounded(&mut self,b:&[u8],max_reply:usize)->Result<Reply>{
         if b.len()>MAX_VALUE+9{return Err(Error::Invalid("client request length"));}
         self.stream.sock.reset();write_frame(&mut self.stream,b)?;
-        self.stream.sock.reset();let response=read_frame(&mut self.stream,MAX_VALUE+1)?.ok_or(Error::Invalid("server disconnected before reply"))?;
+        self.stream.sock.reset();let response=read_frame(&mut self.stream,max_reply)?.ok_or(Error::Invalid("server disconnected before reply"))?;
         Ok(Reply{status:response[0],data:response[1..].to_vec()})
     }
     pub fn authenticate(&mut self,name:&str,password:&[u8])->Result<Reply>{

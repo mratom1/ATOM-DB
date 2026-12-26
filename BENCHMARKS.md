@@ -187,3 +187,5 @@ pre-update/latest follower restore. For 10M 32-byte values, bootstrap
 export/import 6.092784/3.269467s initial, 2.107852/1.961932s suffix,
 peak child RSS 75,340 KiB; both restored versions fully verified.
 Not WAN throughput or consensus. See [REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md).
+
+Strict-PQ remote relational replica pull: actual 100k, 1M and 10,000,000 exact recovered rows; see [replica transport test report](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md) and [measured benchmark log](qa_reports/linux-replica-pull-bench.txt). Per-row relational update COW amplification is measured explicitly; no WAN or billion-record claim.

@@ -1,0 +1,3 @@
+    Blocking waiting for file lock on build directory
+   Compiling atomdb v0.4.0 (<checkout>/ATOM-DB)
+    Finished `release` profile [optimized] target(s) in 6m 08s

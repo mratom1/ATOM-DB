@@ -473,6 +473,8 @@ fn main_run(a:&[String])->Result<()>{
             #[cfg(all(unix,feature="server-pq"))]
             let mut pitr_shared=None;
             #[cfg(all(unix,feature="server-pq"))]
+            let mut replica_pull=None;
+            #[cfg(all(unix,feature="server-pq"))]
             let mut partition_topology=None;
             while let Some(flag)=flags.next(){match flag.as_str(){
                 "--allow-remote"=>options.allow_remote=true,
@@ -506,6 +508,14 @@ fn main_run(a:&[String])->Result<()>{
                 "--pitr-minimum-file"=>pitr_minimum=Some(atomdb::pitr::PitrCheckpoint::from_bytes(&read_bounded(flags.next().ok_or(Error::Invalid("missing PITR minimum checkpoint"))?,atomdb::pitr::PITR_CHECKPOINT_BYTES)?)?),
                 #[cfg(all(unix,feature="server-pq"))]
                 "--pitr-checkpoint-stdin"=>pitr_control=true,
+                #[cfg(all(unix,feature="server-pq"))]
+                "--replica-pull"=>{
+                    if replica_pull.is_some(){return Err(Error::Invalid("duplicate replica pull configuration"));}
+                    let account=flags.next().ok_or(Error::Invalid("replica pull needs authorized account"))?.clone();
+                    let spool_directory=std::path::PathBuf::from(flags.next().ok_or(Error::Invalid("replica pull needs private spool directory"))?);
+                    let max_bundle_bytes=flags.next().ok_or(Error::Invalid("replica pull needs max bytes"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid replica pull budget"))?;
+                    replica_pull=Some(server::ReplicaPullOptions{account,spool_directory,max_bundle_bytes});
+                },
                 "--rel-journal"=>rel_journal=true,
                 #[cfg(unix)]
                 "--managed-key-file"=>{
@@ -568,7 +578,7 @@ fn main_run(a:&[String])->Result<()>{
             }
             #[cfg(all(unix,feature="server-pq"))]
             {
-                let requested=pitr_dir.is_some()||pitr_key.is_some()||pitr_minimum.is_some()||pitr_control;
+                let requested=pitr_dir.is_some()||pitr_key.is_some()||pitr_minimum.is_some()||pitr_control||replica_pull.is_some();
                 if requested&&(!relational||!rel_journal||pitr_dir.is_none()||pitr_key.is_none()||pitr_minimum.is_none()||
                     !options.require_owner_keys||!strict_server||managed_key.is_some()||dek_control){
                     return Err(Error::Invalid("PITR requires journaled relational server, archive/key/minimum, strict PQ owner authentication; managed DEK not combined"));
@@ -606,6 +616,11 @@ fn main_run(a:&[String])->Result<()>{
                     #[cfg(not(all(unix,feature="server-pq")))]
                     SharedRelDb::new(open_native()?)?
                 };
+                #[cfg(all(unix,feature="server-pq"))]
+                if let Some(pull)=replica_pull{
+                    Server::bind_relational_replica(addr,db,users,arg(a,5)?,arg(a,6)?,audit,options,pull)?
+                }else{Server::bind_relational(addr,db,users,tls,audit,options)?}
+                #[cfg(not(all(unix,feature="server-pq")))]
                 Server::bind_relational(addr,db,users,tls,audit,options)?
             }else{
                 #[cfg(all(unix,feature="server-pq"))]
@@ -664,6 +679,20 @@ fn main_run(a:&[String])->Result<()>{
             std::io::stdout().flush()?;
 
             server.serve(Arc::new(AtomicBool::new(false)))?;
+        }
+        #[cfg(all(unix,feature="server-pq"))]
+        "client-pitr-pull"=>{
+            if a.len()!=13||!strict_client{return Err(Error::Invalid("client-pitr-pull requires --strict-pq-certs --key-login DB_ID PRIVATE_DER; ADDR HOST CA USER PASSWORD_FILE LEAF_BLAKE2B512_HEX PREVIOUS_OR_- TARGET_CHECKPOINT REPLICA ARCHIVE_KEY_FILE MAX_BYTES"));}
+            let (database,signer)=login.as_ref().ok_or(Error::Invalid("replica pull requires AUTH3 key login"))?;
+            let addr=arg(a,2)?.parse::<SocketAddr>().map_err(|_|Error::Invalid("invalid server address"))?;
+            let after=if arg(a,8)?=="-"{None}else{Some(atomdb::pitr::PitrCheckpoint::from_bytes(&read_bounded(arg(a,8)?,atomdb::pitr::PITR_CHECKPOINT_BYTES)?)?)};
+            let target=atomdb::pitr::PitrCheckpoint::from_bytes(&read_bounded(arg(a,9)?,atomdb::pitr::PITR_CHECKPOINT_BYTES)?)?;
+            let max=arg(a,12)?.parse::<u64>().map_err(|_|Error::Invalid("replica pull byte budget"))?;
+            private_operator_file(arg(a,11)?)?;
+            let archive_key=key_file(arg(a,11)?)?;
+            let client=server::ReplicaClient::connect(addr,arg(a,3)?,arg(a,4)?,Duration::from_secs(60),topology_hex(arg(a,7)?)?,arg(a,5)?,&password(arg(a,6)?)?,*database,signer)?;
+            let report=client.pull(arg(a,10)?,&archive_key,after,target,max)?;
+            println!("replica_pull_verified=true generation={} segments={} bytes={}",report.target.generation,report.segments,report.bundle_bytes);
         }
         "client-sql"=>{
             let addr=arg(a,2)?.parse::<SocketAddr>().map_err(|_|Error::Invalid("invalid server address"))?;
@@ -739,7 +768,7 @@ fn main_run(a:&[String])->Result<()>{
             }
             require_reply(client.quit()?)?;
         }
-        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in] [--managed-key-file MANAGEMENT_KEY_FILE] [--managed-minimum-checkpoint-file TRUSTED_CHECKPOINT] (DIR instead of DB.atomdb; managed mode always journaled). Strict PQ managed operator: --data-key-rotation-stdin --require-owner-keys --strict-pq-certs (Unix only).\nUnix strict PQ signed raw topology: topology-sign PRIVATE_DER CLUSTER_HEX EPOCH ASSIGNMENTS_TEXT NEW_SIGNED_FILE; topology-enroll/topology-inspect DB PASSWORD_FILE SIGNED_TOPOLOGY PUBLIC_KEY CLUSTER EPOCH DIGEST [DB_KEY_FILE]; serve --partition-topology SIGNED_FILE PUBLIC_KEY CLUSTER EPOCH DIGEST --require-owner-keys --strict-pq-certs.\nUnix strict PQ relational PITR: --rel-journal --pitr-archive-dir DIR --pitr-key-file KEY --pitr-minimum-file TRUSTED_CHECKPOINT --require-owner-keys --strict-pq-certs [--pitr-checkpoint-stdin]; local pitr-status, pitr-checkpoint<TAB>NEW_FILE, pitr-checkpoint-at<TAB>GENERATION<TAB>NEW_FILE or pitr-export-bundle<TAB>PREVIOUS_OR_-<TAB>TARGET_CHECKPOINT<TAB>NEW_BUNDLE<TAB>MAX_BYTES; managed DEK combination unavailable.\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command. Unix durable account activation: account-activation-init NEW_DIR USERS_FILE MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; account-activation-inspect DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE [TRUSTED_MINIMUM]; serve flags --account-activation-dir DIR --account-activation-key-file FILE [--account-activation-minimum-file CHECKPOINT] --require-owner-keys. Trusted stdin checkpoint<TAB>NEW_FILE. Strict PQ certificate policy: serve/serve-rel [LISTEN_ADDR] --strict-pq-certs; client prefix --strict-pq-certs before optional --key-login."),
+        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in] [--managed-key-file MANAGEMENT_KEY_FILE] [--managed-minimum-checkpoint-file TRUSTED_CHECKPOINT] (DIR instead of DB.atomdb; managed mode always journaled). Strict PQ managed operator: --data-key-rotation-stdin --require-owner-keys --strict-pq-certs (Unix only).\nUnix strict PQ signed raw topology: topology-sign PRIVATE_DER CLUSTER_HEX EPOCH ASSIGNMENTS_TEXT NEW_SIGNED_FILE; topology-enroll/topology-inspect DB PASSWORD_FILE SIGNED_TOPOLOGY PUBLIC_KEY CLUSTER EPOCH DIGEST [DB_KEY_FILE]; serve --partition-topology SIGNED_FILE PUBLIC_KEY CLUSTER EPOCH DIGEST --require-owner-keys --strict-pq-certs.\nUnix strict PQ relational PITR: --rel-journal --pitr-archive-dir DIR --pitr-key-file KEY --pitr-minimum-file TRUSTED_CHECKPOINT --require-owner-keys --strict-pq-certs [--pitr-checkpoint-stdin]; local pitr-status, pitr-checkpoint<TAB>NEW_FILE, pitr-checkpoint-at<TAB>GENERATION<TAB>NEW_FILE or pitr-export-bundle<TAB>PREVIOUS_OR_-<TAB>TARGET_CHECKPOINT<TAB>NEW_BUNDLE<TAB>MAX_BYTES; managed DEK combination unavailable.\nOpt-in remote pull: server adds --replica-pull AUTH3_ADMIN PRIVATE_EMPTY_SPOOL MAX_BYTES. Client: --strict-pq-certs --key-login DB_ID PRIVATE_DER client-pitr-pull ADDR HOST CA USER PW_FILE LEAF_BLAKE2B512_HEX PREVIOUS_OR_- TARGET_CHECKPOINT REPLICA ARCHIVE_KEY_FILE MAX_BYTES.\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command. Unix durable account activation: account-activation-init NEW_DIR USERS_FILE MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; account-activation-inspect DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE [TRUSTED_MINIMUM]; serve flags --account-activation-dir DIR --account-activation-key-file FILE [--account-activation-minimum-file CHECKPOINT] --require-owner-keys. Trusted stdin checkpoint<TAB>NEW_FILE. Strict PQ certificate policy: serve/serve-rel [LISTEN_ADDR] --strict-pq-certs; client prefix --strict-pq-certs before optional --key-login."),
         _=>return Err(Error::Invalid("unknown server command")),
     }
     Ok(())

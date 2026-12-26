@@ -2,7 +2,7 @@
 
 Independent, Rust-native database engine for embedded applications and experimental TLS servers. No SQLite, PostgreSQL, MySQL, MongoDB or other database engine is used as storage.
 
-**Unreleased 0.4.0 · 293 Linux release tests passed, zero failed (14 intentional subprocess helpers ignored). Not production-ready.**
+**Unreleased 0.4.0 · 295 Linux release tests passed, zero failed (14 intentional subprocess helpers ignored). Not production-ready.**
 
 ## Start here
 
@@ -49,4 +49,4 @@ Raw reads print hexadecimal. Compaction writes a new destination and preserves t
 
 Native engine and CLI: `src/`; language bindings: `sdk/`; Flutter Studio: `studio/`; deployment examples: `deploy/`. Platform-specific runtime evidence is recorded separately in the matrix. The archive contains no Git remote or separate open-source license; the owner controls distribution. Current full production installers, universal SDK packages and Apple runtime verification are not yet complete.
 
-Latest engine evidence: [exact source checkpoint](https://github.com/mratom1/ATOM-DB/commit/f7684880a3338e2f722701f5e9cd2e68c74d254c) and [full release test log](qa_reports/linux-replica-full.txt). See [replica verification](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md) for actual 10M record recovery and scoped performance.
+Latest engine evidence: [full release test log](qa_reports/linux-replica-pull-full.txt) and [replica verification](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md), including actual strict-PQ remote pull, revocation and exact recovery.
