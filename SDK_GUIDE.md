@@ -172,3 +172,7 @@ verified durable receipts. [Historical catch-up and repair](DISTRIBUTED_DETAILS.
 ## မြန်မာလို အနှစ်ချုပ်
 
 Developer သည် offline Embedded SDK သို့မဟုတ် remote Server SDK ရွေးနိုင်သည်။ Rust၊ C ABI၊ Dart FFI၊ JNI၊ Python၊ Node/TypeScript၊ .NET၊ Go wrapper များသည် target-native binary ကို လိုအပ်သည်။ Commit မရေရာသည့် error ရလျှင် ပြန်ဖွင့်၍ စစ်ပြီးမှ retry လုပ်ပါ။ Large query တွေ streaming/cursor ဖြင့် ဖတ်ပါ၊ SQL input တွေ parameter bind သုံးပါ။
+
+The trusted node-serve-raw CLI and ElectionNetwork.attach_native_raw now attach an encrypted raw-policy replica, automatically apply committed entries, and provide explicit local status/native-check. [Usage](DISTRIBUTED_DETAILS.md#online-native-raw-application-on-the-strict-pq-listener). Local operator reads are not a globally linearizable remote SQL API.
+
+မြန်မာလို — server run နေတုန်း quorum commit ပြီးသည့် raw data ကို native database ထဲ အလိုအလျောက်သွင်းနိုင်သည်။

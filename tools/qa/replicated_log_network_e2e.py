@@ -6,7 +6,8 @@ from replica_follow_e2e import start, terminate
 from managed_dek_e2e import wait_line, send
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument("--cli",type=pathlib.Path,default=ROOT/"target/release/atomdb-election");ap.add_argument("--native-apply",action="store_true");ap.add_argument("--legacy-cli",type=pathlib.Path);ap.add_argument("--catchup",action="store_true");a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument("--cli",type=pathlib.Path,default=ROOT/"target/release/atomdb-election");ap.add_argument("--native-apply",action="store_true");ap.add_argument("--legacy-cli",type=pathlib.Path);ap.add_argument("--catchup",action="store_true");ap.add_argument("--online-native",action="store_true");a=ap.parse_args()
+    if a.online_native:a.native_apply=True
     mask=os.umask(0o077)
     try:
         with tempfile.TemporaryDirectory(prefix="atomdb-replicated-network-") as td:
@@ -48,12 +49,18 @@ def main():
                     f.write_bytes(b"ATDBRAW1"+struct.pack(">I",1 if i==1 else 2)+ops)
                 else:f.write_bytes(value)
                 payloads.append(f)
+            password=path("password");password.write_bytes(b"native replica E2E fixture credential")
+            native_paths={i:path(f"replica{i}.atomdb") for i in nodes}
+            if a.online_native:
+                for i in nodes:run(cli,"node-raw-create",*common(i),path(f"activated{i}"),native_paths[i],password,"none",4096)
             processes={}
             def latest(i):return max(nodes[i]["floors"].glob("floor-*.pin"))
             def anchor(i,label):
                 dest=path(label);dest.write_bytes(latest(i).read_bytes());return dest
             def launch(i,floor,map_path=endpoints,map_pin=epin):
-                n=nodes[i];proc,q=start([cli,"node-serve",*common(i),floor,map_path,map_pin,n["cert"],n["tlskey"],n["floors"],1500,4]);processes[i]=(proc,q)
+                n=nodes[i];args=[cli,"node-serve-raw" if a.online_native else "node-serve",*common(i),floor,map_path,map_pin,n["cert"],n["tlskey"],n["floors"],1500,4]
+                if a.online_native:args.extend([native_paths[i],password,"none"])
+                proc,q=start(args);processes[i]=(proc,q)
                 try:wait_line(q,proc,"election_listener_ready=true")
                 except BaseException:
                     terminate(proc);print(proc.stderr.read());raise
@@ -66,6 +73,12 @@ def main():
             def status(i,last,committed):
                 s=command(i,"status","election_status")
                 assert f"last_index={last}" in s and f"committed_index={committed}" in s,s
+                if a.online_native:
+                    assert "native_healthy=true" in s and f"native_last_verified_applied_index={committed}" in s,s
+                    if committed:
+                        checked=command(i,f"native-check\t{committed}\t{values[committed-1]}","verified_online_native_value")
+                        assert f"applied_index={committed}" in checked
+                    else:assert "applied_index=0" in command(i,"native-check\t1\tabsent","verified_online_native_value")
             def campaign(name):
                 cert=path(name);s=command(1,f"campaign\t{cert}","election_campaign");assert "certified=true" in s,s;return cert
             def replicate(cert,payload,committed,expected_remote=0):
@@ -121,12 +134,18 @@ def main():
                 if not a.catchup:check(3,floors[3],1,payloads[0],ok=False)
                 else:print("PASS historical network exact committed prefix catch-up, missing predecessor refusal, retransmission from independent peer, exact three-node bytes after reopen")
                 if a.native_apply:
-                    password=path("password");password.write_bytes(b"native replica E2E fixture credential")
+                    if a.online_native:
+                        # A fresh correctly enrolled native replica is behind
+                        # the existing committed log; server must replay before
+                        # readiness, not ask the operator to apply manually.
+                        native_paths[1]=path("rebuilt-online.atomdb")
+                        run(cli,"node-raw-create",*common(1),floors[1],native_paths[1],password,"none",4096)
+                        launch(1,floors[1]);status(1,4,4);floors[1]=anchor(1,"online-rebuild-floor");stop(1)
                     for i in (1,2,3):
-                        native=path(f"replica{i}.atomdb");args=[*common(i),floors[i],native,password,"none"]
-                        assert "native_replica_created=true" in run(cli,"node-raw-create",*args,4096)
+                        native=native_paths[i];args=[*common(i),floors[i],native,password,"none"]
+                        if not a.online_native:assert "native_replica_created=true" in run(cli,"node-raw-create",*args,4096)
                         expected=4 if i in (1,2) or a.catchup else 0
-                        assert f"native_replica_applied={expected} applied_index={expected}" in run(cli,"node-raw-apply",*args,8)
+                        assert f"native_replica_applied={0 if a.online_native else expected} applied_index={expected}" in run(cli,"node-raw-apply",*args,8)
                         assert f"native_replica_applied=0 applied_index={expected}" in run(cli,"node-raw-apply",*args,8)
                         for key in range(1,5):
                             assert "verified_native_replica_value=true" in run(cli,"node-raw-check",*args,key,values[3] if (i in (1,2) or a.catchup) and key==4 else "absent")
@@ -137,6 +156,7 @@ def main():
                             run(binary,"--encrypted",password,"sql",native,"CREATE TABLE bypass (id UNSIGNED)",ok=False)
                             assert hashlib.sha256(native.read_bytes()).digest()==before
                     print("PASS separate native encrypted mode-3 file on each node; exact committed replicas; restart no duplicate application")
+                    if a.online_native:print("PASS actual online native apply on each committed node; native reads while listener running; startup replays fresh native file before readiness")
                 print("PASS strict-PQ network append/ACK/commit receipt 3 V2 processes; minority accepted not committed; exact resume; failed floor withheld ACK, recovered exact log; wrong leaf before payload; stale certificate and malformed frame rejected; missing prefix refused; independent committed byte checks and no plaintext journal")
             finally:
                 for i in list(processes):

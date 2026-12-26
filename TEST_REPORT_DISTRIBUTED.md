@@ -1022,3 +1022,37 @@ No unproved tail truncation, automatic election, inherited leader tail resolutio
 ## မြန်မာလို အနှစ်ချုပ်
 
 သီးခြား node process များနှင့် TLS အမှန်တကယ် run၍ quorum မပြည့်ခြင်း၊ restart၊ wrong pin၊ stale term၊ historical catch-up၊ old minority conflict နှင့် native replica data ပြန်ရခြင်း စမ်းထားသည်။ Latest regression 330 passed / 0 failed ဖြစ်သည်။ Automatic writable failover/WAN scale အားလုံး အောင်ခြင်း မဟုတ်ပါ။
+
+## Online quorum-only native application (2026-12-26)
+
+Locked Rust 1.90.0 Linux x86_64 release `server-pq`. Real independently
+running processes, not mock or simulated database.
+
+- `python tools/qa/replicated_log_network_e2e.py --catchup --online-native --legacy-cli PRIOR_ATOMDB`:
+  PASS. Three separate native raw encrypted files attached to actual strict-PQ
+  listeners; minority accepted entries not applied; committed values verified
+  through trusted online operator check; independently caught-up third node
+  applies exact prefix; fresh correctly enrolled native file automatically
+  replays all committed entries before listener readiness; exact values after
+  shutdown/reopen; no duplicate apply and older/current ordinary direct writers
+  reject. Log/floor, stale/pin and malformed-frame controls preserved.
+  [Online E2E](qa_reports/linux-online-native-e2e.txt).
+- Prior V1 election-only protocol actual process E2E PASS: [V1](qa_reports/linux-online-native-v1.txt).
+  Explicit locked release build: [build](qa_reports/linux-online-native-build.txt).
+
+Regression **81/0/14** unit/bin, **232/0/4** integration excluding relational
+TLS, **17/0/0** serial TLS, doc 0; **330 passed, 0 failed, 18 intentional
+process helpers ignored**. No-default/classical/standalone PQ release
+compile checks pass. [Unit](qa_reports/linux-online-native-unit.txt),
+[integration](qa_reports/linux-online-native-integration.txt),
+[TLS](qa_reports/linux-online-native-tls-serial.txt),
+[doc](qa_reports/linux-online-native-doc.txt),
+[platform](qa_reports/linux-online-native-platform.txt).
+
+Tested binaries SHA-256:
+- `atomdb`: `43acd2bd97c96c043b3993ddf89d9672c2c9be093e1140fc7893451e331539e9`
+- `atomdb-server`: `6c4ecd6344003abb31e5dffe0ebdba110328f07b852d2297ad83e4293552afd8`
+- `atomdb-election`: `abdf0f61d491b6eeef85add28700555574356cd6782896cf8e8c61f370182d24`
+- `libatomdb.so`: `1d29e8e9a897ea316a3c4e9cc1d772ff52b6654b756559a41e9e819dfe60f84c`
+
+မြန်မာလို — actual node သုံးခုတွင် raw data ကို online apply လုပ်ပြီး restart အပြီး မူရင်းတိတိကျကျ ပြန်ရသည်။ အတည်မပြုရသေးသည့် minority data မဝင်ပါ။ Full regression 330 အောင်၊ 0 failed ဖြစ်သည်။

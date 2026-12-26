@@ -1058,4 +1058,4 @@ mod tests{
 #[path="election_transport.rs"]
 mod election_transport;
 #[cfg(all(unix,feature="server-pq"))]
-pub use election_transport::{ElectionPeerMap,ElectionNetwork,ElectionControl,CampaignReport,ReplicationReport,ELECTION_ALPN,REPLICATED_LOG_ALPN};
+pub use election_transport::{ElectionPeerMap,ElectionNetwork,ElectionControl,CampaignReport,ReplicationReport,NativeApplyStatus,ELECTION_ALPN,REPLICATED_LOG_ALPN};

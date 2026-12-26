@@ -1665,3 +1665,39 @@ distributed SQL writable promotion and general failover remain separate.
 ## မြန်မာလို အနှစ်ချုပ်
 
 Node များအကြား data ကို pinned strict-PQ TLS၊ signed membership၊ durable term/vote နှင့် encrypted log/majority proof ဖြင့် စီမံသည်။ Quorum မပြည့်လျှင် accepted ဖြစ်နိုင်သော်လည်း committed မဖြစ်ပါ။ Dedicated encrypted mode3 တွင် အတည်ပြုပြီးသော raw data သာ native database ထဲ ရေးနိုင်သည်။ Exact historical proof ဖြင့် commit history ကို ပြန်ပို့နိုင်ပြီး ပိုဟောင်းသည့် အတည်မပြုရသေးသော conflicting suffix ကိုသာ ပြင်ခွင့်ရှိသည်။ အတည်ပြုပြီးသား history ကို မဖျက်ပါ။ အလိုအလျောက် failover၊ heartbeat နှင့် distributed SQL အပြည့်အစုံကို မကြေညာသေးပါ။
+
+## Online native raw application on the strict-PQ listener
+
+A separately initialized encrypted native mode-3 raw-policy replica may be
+attached to the Unix election/log listener with
+`ElectionNetwork::attach_native_raw` before serving. Trusted CLI:
+
+```text
+atomdb-election node-serve-raw COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS DB PASSWORD_FILE KEY_FILE_OR_NONE [--allow-remote]
+```
+
+The attached file must be outside the election and floor directories and
+match the authenticated node/membership. Startup replays the verified
+committed prefix before readiness, without silently regenerating a damaged
+database. After each durable committed log publication and floor retention,
+the native raw state machine automatically applies the next committed
+entries atomically. Minority/uncommitted writes never become visible.
+Historical committed catch-up/repair also advances the native marker.
+The signed network commit receipt still acknowledges only the durable LOG,
+not remote native application. Local status separately exposes
+`native_healthy` and `native_last_verified_applied_index`; an apply/read
+integrity failure blocks new local proposals and native reads, and requires
+recovery without silently discarding committed data.
+
+Trusted stdin `native-check<TAB>KEY<TAB>EXPECTED_FILE_OR_ABSENT` compares
+the precise local committed/applied value and reports the captured applied
+index without printing plaintext. This is not a global quorum-linearizable
+read or a general user-facing SQL writer. Server owner uses their own local
+files and pinned endpoints; no ATOM owner-server relay.
+
+မြန်မာလို — raw-policy node server လည်ပတ်နေစဉ် quorum နှင့် အတည်ပြုပြီးသော
+data ကို native encrypted database ထဲ အလိုအလျောက်သွင်းသည်။ Server ပြန်ဖွင့်သည့်အခါ
+commit ပြီးသော်လည်း apply မလုပ်ရသေးသော data ကို အရင်ပြန်သွင်းပြီးမှ ready ဖြစ်သည်။
+Local native အသုံးပြုနိုင်ခြင်းနှင့် log commit တို့ကို status တွင် သီးခြားပြသည်။
+အတည်မပြုရသေးသည့် data ကို မဖတ်နိုင်ပါ။ Remote SQL transaction/leader lease
+အပြည့်အစုံကို မသတ်မှတ်သေးပါ။

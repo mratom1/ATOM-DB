@@ -160,7 +160,7 @@ before advancing the native log commit index; only the exact locally
 accepted entry and current term can advance commitment. The operator-triggered network log protocol uses a separate strict-PQ ALPN,
 independently pinned leaf before payload, bounded exact APPEND/COMMIT frames,
 and signed peer-specific ACK/commit receipts. Native journal and the separate
-external floor are durable before a success receipt is emitted. Dedicated mode-3 native raw application is now scoped to a separately signed raw-batch membership; ordinary raw/relational write opens are fenced, and the apply marker and mutations are committed atomically. No leader lease, automatic online native apply or general SQL write protocol is provided yet. Trusted
+external floor are durable before a success receipt is emitted. Dedicated mode-3 native raw application is now scoped to a separately signed raw-batch membership; ordinary raw/relational write opens are fenced, and the apply marker and mutations are committed atomically. Online raw apply is now available after durable log and floor, with separate explicit native health/applied status. No leader lease or general SQL write protocol is provided yet. Trusted
 nodes must not clone/rollback keys and state.
 
 Historical committed transfer authenticates the original exact entry and

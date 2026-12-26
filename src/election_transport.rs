@@ -4,6 +4,7 @@
 use super::*;
 use crate::consensus_election::{self as e,Checkpoint,ElectionNode,NodeId,NodeState,Request,VerifiedMembership,Vote,EntryHeader,AppendAck,CommitCertificate,CommitReceipt};
 use blake2::{Blake2b512,Digest};
+use crate::replicated_apply::ReplicatedRawDb;
 use std::{path::PathBuf,os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt}};
 
 pub const ELECTION_ALPN:&[u8]=b"atomdb-election-v1";
@@ -185,7 +186,7 @@ impl FloorSink{
         File::open(&self.dir)?.sync_all()?;self.last=Some(c);Ok(())
     }
 }
-struct Inner{node:ElectionNode,floor:FloorSink,failed:bool}
+struct Inner{node:ElectionNode,floor:FloorSink,failed:bool,native:Option<ReplicatedRawDb>,native_failed:bool,native_last_verified:u64}
 impl Inner{
     fn state(&self)->Result<NodeState>{if self.failed{Err(Error::Poisoned)}else{self.node.state()}}
     fn persist(&mut self)->Result<()>{
@@ -193,7 +194,25 @@ impl Inner{
         if let Err(e)=self.floor.store(c){self.failed=true;return Err(e);}
         Ok(())
     }
+    fn apply_native(&mut self)->Result<()>{
+        if self.native_failed{return Err(bad("native replica application requires recovery"));}
+        if let Some(native)=self.native.as_mut(){
+            let result=(||->Result<()>{
+                while native.apply_next(&self.node)?{self.native_last_verified=native.progress(&self.node)?.applied.index;}
+                self.native_last_verified=native.progress(&self.node)?.applied.index;Ok(())
+            })();
+            if result.is_err(){self.native_failed=true;}
+            result?;
+        }
+        Ok(())
+    }
+    fn native_status(&self)->Result<NativeApplyStatus>{
+        let s=self.state()?;
+        Ok(NativeApplyStatus{enabled:self.native.is_some(),healthy:self.native.is_some()&&!self.native_failed,last_verified_applied_index:self.native_last_verified,committed_index:s.committed.index})
+    }
 }
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub struct NativeApplyStatus{pub enabled:bool,pub healthy:bool,pub last_verified_applied_index:u64,pub committed_index:u64}
 pub struct CampaignReport{pub term:u64,pub votes:usize,pub unavailable:usize,pub denied:usize,pub superseded:bool,pub certificate:Option<Vec<u8>>}
 pub struct ReplicationReport{pub position:e::LogPosition,pub accepted:usize,pub unavailable:usize,pub local_committed:bool,pub remote_committed:usize,pub superseded:bool}
 /// Shared owner of the exclusive native ElectionNode. Campaign network I/O
@@ -201,6 +220,19 @@ pub struct ReplicationReport{pub position:e::LogPosition,pub accepted:usize,pub 
 pub struct ElectionControl{inner:Mutex<Inner>,peers:ElectionPeerMap,timeout:Duration}
 impl ElectionControl{
     pub fn state(&self)->Result<NodeState>{self.inner.lock().map_err(|_|Error::Poisoned)?.state()}
+    pub fn native_status(&self)->Result<NativeApplyStatus>{self.inner.lock().map_err(|_|Error::Poisoned)?.native_status()}
+    pub fn state_with_native(&self)->Result<(NodeState,NativeApplyStatus)>{let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;Ok((inner.state()?,inner.native_status()?))}
+    /// Local operator read of the exact currently applied local committed
+    /// prefix. This is not a quorum-linearizable remote read guarantee.
+    pub fn native_value(&self,key:u64)->Result<(Option<Zeroizing<Vec<u8>>>,u64)>{
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
+        let status=inner.native_status()?;
+        if !status.healthy||status.last_verified_applied_index!=status.committed_index{return Err(bad("native replica is missing, unhealthy or behind committed log"));}
+        if key==0{return Err(bad("native replica marker is reserved"));}
+        let result={let Inner{node,native,..}=&mut *inner;native.as_mut().ok_or(bad("native replica not attached"))?.get(node,key)};
+        match result{Ok(value)=>Ok((value.map(Zeroizing::new),status.last_verified_applied_index)),Err(error)=>{inner.native_failed=true;Err(error)}}
+
+    }
     fn grant(&self,artifact:&[u8])->Result<Option<Vec<u8>>>{
         // Reject malformed/signature failures before contending on node state.
         Request::verify(artifact,&self.peers.membership)?;
@@ -217,11 +249,14 @@ impl ElectionControl{
     }
     fn confirm_commit(&self,proof:&[u8])->Result<Vec<u8>>{
         let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;
-        let receipt=inner.node.commit_entry_receipt(proof)?;inner.persist()?;Ok(receipt)
+        let receipt=inner.node.commit_entry_receipt(proof)?;inner.persist()?;
+        // The receipt acknowledges the durable LOG, even if native apply
+        // fails. The local status separately exposes native recovery required.
+        let _=inner.apply_native();Ok(receipt)
     }
     fn install_historical(&self,election:&[u8],artifact:&[u8],proof:&[u8])->Result<Vec<u8>>{
         let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;
-        let receipt=inner.node.install_committed_entry_receipt(election,artifact,proof)?;inner.persist()?;Ok(receipt)
+        let receipt=inner.node.install_committed_entry_receipt(election,artifact,proof)?;inner.persist()?;let _=inner.apply_native();Ok(receipt)
     }
     /// Trusted operator pushes exact committed sequential artifacts to one
     /// pinned peer. Only a strictly older uncommitted conflicting suffix
@@ -244,6 +279,7 @@ impl ElectionControl{
         let (artifact,ack)={
             let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
             let state=inner.state()?;
+            if inner.native_failed{return Err(bad("native replica application requires recovery before new writes"));}
             if state.last!=state.committed{return Err(bad("replicated uncommitted tail requires exact resume"));}
             let result=inner.node.propose_entry(election,payload)?;inner.persist()?;result
         };
@@ -277,7 +313,7 @@ impl ElectionControl{
                 return Ok(ReplicationReport{position:h.position(),accepted:acks.len(),unavailable,local_committed:s.committed.index>=h.index,remote_committed:0,superseded});
             }
             let proof=Zeroizing::new(CommitCertificate::build(&self.peers.membership,election,header,&acks)?);
-            inner.node.commit_entry(&proof)?;inner.persist()?;proof
+            inner.node.commit_entry(&proof)?;inner.persist()?;let _=inner.apply_native();proof
         };
         let mut remote_committed=0;
         // The local current-term quorum proof was committed before release.
@@ -330,8 +366,23 @@ impl ElectionNetwork{
         Arc::get_mut(&mut tls).ok_or(Error::Poisoned)?.alpn_protocols.push(REPLICATED_LOG_ALPN.to_vec());
         let floor=FloorSink::open(floor_dir.as_ref(),&node)?;
         let listener=TcpListener::bind(self_peer.address)?;listener.set_nonblocking(true)?;
-        let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node,floor,failed:false}),peers,timeout});
+        let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node,floor,failed:false,native:None,native_failed:false,native_last_verified:0}),peers,timeout});
         Ok(Self{listener,tls,control,timeout,max_connections})
+    }
+    /// Open a separately initialized encrypted raw replica before serving.
+    /// Authenticate node/marker and replay the complete committed prefix
+    /// before reporting readiness; no writes before quorum or writable lease.
+    pub fn attach_native_raw(&mut self,path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<NativeApplyStatus>{
+        let path=fs::canonicalize(path.as_ref())?;
+        let mut inner=self.control.inner.lock().map_err(|_|Error::Poisoned)?;
+        inner.state()?;
+        if inner.native.is_some()||path.starts_with(inner.node.state_directory())||path.starts_with(&inner.floor.dir){
+            return Err(bad("native apply file must be separate and attached exactly once"));
+        }
+        let native=ReplicatedRawDb::open(&path,password,key,&inner.node)?;
+        inner.native_last_verified=native.progress(&inner.node)?.applied.index;
+        inner.native=Some(native);inner.apply_native()?;
+        inner.native_status()
     }
     pub fn local_addr(&self)->Result<SocketAddr>{Ok(self.listener.local_addr()?)}
     pub fn control(&self)->Arc<ElectionControl>{self.control.clone()}
@@ -476,7 +527,7 @@ mod tests{
         let other1=TcpListener::bind("127.0.0.1:0").unwrap();let other3=TcpListener::bind("127.0.0.1:0").unwrap();
         let bytes=map_bytes(&m,[other1.local_addr().unwrap(),addr,other3.local_addr().unwrap()],&ca);
         let peers=ElectionPeerMap::verify(m.clone(),&bytes,hash(&bytes)).unwrap();
-        let floor=FloorSink::open(&floor,&n).unwrap();let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node:n,floor,failed:false}),peers,timeout:Duration::from_millis(500)});
+        let floor=FloorSink::open(&floor,&n).unwrap();let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node:n,floor,failed:false,native:None,native_failed:false,native_last_verified:0}),peers,timeout:Duration::from_millis(500)});
         let (tx,rx)=mpsc::channel();let (finish,wait)=mpsc::channel();
         let peer=thread::spawn(move||{listener.set_nonblocking(true).unwrap();let started=Instant::now();loop{
             match listener.accept(){Ok((socket,_))=>{tx.send(()).unwrap();let _=wait.recv_timeout(Duration::from_secs(5));drop(socket);break;},
