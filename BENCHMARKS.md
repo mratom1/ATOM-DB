@@ -75,7 +75,7 @@ Linux 100,000 initial keys, 5 rounds of 1,000-key durable transactions, 50,000 l
 Windows same workload: churn 4.289242s, compaction 0.417934s, independent reopen+verify 0.112232s, identical physical sizes and 95.311% reduction; exact all 50,000 records verified.
 
 ## Numeric UNIQUE B+ secondary index checkpoint
-Linux same 100,000 synthetic relational rows, 64 deterministic equality lookups (forced table scan compared to persistent unique index; every returned value matched), P95 scan 38,085.407us vs index 90.530us, index build 1.751194s, all 100,000 index mappings verified, native bytes 9,588,736→16,044,032. One warm/mixed cache run; no universal performance claim. Reproduce unique_index_bench example, full hardware/settings in UNIQUE_INDEX_TEST_REPORT.md.
+Linux same 100,000 synthetic relational rows, 64 deterministic equality lookups (forced table scan compared to persistent unique index; every returned value matched), P95 scan 38,085.407us vs index 90.530us, index build 1.751194s, all 100,000 index mappings verified, native bytes 9,588,736→16,044,032. One warm/mixed cache run; no universal performance claim. Reproduce unique_index_bench example, full hardware/settings in TEST_REPORT_ENGINE.md.
 
 Linux 1M exact indexed mappings and 64 comparisons: scan P95 313,873.300us vs index 251.563us, index build 15.662936s. Windows 100k: scan P95 23,656.1us vs index 37.2us, index build 0.741271s. Windows 1M: scan P95 584,607.5us vs index 198.4us, index build 14.331862s. All sample workloads verified; one run each, no production performance guarantee.
 
@@ -85,23 +85,23 @@ Linux 100k encrypted rows, 80k hot-value duplicates and 128 other groups; 32 sel
 Windows same encrypted 100k skew test: build 1.585824s, check 0.150281s, 80k streamed hot group 0.106868s, forced scan P95 90,356us vs posting 2,332.4us, packed compaction 1.436273s. Exact 5,001 selective matches and all 100,000 values verified; same physical sizes as Linux.
 
 ## Exact UTF-8 encrypted text hash equality benchmark
-Linux 100k synthetic Myanmar dictionary-like text rows verified, 64 exact forced-scan versus text-hash lookup comparisons. Scan P95 119,631.878us vs text hash P95 337.313us, index build 2.722440s. Encrypted physical bytes pre-index 14,347,744→indexed 19,120,688→packed 17,730,992; compaction 2.690397s. All 100k mappings checked, no production guarantee. See TEXT_INDEX_TEST_REPORT.md.
+Linux 100k synthetic Myanmar dictionary-like text rows verified, 64 exact forced-scan versus text-hash lookup comparisons. Scan P95 119,631.878us vs text hash P95 337.313us, index build 2.722440s. Encrypted physical bytes pre-index 14,347,744→indexed 19,120,688→packed 17,730,992; compaction 2.690397s. All 100k mappings checked, no production guarantee. See TEST_REPORT_ENGINE.md.
 
 Windows actual encrypted text equality 1M: exact all million entries and 64 comparisons, P95 forced scan 537,709.3us vs hash 102.9us, index build 40.665103s, physical 143,208,960→2,931,133,528→176,971,128 bytes after verified compaction (38.044280s). Substantial COW index-build amplification remains a measured optimization target.
 
 Linux tmpfs 1M encrypted text equality exact all million entries and 64 comparisons, P95 forced scan 1,387,431.048us vs hash 1,904.948us; index build 93.652994s, full check 49.879107s, verified compaction 96.457558s, identical physical sizes to Windows. tmpfs is not persistent disk durability evidence.
 
 ## External exact encrypted rollback checkpoint
-Linux tmpfs synthetic raw 100k and 1M, 4KiB pages, 64B sorted records, exact all values verified. Capture including integrity+digest: 0.090816s / 0.908344s; anchored open incl KDF + digest + integrity: 0.368049s / 1.179029s, committed ciphertext 9,045,392 / 90,288,840 B. O(committed bytes); no persistent disk proof or 1B claim. See ROLLBACK_ANCHOR_TEST_REPORT.md.
+Linux tmpfs synthetic raw 100k and 1M, 4KiB pages, 64B sorted records, exact all values verified. Capture including integrity+digest: 0.090816s / 0.908344s; anchored open incl KDF + digest + integrity: 0.368049s / 1.179029s, committed ciphertext 9,045,392 / 90,288,840 B. O(committed bytes); no persistent disk proof or 1B claim. See TEST_REPORT_SECURITY.md.
 
 ## Shared immutable snapshot benchmark
-Encrypted raw 100k/1M tmpfs synthetic rows, concurrent writer 1000 updates/1000 deletes/1 insert committed between old reader batches. Exact all old 100k/1M and current 99,001/999,001 values. Writer .010113/.010378s; old scan incl writer .091945/.940737s; new scan .075526/.972031s; retained physical growth 198,528 B each. One run, no physical disk proof. See SNAPSHOT_TEST_REPORT.md.
+Encrypted raw 100k/1M tmpfs synthetic rows, concurrent writer 1000 updates/1000 deletes/1 insert committed between old reader batches. Exact all old 100k/1M and current 99,001/999,001 values. Writer .010113/.010378s; old scan incl writer .091945/.940737s; new scan .075526/.972031s; retained physical growth 198,528 B each. One run, no physical disk proof. See TEST_REPORT_DISTRIBUTED.md.
 
 ## Optional encrypted commit-intent journal benchmark
-Paired same engine encrypted raw 100k/1M rows (100 commits, batches 1000/10000), tmpfs, all syncs enabled, exact all values compared. COW .642815/6.928371s vs journal .824506/10.171551s; physical sizes identical 19,339,896/182,579,544 B, no pending sidecar after success. See ENCRYPTED_COMMIT_JOURNAL_TEST_REPORT.md. Not physical disk proof.
+Paired same engine encrypted raw 100k/1M rows (100 commits, batches 1000/10000), tmpfs, all syncs enabled, exact all values compared. COW .642815/6.928371s vs journal .824506/10.171551s; physical sizes identical 19,339,896/182,579,544 B, no pending sidecar after success. See TEST_REPORT_SECURITY.md. Not physical disk proof.
 
 ## Optional live credential rewrap
-Linux tmpfs encrypted raw 100k/1M exact values, post-envelope ciphertext byte-identical, unchanged physical 9,045,392/90,288,840B and data generation. Rewrap .490363/.919494s, new credential open .676308/.553965s, host contention; fixed envelope writes, no data-key change. See ROTATABLE_CREDENTIALS_TEST_REPORT.md.
+Linux tmpfs encrypted raw 100k/1M exact values, post-envelope ciphertext byte-identical, unchanged physical 9,045,392/90,288,840B and data generation. Rewrap .490363/.919494s, new credential open .676308/.553965s, host contention; fixed envelope writes, no data-key change. See TEST_REPORT_SECURITY.md.
 
 ### Globally sorted hash index bulk construction
 
@@ -121,11 +121,11 @@ See [SQL_DETAILS.md](SQL_DETAILS.md#doc-decimal-type) for 38-digit exact decimal
 
 ## SQLite migration (verified, development)
 
-See MIGRATION_TEST_REPORT.md. 100,002 rows in 7.406201 s (128-row batches) and 8.759021 s (1024-row batches); 1,000,002 rows in 134.285865 s, encrypted target, two indexes, exact data comparison, full integrity and reopen checks, peak RSS 114,480 KiB. Shared tmpfs, concurrent regression load, not a raw storage benchmark. Source SHA256 unchanged.
+See TEST_REPORT_SDK.md. 100,002 rows in 7.406201 s (128-row batches) and 8.759021 s (1024-row batches); 1,000,002 rows in 134.285865 s, encrypted target, two indexes, exact data comparison, full integrity and reopen checks, peak RSS 114,480 KiB. Shared tmpfs, concurrent regression load, not a raw storage benchmark. Source SHA256 unchanged.
 
 ## Relational authenticated commit-intent journal
 
-See RELATIONAL_JOURNAL_TEST_REPORT.md. 1M synthetic encrypted rows, 1000-row committed batches: COW 9.980132 s and journaled 10.649780 s inserts, both 132,575,304 physical bytes with unique index; exact rows/integrity/reopen verified. Shared Linux temp storage under concurrent regression, not physical SSD durability or universal performance claim.
+See TEST_REPORT_SECURITY.md. 1M synthetic encrypted rows, 1000-row committed batches: COW 9.980132 s and journaled 10.649780 s inserts, both 132,575,304 physical bytes with unique index; exact rows/integrity/reopen verified. Shared Linux temp storage under concurrent regression, not physical SSD durability or universal performance claim.
 
 ## New authenticated-journal scale run (2026-12-26, 0.4.0 unchanged)
 
@@ -156,7 +156,7 @@ See TEST_REPORT_SECURITY.md; native journaled relational encrypted 100k, 1M, 10M
 
 ## Point concurrency and authenticated physical generation recovery (Linux, development)
 
-Actual synchronized 100,000 encrypted raw 64-byte-record fixture with eight threads, 100 waves and 16 disjoint keys per writer: 800 attempted commits. Whole-generation validation accepted 100, rejected 700; exact point-set validation accepted all 800, no conflicts. Elapsed update stages 0.423894s and 0.767282s respectively (1,600 vs 12,800 actual updated rows). All 100,000 reopened values verified. This is avoidable conflict reduction, **not** a speed ratio or external-engine comparison. See MVCC_POINT_TRANSACTIONS.md.
+Actual synchronized 100,000 encrypted raw 64-byte-record fixture with eight threads, 100 waves and 16 disjoint keys per writer: 800 attempted commits. Whole-generation validation accepted 100, rejected 700; exact point-set validation accepted all 800, no conflicts. Elapsed update stages 0.423894s and 0.767282s respectively (1,600 vs 12,800 actual updated rows). All 100,000 reopened values verified. This is avoidable conflict reduction, **not** a speed ratio or external-engine comparison. See DISTRIBUTED_DETAILS.md.
 
 Authenticated native physical redo archive verified 100,000 and 1,000,000 32-byte raw record fixtures, 12 segments each, previous/current generation restored to new independently encrypted file with all values exact. 1M source 58,379,600 bytes + archive 57,806,480 bytes; baseline journal writes 1.129146s, archived writes 2.911687s, full previous generation recovery 5.354217s, current 3.707974s, peak child RSS 68,408 KiB, separate exact verification 2.986672s / 2.506258s. Shared Linux ext4 virtual host; not cache-controlled comparison. See TEST_REPORT_DISTRIBUTED.md and benchmarks/pitr-linux-20261226.json. Additional actual 10M raw 32-byte generation recovery: 12 segments, 100k updated, archive 577,015,088 bytes in addition to source 582,650,688 bytes, latest restore 16.763001s and complete exact check 8.164317s; earlier restore 22.258874s and exact check 8.881589s. Peak child RSS 68,916 KiB. Baseline/archived writes 12.924113s/26.631904s. Full 10M exact values verified at both generations. No 100M/billion PITR or distributed throughput benchmark claimed.
 
@@ -191,3 +191,35 @@ Not WAN throughput or consensus. See [TEST_REPORT_DISTRIBUTED.md](TEST_REPORT_DI
 Strict-PQ remote relational replica pull: actual 100k, 1M and 10,000,000 exact recovered rows; see [replica transport test report](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report) and [measured benchmark log](qa_reports/linux-replica-pull-bench.txt). Per-row relational update COW amplification is measured explicitly; no WAN or billion-record claim.
 
 Unindexed native/SQL point update coalescing: 1M exact same-host physical suffix 163,843,000 → 709,112 bytes; 10M historical row baseline 2,048,031,752 → 6,984,280 bytes. See [executed comparison](qa_reports/linux-batch-update-bench.txt) and [existing replica report](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report). Times scoped to observed workloads; not WAN or all-indexed throughput.
+
+## Replicated raw local quorum and native application (2026-12-26)
+
+Reproducible `cargo build --offline --locked --release --features server-pq --example replicated_apply_bench` and `target/release/examples/replicated_apply_bench 100000 4096` / `target/release/examples/replicated_apply_bench 1000000 4096`. Two independently locked native node stores, 3 configured members, two distinct majority acknowledgements, authenticated encrypted logs and independently synced floor output, dedicated encrypted mode-3 native databases, 64-byte deterministic records and 4096-entry maximum batches. Measured data below is local durable sequential bulk workload, not WAN throughput or single-record random query latency. Reopened both native files and checked every value, count and idempotence; no external existing DB engine.
+
+    os=Linux-6.18.64-x86_64-with-glibc2.41
+    available_cpus=9
+    model name	: AMD EPYC 7763 64-Core Processor
+    MemTotal:       10206448 kB
+    Filesystem     Type 1K-blocks    Used Available Use% Mounted on
+    /dev/vdb       ext4  20466256 2526124  16875172  14% QA-workspace
+    rustc 1.90.0 (1159e78c4 2025-09-14)
+    records=100000 row_bytes=64 batch=4096 local_nodes=2 configured_members=3 page_size=4096 durable=true independently_synced_floors=true encrypted=true committed_index=25
+    elapsed_s=3.554946 quorum_log_s=0.807004 native_apply_two_s=2.725077 exact_reopen_verify_two_s=2.143350 end_to_end_records_per_s=28129.83
+    batch_p50_ms=117.099 batch_p95_ms=294.948 batch_p99_ms=343.607 batch_max_ms=343.607
+    native_a_bytes=18624368 native_b_bytes=18624368 log_a_bytes=8612576 log_b_bytes=8612576 floor_a_bytes=6656 floor_b_bytes=6656 exact_verified_records_per_replica=100000
+    peak_child_rss_kib=71552 user_cpu_s=6.758928 system_cpu_s=1.020878 input_blocks=0 output_blocks=8
+
+    os=Linux-6.18.64-x86_64-with-glibc2.41
+    available_cpus=9
+    model name	: AMD EPYC 7763 64-Core Processor
+    MemTotal:       10206448 kB
+    Filesystem     Type 1K-blocks    Used Available Use% Mounted on
+    /dev/vdb       ext4  20466256 2526180  16875116  14% QA-workspace
+    rustc 1.90.0 (1159e78c4 2025-09-14)
+    records=1000000 row_bytes=64 batch=4096 local_nodes=2 configured_members=3 page_size=4096 durable=true independently_synced_floors=true encrypted=true committed_index=245
+    elapsed_s=41.748371 quorum_log_s=13.081668 native_apply_two_s=28.096874 exact_reopen_verify_two_s=29.155370 end_to_end_records_per_s=23953.03
+    batch_p50_ms=108.294 batch_p95_ms=509.145 batch_p99_ms=1025.723 batch_max_ms=1556.666
+    native_a_bytes=186798264 native_b_bytes=186798264 log_a_bytes=85932456 log_b_bytes=85932456 floor_a_bytes=62976 floor_b_bytes=62976 exact_verified_records_per_replica=1000000
+    peak_child_rss_kib=72224 user_cpu_s=67.167519 system_cpu_s=11.662539 input_blocks=0 output_blocks=0
+
+[100k raw benchmark log](qa_reports/linux-native-apply-bench-100k.txt), [1M raw benchmark log](qa_reports/linux-native-apply-bench-1m.txt). No billion-record distributed claim.

@@ -1,6 +1,6 @@
 # ATOM DB 0.4.0 SQL subset (experimental)
 
-Current consolidated scope: CURRENT_FEATURE_MATRIX.md and REPOSITORY_AUDIT.md. Feature-specific sections below extend the initial SQL subset; later verified capabilities supersede earlier checkpoint limitations.
+Current consolidated scope: CURRENT_FEATURE_MATRIX.md and TEST_REPORT_ENGINE.md. Feature-specific sections below extend the initial SQL subset; later verified capabilities supersede earlier checkpoint limitations.
 Independent Rust tokenizer/parser and evaluator, no existing SQL engine. `atomdb rel-create FILE.atomdb`, `atomdb sql FILE.atomdb 'SCRIPT'` or `sql-file FILE.atomdb SCRIPT_PATH`, `rel-check FILE.atomdb`. Raw v1 commands remain separate. CLI emits tab-separated values/events; output during a script is provisional until `transaction=commit`.
 
 Implemented:
@@ -40,9 +40,9 @@ fn insert(db: &mut RelDb) -> atomdb::Result<()> {
 
 The example value containing quotes/SQL is stored as data, not executed. This provides an injection-safe value binding API; do not build untrusted SQL identifiers or fragments through string interpolation.
 
-Numeric unique secondary B+ indexes now supported: CREATE UNIQUE INDEX name ON table(column), DROP INDEX name, REINDEX name, EXPLAIN SELECT. SQL equality and numeric single-column comparisons (<, <=, >, >=) use indexed lookup/range when appropriate; explicit ORDER BY id on secondary range uses table scan to preserve order. See UNIQUE_NUMERIC_INDEX.md. CREATE INDEX now supports nonunique numeric posting trees; see NONUNIQUE_NUMERIC_INDEX.md. Other secondary index types remain unsupported.
+Numeric unique secondary B+ indexes now supported: CREATE UNIQUE INDEX name ON table(column), DROP INDEX name, REINDEX name, EXPLAIN SELECT. SQL equality and numeric single-column comparisons (<, <=, >, >=) use indexed lookup/range when appropriate; explicit ORDER BY id on secondary range uses table scan to preserve order. See SQL_DETAILS.md. CREATE INDEX now supports nonunique numeric posting trees; see SQL_DETAILS.md. Other secondary index types remain unsupported.
 
-CREATE INDEX and CREATE UNIQUE INDEX also support TEXT exact UTF-8 hash equality with actual row verification (TEXT HASH B+ EQUALITY LOOKUP plan). Text prefix LIKE remains a scan; lexical range unsupported. No normalization/collation or ordered text search implied. See TEXT_EQUALITY_INDEX.md.
+CREATE INDEX and CREATE UNIQUE INDEX also support TEXT exact UTF-8 hash equality with actual row verification (TEXT HASH B+ EQUALITY LOOKUP plan). Text prefix LIKE remains a scan; lexical range unsupported. No normalization/collation or ordered text search implied. See SQL_DETAILS.md.
 
 ### Bounded embedded SQL analytics
 
@@ -86,6 +86,6 @@ See [SQL_DETAILS.md](SQL_DETAILS.md#doc-decimal-type) for 38-digit exact decimal
 
 ## Local transaction savepoints
 
-Within explicit atomic BEGIN ... COMMIT/ROLLBACK scripts, SAVEPOINT name, ROLLBACK TO [SAVEPOINT] name, RELEASE [SAVEPOINT] name (bounded nested stack). Prepared/remote single statement transaction controls are rejected; any execution error still triggers full script rollback. See SAVEPOINTS.md.
+Within explicit atomic BEGIN ... COMMIT/ROLLBACK scripts, SAVEPOINT name, ROLLBACK TO [SAVEPOINT] name, RELEASE [SAVEPOINT] name (bounded nested stack). Prepared/remote single statement transaction controls are rejected; any execution error still triggers full script rollback. See SQL_DETAILS.md.
 
-Explicit remote command 17 provides an atomic prepared DML/select batch and expanded authorized SQL operators including supported analytics, join, sort, MATCH and AND. See REMOTE_ATOMIC_BATCH.md. Legacy command 16 retains its stricter single-statement policy. DDL remains local.
+Explicit remote command 17 provides an atomic prepared DML/select batch and expanded authorized SQL operators including supported analytics, join, sort, MATCH and AND. See SQL_DETAILS.md. Legacy command 16 retains its stricter single-statement policy. DDL remains local.

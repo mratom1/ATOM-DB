@@ -1,4 +1,4 @@
-//! Local and strict-PQ network election control; never opens a writable DB.
+//! Local and strict-PQ network election control, with dedicated quorum-only native apply.
 #[cfg(unix)]
 mod platform{
     use atomdb::{Error,Result,pq_identity::{OwnerSigningKey,PUBLIC_KEY_BYTES},consensus_election::{self as e,Member,Membership,VerifiedMembership,LogPosition,ElectionNode,Checkpoint}};
@@ -126,10 +126,10 @@ mod platform{
                 if a.len()!=4{return Err(invalid("key-public NODE_PRIVATE_DER NEW_PUBLIC"));}
                 write_out(&fresh(arg(a,3)?)?,&signer(arg(a,2)?)?.public_key()?)?;
             }
-            "membership-sign"=>{
+            "membership-sign"|"membership-sign-raw"=>{
                 if a.len()<12||(a.len()-6)%2!=0||a.len()>6+e::MAX_MEMBERS*2{return Err(invalid("membership-sign OWNER_DER CLUSTER EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ..."));}
                 let mut members=Vec::new();for pair in a[6..].chunks_exact(2){members.push(Member{id:hex(&pair[0])?,public_key:public(&pair[1])?});}
-                let m=Membership::new(hex(arg(a,3)?)?,number(arg(a,4)?)?,members)?;
+                let m=if a[1]=="membership-sign-raw"{Membership::new_raw(hex(arg(a,3)?)?,number(arg(a,4)?)?,members)?}else{Membership::new(hex(arg(a,3)?)?,number(arg(a,4)?)?,members)?};
                 let artifact=m.sign(&signer(arg(a,2)?)?)?;write_out(&fresh(arg(a,5)?)?,&artifact)?;
                 println!("membership_pin={}",text_hex(&VerifiedMembership::artifact_digest(&artifact)));
             }
@@ -161,6 +161,39 @@ mod platform{
                 if a.len()!=13{return Err(invalid("node-log-enable COMMON OLD_FLOOR NEW_FLOOR"));}
                 let output=outputs(arg(a,10)?,&[arg(a,12)?])?;let mut n=node(a)?;
                 let floor=n.enable_replicated_log()?;write_out(&output[0],&floor.to_bytes())?;report(&n)?;
+            }
+            "node-raw-create"|"node-raw-apply"|"node-raw-check"=>{
+                use atomdb::replicated_apply::ReplicatedRawDb;
+                let create=a[1]=="node-raw-create";let apply=a[1]=="node-raw-apply";
+                if (create||apply)&&a.len()!=16||!create&&!apply&&a.len()!=17{return Err(invalid("node-raw-create COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE PAGE_SIZE; node-raw-apply COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE MAX_ENTRIES; node-raw-check COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE KEY EXPECTED_FILE_OR_ABSENT"));}
+                let n=node(a)?;let password=Zeroizing::new(read(arg(a,13)?,1024,true)?);
+                let extra=if arg(a,14)?=="none"{None}else{Some(key(arg(a,14)?)?)};
+                let path=if create{fresh(arg(a,12)?)?}else{fs::canonicalize(arg(a,12)?)?};
+                if path.starts_with(fs::canonicalize(arg(a,10)?)?){return Err(invalid("native replica must be outside election state directory"));}
+                let extra=extra.as_deref();
+                if create{
+                    let ps:u32=number(arg(a,15)?)?.try_into().map_err(|_|invalid("native replica page size"))?;
+                    let db=ReplicatedRawDb::create(&path,ps,&password,extra,&n)?;
+                    println!("native_replica_created=true applied_index={} committed_index={}",db.progress(&n)?.applied.index,db.progress(&n)?.committed.index);
+                }else{
+                    let mut db=ReplicatedRawDb::open(&path,&password,extra,&n)?;
+                    if apply{
+                        let max=number(arg(a,15)?)?;
+                        if !(1..=4096).contains(&max){return Err(invalid("native replica apply count bound"));}
+                        let mut applied=0;
+                        while applied<max&&db.apply_next(&n)?{applied+=1;}
+                        let progress=db.progress(&n)?;
+                        println!("native_replica_applied={} applied_index={} committed_index={}",applied,progress.applied.index,progress.committed.index);
+                    }else{
+                        let value=db.get(&n,number(arg(a,15)?)?)?;
+                        let matches=if arg(a,16)?=="absent"{value.is_none()}else{
+                            let expected=Zeroizing::new(read(arg(a,16)?,e::MAX_LOG_PAYLOAD,false)?);
+                            value.as_deref()==Some(expected.as_slice())
+                        };
+                        if !matches{return Err(invalid("native replica value differs from explicit expectation"));}
+                        println!("verified_native_replica_value=true applied_index={}",db.progress(&n)?.applied.index);
+                    }
+                }
             }
             "node-log-check"=>{
                 if a.len()!=14{return Err(invalid("node-log-check COMMON OLD_FLOOR INDEX EXPECTED_FILE"));}
@@ -199,7 +232,7 @@ mod platform{
                 let m=membership(a)?;let r=e::verify_certificate(&m,&read(arg(a,7)?,e::MAX_CERTIFICATE_BYTES,false)?)?;
                 println!("historical_election_certificate=true term={} candidate={} request_digest={}",r.term,text_hex(&r.candidate),text_hex(&r.request_digest()));
             }
-            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\nnode-log-enable COMMON OLD_FLOOR NEW_FLOOR (empty genesis only; no native DB apply)\nnode-log-check COMMON OLD_FLOOR INDEX EXPECTED_FILE\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nTrusted stdin: status, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, replicate<TAB>CERT_FILE<TAB>PAYLOAD_FILE, replicate-resume<TAB>INDEX, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
+            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\nnode-log-enable COMMON OLD_FLOOR NEW_FLOOR (empty genesis only; no native DB apply)\nnode-log-check COMMON OLD_FLOOR INDEX EXPECTED_FILE\nnode-raw-create COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE PAGE_SIZE\nnode-raw-apply COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE MAX_ENTRIES\nnode-raw-check COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE KEY EXPECTED_FILE_OR_ABSENT\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nTrusted stdin: status, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, replicate<TAB>CERT_FILE<TAB>PAYLOAD_FILE, replicate-resume<TAB>INDEX, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
             _=>return Err(invalid("unknown election command"))
         }
         Ok(())

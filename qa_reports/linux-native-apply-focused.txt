@@ -1,0 +1,11 @@
+   Compiling atomdb v0.4.0 (ATOM-DB)
+    Finished `release` profile [optimized] target(s) in 1m 49s
+     Running tests/replicated_log.rs (target/release/deps/replicated_log-0a820c029a777d33)
+
+running 4 tests
+test authenticated_ciphertext_tamper_torn_record_and_rollback_detected ... ok
+test native_quorum_applied_database_exact_replay_and_mode_fence ... ok
+test no_opaque_legacy_log_activation_conflicts_old_term_and_forged_commit_proof ... ok
+test real_durable_quorum_log_v1_migration_encrypted_payload_and_prefix_commit ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.90s

@@ -22,6 +22,8 @@ pub mod sql;
 pub mod pq_identity;
 #[cfg(all(unix,feature="pq-identity"))]
 pub mod consensus_election;
+#[cfg(all(unix,feature="pq-identity"))]
+pub mod replicated_apply;
 #[cfg(feature="server-pq")]
 pub mod pq_tls_policy;
 
@@ -30,6 +32,8 @@ const DATA_BASE: u64 = HEADER_SLOT * 2;
 const MAGIC: &[u8; 8] = b"ATOMDB01";
 const VERSION: u32 = 1;
 const REL_VERSION: u32 = 2;
+// Dedicated encrypted quorum-applied database mode; ordinary APIs cannot open it.
+const REPLICATED_RAW_VERSION: u32 = 3;
 const PAGE_HEADER: usize = 24;
 const LEAF_SLOT: usize = 24;
 const INNER_SLOT: usize = 16;
@@ -229,7 +233,7 @@ fn decode_header(b: &[u8]) -> Result<Meta> {
         return Err(Error::Corrupt("header magic"));
     }
     let version = u32_at(b, 8);
-    if !matches!(version, VERSION | REL_VERSION) {
+    if !matches!(version, VERSION | REL_VERSION | REPLICATED_RAW_VERSION) {
         return Err(Error::Invalid("unsupported format version"));
     }
     let m = Meta {
@@ -1493,6 +1497,8 @@ impl Tx<'_> {
         let archive_time=match self.db.pitr.as_ref(){Some(a)=>a.next_recorded_time()?,None=>None};
         self.db.poisoned = true;
         self.db.file.sync_data()?;
+        #[cfg(all(test,unix,feature="pq-identity"))]
+        if self.m.version==REPLICATED_RAW_VERSION{replicated_apply::crash_at("before_native_header");}
         if let Some(path)=journal_path {
             #[cfg(test)] journal::crash_at("before_intent");
             journal::write_intent(&self.db.file,self.db.m,self.m,path)?;
@@ -1512,6 +1518,8 @@ impl Tx<'_> {
             .seek(SeekFrom::Start((self.m.generation % 2) * HEADER_SLOT))?;
         self.db.file.write_all(&encode_header(self.m))?;
         self.db.file.sync_all()?;
+        #[cfg(all(test,unix,feature="pq-identity"))]
+        if self.m.version==REPLICATED_RAW_VERSION{replicated_apply::crash_at("after_native_header");}
         self.db.m = self.m;
         if let Some(path)=journal_path {
             #[cfg(test)] journal::crash_at("after_header");

@@ -8,7 +8,9 @@ fn key(i:u8)->[u8;32]{[i+20;32]}
 fn private(p:&Path){fs::create_dir(p).unwrap();fs::set_permissions(p,fs::Permissions::from_mode(0o700)).unwrap();}
 struct Fixture{d:tempfile::TempDir,dirs:Vec<PathBuf>,m:VerifiedMembership,keys:Vec<Vec<u8>>}
 impl Fixture{
-    fn new()->Self{
+    fn new()->Self{Self::new_with_policy(false)}
+    fn new_raw()->Self{Self::new_with_policy(true)}
+    fn new_with_policy(raw:bool)->Self{
         let d=tempfile::tempdir().unwrap();let owner=OwnerSigningKey::generate().unwrap();
         let mut keys=Vec::new();let mut members=Vec::new();let mut dirs=Vec::new();
         for i in 1..=3{
@@ -18,7 +20,7 @@ impl Fixture{
             let b=fs::read(der).unwrap();let s=OwnerSigningKey::from_pkcs8(&b).unwrap();members.push(Member{id:id(i),public_key:s.public_key().unwrap()});keys.push(b);
             let dir=d.path().join(format!("node{i}"));private(&dir);dirs.push(dir);
         }
-        let artifact=Membership::new(CLUSTER,1,members).unwrap().sign(&owner).unwrap();
+        let artifact=if raw{Membership::new_raw(CLUSTER,1,members)}else{Membership::new(CLUSTER,1,members)}.unwrap().sign(&owner).unwrap();
         let m=VerifiedMembership::verify(&artifact,&owner.public_key().unwrap(),CLUSTER,1,VerifiedMembership::artifact_digest(&artifact)).unwrap();
         Self{d,dirs,m,keys}
     }
@@ -136,4 +138,51 @@ fn authenticated_ciphertext_tamper_torn_record_and_rollback_detected(){
     corrupted[end..].copy_from_slice(tag.as_ref());fs::write(&path,&corrupted).unwrap();assert!(f.open(1,previous).is_err());
     fs::write(&path,&bytes).unwrap();let a=f.open(1,latest).unwrap();
     assert_eq!(a.accepted_header(1).unwrap().index,1);assert!(a.committed_payload(1).is_err());
+}
+
+#[test]
+fn native_quorum_applied_database_exact_replay_and_mode_fence(){
+    use atomdb::replicated_apply::{ReplicatedRawDb,Mutation,encode_batch};
+    let f=Fixture::new_raw();let mut a=f.create(1);let mut b=f.create(2);let mut c=f.create(3);
+    let ap=f.d.path().join("replica-a.atomdb");let bp=f.d.path().join("replica-b.atomdb");let cp=f.d.path().join("replica-c.atomdb");
+    let password=b"independent raw replica test credential";
+    assert!(ReplicatedRawDb::create(&ap,4096,password,None,&a).is_err());assert!(!ap.exists());
+    for n in [&mut a,&mut b,&mut c]{n.enable_replicated_log().unwrap();}
+    let mut da=ReplicatedRawDb::create(&ap,4096,password,None,&a).unwrap();
+    let mut db=ReplicatedRawDb::create(&bp,8192,password,None,&b).unwrap();
+    let mut dc=ReplicatedRawDb::create(&cp,4096,password,None,&c).unwrap();
+    let cert=f.elect(&mut a,&mut b);
+    let secret="မြန်မာ durable record".repeat(1000);
+    let payload=encode_batch(&[Mutation::Put{key:1,value:secret.as_bytes()},Mutation::Put{key:2,value:b"two"}]).unwrap();
+    let (entry,ack)=a.propose_entry(&cert,&payload).unwrap();
+    assert!(!da.apply_next(&a).unwrap());assert_eq!(da.get(&a,1).unwrap(),None);
+    assert!(da.apply_next(&b).is_err());assert!(da.get(&a,0).is_err());
+    let back=b.append_entry(&cert,&entry).unwrap();assert!(!db.apply_next(&b).unwrap());
+    let proof=CommitCertificate::build(&f.m,&cert,header(&entry),&[ack,back]).unwrap();
+    a.commit_entry(&proof).unwrap();b.commit_entry(&proof).unwrap();
+    assert!(da.apply_next(&a).unwrap());assert!(db.apply_next(&b).unwrap());assert!(!dc.apply_next(&c).unwrap());
+    assert_eq!(da.get(&a,1).unwrap().unwrap(),secret.as_bytes());assert_eq!(db.get(&b,2).unwrap().unwrap(),b"two");
+    assert!(!da.apply_next(&a).unwrap());assert_eq!(da.check(&a).unwrap(),2);assert_eq!(db.check(&b).unwrap(),2);
+    let first=da.progress(&a).unwrap().applied;
+    let second=encode_batch(&[Mutation::Delete{key:1},Mutation::Put{key:2,value:b"replacement"},Mutation::Put{key:u64::MAX,value:b"max"}]).unwrap();
+    let (entry,ack)=a.propose_entry(&cert,&second).unwrap();let back=b.append_entry(&cert,&entry).unwrap();
+    let proof=CommitCertificate::build(&f.m,&cert,header(&entry),&[ack,back]).unwrap();a.commit_entry(&proof).unwrap();b.commit_entry(&proof).unwrap();
+    drop(da);drop(db);let before=fs::read(&ap).unwrap();
+    assert!(atomdb::Db::open_encrypted(&ap,password,None).is_err());
+    assert!(atomdb::relational::RelDb::open_encrypted(&ap,password,None).is_err());
+    assert!(ReplicatedRawDb::open(&ap,password,None,&b).is_err());
+    assert_eq!(fs::read(&ap).unwrap(),before);assert!(!before.windows(secret.len()).any(|w|w==secret.as_bytes()));
+    let mut da=ReplicatedRawDb::open(&ap,password,None,&a).unwrap();assert_eq!(da.progress(&a).unwrap().applied,first);
+    let mut db=ReplicatedRawDb::open(&bp,password,None,&b).unwrap();
+    assert!(da.apply_next(&a).unwrap());assert!(db.apply_next(&b).unwrap());assert!(!da.apply_next(&a).unwrap());
+    for (d,n) in [(&mut da,&a),(&mut db,&b)]{
+        assert_eq!(d.get(n,1).unwrap(),None);assert_eq!(d.get(n,2).unwrap().unwrap(),b"replacement");assert_eq!(d.get(n,u64::MAX).unwrap().unwrap(),b"max");assert_eq!(d.check(n).unwrap(),2);
+    }
+    let state=a.state().unwrap();assert!(a.propose_entry(&cert,b"opaque malformed non-raw log").is_err());
+    assert_eq!(a.state().unwrap(),state);assert!(!da.apply_next(&a).unwrap());assert_eq!(da.progress(&a).unwrap().applied.index,2);assert_eq!(da.check(&a).unwrap(),2);
+    // Rebuild a fresh replica from the exact valid committed prefix without overwriting the original.
+    let rebuilt=f.d.path().join("fresh-a.atomdb");let mut again=ReplicatedRawDb::create(&rebuilt,4096,password,None,&a).unwrap();
+    assert!(again.apply_next(&a).unwrap());assert!(again.apply_next(&a).unwrap());assert!(!again.apply_next(&a).unwrap());
+    assert_eq!(again.progress(&a).unwrap().applied,da.progress(&a).unwrap().applied);
+    assert_eq!(again.get(&a,2).unwrap(),da.get(&a,2).unwrap());
 }

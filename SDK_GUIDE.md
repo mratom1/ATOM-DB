@@ -48,11 +48,11 @@ a new native ABI symbol. Single-statement-only wrappers remain unchanged. This o
 UPDATE, parallel writers, logical WAL or general MVCC reclamation.
 
 ## Native ABI v1
-See NATIVE_ABI.md and NATIVE_ABI_TEST_REPORT.md. Native embedded C-compatible shared/static library supports raw and relational encrypted opens, bounded typed SQL bindings and synchronous streaming callbacks. Rust core remains independent, ABI/version and storage compatibility distinct. Other language wrappers and optional native remote SDKs are described below.
+See NATIVE_ABI.md and TEST_REPORT_SDK.md. Native embedded C-compatible shared/static library supports raw and relational encrypted opens, bounded typed SQL bindings and synchronous streaming callbacks. Rust core remains independent, ABI/version and storage compatibility distinct. Other language wrappers and optional native remote SDKs are described below.
 
-Dart/Flutter FFI source binding implemented in sdk/dart (ABI 1), full u64 BigInt, copied typed SQL events, encrypted opens, raw streaming, explicit close. See sdk/dart/README.md and DART_SDK_TEST_REPORT.md.
+Dart/Flutter FFI source binding implemented in sdk/dart (ABI 1), full u64 BigInt, copied typed SQL events, encrypted opens, raw streaming, explicit close. See sdk/dart/README.md and TEST_REPORT_SDK.md.
 
-Java/Kotlin-callable standard JNI source SDK implemented at sdk/android; actual Linux JVM smoke passed with -Xcheck:jni. Android JNI cross-build/runtime and packaged AAR pending. See JNI_SDK_TEST_REPORT.md.
+Java/Kotlin-callable standard JNI source SDK implemented at sdk/android; actual Linux JVM smoke passed with -Xcheck:jni. Android JNI cross-build/runtime and packaged AAR pending. See TEST_REPORT_SDK.md.
 
 Shared snapshot isolation implemented for Rust raw/relational API; C/Dart/JNI bindings, network transactions, parallel I/O, reclamation and WAL remain separate milestones.
 
@@ -106,9 +106,9 @@ See [SQL_DETAILS.md](SQL_DETAILS.md#doc-decimal-type) for 38-digit exact decimal
 
 See DEVELOPER_QUICKSTART.md and DEVELOPER_QUICKSTART_MM.md for tested package install/import commands and examples. Native shared ABI v1 now has optional remote_open, remote_sql, remote_query and remote_capability. Linux x86-64 developer bundle includes actual strict hybrid TLS native .so, static library, CLI/server, Python local wheel with bundled native library, Node local npm tarball with N-API addon, .NET 10 local NuGet package with Linux RID native asset, Go cgo module, Java JAR/JNI adapter, Dart FFI package, C header, C/C++/Rust and app/backend examples, third-party notices and SHA-256 checksums. No public registry publication. Python, Go, Node and C# actual embedded + strict remote tests passed; Java JVM and Dart JIT/AOT embedded latest library smoke passed. Android/Windows/macOS/iOS native package/runtime validation and full extended types/async/pooling remain staged future work, no production-readiness assertion.
 
-For explicit atomic remote prepared batches, optimistic generation-validated writes, and strict ML-DSA certificate clients, see SQL_DETAILS.md and PQ_CERTIFICATE_POLICY.md.
+For explicit atomic remote prepared batches, optimistic generation-validated writes, and strict ML-DSA certificate clients, see SQL_DETAILS.md and SECURITY_DETAILS.md.
 
-Managed encrypted journaled Unix relational storage: use `connect_managed` Python or new `atomdb_managed_open/checkpoint/rotate` C ABI; managed handles support existing SQL/check/backup, separate management key and optional trusted minimum epoch. See MANAGED_DEK_ROTATION.md. Prior remote SDK clients continue to work when the managed server rotates its storage key; no change to account identity.
+Managed encrypted journaled Unix relational storage: use `connect_managed` Python or new `atomdb_managed_open/checkpoint/rotate` C ABI; managed handles support existing SQL/check/backup, separate management key and optional trusted minimum epoch. See SECURITY_DETAILS.md. Prior remote SDK clients continue to work when the managed server rotates its storage key; no change to account identity.
 
 ## Native generation recovery and point concurrency (development)
 - Rust `SharedDb::begin_points` / `SharedRelDb::begin_points` provides tracked explicit-primary-key reads/writes, exact stale conflict outcomes and bounded reservations. See [DISTRIBUTED_DETAILS.md](DISTRIBUTED_DETAILS.md#doc-mvcc-point-transactions). Current API Rust-only; regular SQL/other SDK calls remain supported but do not expose this precise point transaction API yet.
@@ -161,4 +161,4 @@ The Rust ElectionNode API now supports explicit empty-genesis encrypted
 replicated-log activation, durable accepted-entry artifacts and exact
 majority commit proofs; see the same guide. The strict-PQ network listener
 also supports bounded append/ACK/commit with verified peer receipts and exact
-latest-current-term resume. Native database application remains unavailable.
+latest-current-term resume. Dedicated encrypted raw native application is available through the Unix Rust ReplicatedRawDb API and trusted node-raw-create/apply/check CLI for separately signed raw-batch membership. [Usage](DISTRIBUTED_DETAILS.md#authenticated-raw-batch-membership-and-quorum-only-native-application). No general SQL or C/Dart/JNI remote apply API.

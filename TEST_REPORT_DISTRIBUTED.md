@@ -926,3 +926,48 @@ Real build SHA-256:
 - `libatomdb.so`: `72b9e6959cdbac08c128be009a3fa227c3911a798e3b4d9de736dd9a0634f3d1`
 
 No native data application, writable leader promotion, conflicting-tail repair, historical catch-up, WAN performance or hardware power-loss claim.
+
+## Quorum-only native raw database application (2026-12-26)
+
+Exact locked Rust 1.90.0 Linux x86_64 release `server-pq`. Signed ATELECT2
+raw-batch policy and dedicated encrypted native mode 3 are tested, not a
+general distributed SQL database or writable leader.
+
+- `cargo test ... --lib replicated_apply::tests -- --test-threads=1`:
+  2 passed, 1 deliberate process helper ignore. Canonical bounded batch
+  codec and actual abrupt child exit after native data sync before header
+  publication, and after native header sync: old or exact new applied
+  marker AND data, no duplicate apply on reopen. [Crash/codec](qa_reports/linux-native-apply-crash.txt).
+- Correctly signed but malformed raw payload independently rejected by
+  receiver without advancing durable state; raw and opaque membership
+  pins differ. [Policy test](qa_reports/linux-native-apply-raw-policy.txt).
+- `cargo test ... --test replicated_log -- --test-threads=1`: 4 passed,
+  0 failed. Real independent native databases, minority no apply,
+  exact Unicode/raw updates and deletes including u64::MAX, node mismatch,
+  nonzero-key bounds, invalid opaque propose refused, exact fresh replay,
+  ordinary raw/relational open refusal and encrypted bytes unchanged.
+  [Focused](qa_reports/linux-native-apply-focused.txt).
+- `python tools/qa/replicated_log_network_e2e.py --native-apply --legacy-cli PRIOR_ATOMDB`:
+  PASS. Three real strict-PQ listeners, two separate exact encrypted
+  native replicas, minority remains empty, restart no duplicate application,
+  current and prior raw/relational writer rejection with unchanged SHA,
+  independent verified native payload/absence. [Process log](qa_reports/linux-native-apply-network-e2e.txt).
+- Explicit locked release library and binaries: [build](qa_reports/linux-native-apply-build.txt).
+
+Regression: **80/0/13** unit/bin, **230/0/4** integration excluding relational
+TLS (2 threads), **17/0/0** relational TLS serial, doc test command passed
+(0 executable). **327 passed, 0 failed, 17 intentional subprocess helpers
+ignored.** Locked no-default, classical server and standalone PQ release
+compile checks passed. [Unit](qa_reports/linux-native-apply-unit.txt),
+[integration](qa_reports/linux-native-apply-integration.txt),
+[TLS](qa_reports/linux-native-apply-tls-serial.txt),
+[doc](qa_reports/linux-native-apply-doc.txt),
+[platform](qa_reports/linux-native-apply-platform.txt).
+
+Exact tested Linux build SHA-256:
+- `atomdb`: `5569d648527a77c9b86c69bdb73d5c2ee50053842ee34daba3c9dd73f83f94e9`
+- `atomdb-server`: `376b71b88a4ba415c45dc154218d809e6221c0aa174db5d6f49fcda894dca8af`
+- `atomdb-election`: `baccb235201615f350fd3a6703c9da0bab2aea459d1c1f17498d80c40059c5b2`
+- `libatomdb.so`: `4d3b49b4d105019deafb3ef3abac11c188178ca4eb00865292d9c5025dfcfa4a`
+
+No automatic online native apply, leader lease, general SQL or conflicting-tail recovery claim.

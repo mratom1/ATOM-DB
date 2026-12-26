@@ -126,7 +126,7 @@ status
 reload<TAB>EXPECTED_FINGERPRINT<TAB>NEW_STAGED_USER_STORE
 checkpoint<TAB>NEW_CHECKPOINT_FILE
 ```
-On successful activation, persist the fresh checkpoint in independently trusted monotonic storage and update the externally protected deployment reference to the new verifier file. Startup refuses a stale store, even if that store has valid older keys; no network administration is exposed. An unknown or uncertain publication error never implies the old configuration is safe to resume. Stop/reopen after inspecting the authenticated head and matching staged verifier file. Managed fresh-DEK and durable AUTH3 control can share one trusted stdin stream under the strict PQ managed server; see MANAGED_DEK_ROTATION.md.
+On successful activation, persist the fresh checkpoint in independently trusted monotonic storage and update the externally protected deployment reference to the new verifier file. Startup refuses a stale store, even if that store has valid older keys; no network administration is exposed. An unknown or uncertain publication error never implies the old configuration is safe to resume. Stop/reopen after inspecting the authenticated head and matching staged verifier file. Managed fresh-DEK and durable AUTH3 control can share one trusted stdin stream under the strict PQ managed server; see SECURITY_DETAILS.md.
 
 
 ---
@@ -346,7 +346,7 @@ CLI:
 - atomdb verify-backup ARCHIVE PRIVATE_PASSWORD_FILE [PRIVATE_BINARY_KEY_FILE]
 - atomdb restore NEW.atomdb ARCHIVE PRIVATE_PASSWORD_FILE [PRIVATE_BINARY_KEY_FILE]
 
-Use a password file readable only by your OS user, and a separately generated random 32-byte key file if desired; never pass actual passwords in command arguments. Password file bytes are literal (including trailing newline). Keep both safe or recovery is impossible. New files only: existing names are rejected. Verify authenticates the envelope without restoring; restore additionally checks database structure. Ordinary restore explicitly creates a plaintext .atomdb only for origin flag 0. Protected-source archives (flag 1) reject plaintext restore and require direct encrypted restore; the encrypted restore API also supports older flag-0 archives. See LIVE_ENCRYPTION_FORMAT.md. See SECURITY.md for staging, historical page, and crash/durability caveats.
+Use a password file readable only by your OS user, and a separately generated random 32-byte key file if desired; never pass actual passwords in command arguments. Password file bytes are literal (including trailing newline). Keep both safe or recovery is impossible. New files only: existing names are rejected. Verify authenticates the envelope without restoring; restore additionally checks database structure. Ordinary restore explicitly creates a plaintext .atomdb only for origin flag 0. Protected-source archives (flag 1) reject plaintext restore and require direct encrypted restore; the encrypted restore API also supports older flag-0 archives. See SECURITY_DETAILS.md. See SECURITY.md for staging, historical page, and crash/durability caveats.
 
 
 ---
@@ -507,7 +507,7 @@ CLI:
 Passwords and keys are literal credential file bytes, not command arguments; bracketed items optional. Existing destination including same source path, hardlink, symlink or directory is rejected. Do not overwrite source or reuse output pathname. No automatic deletion. Fresh output credentials can rotate offline (old source remains under old credentials). Compaction is not online or in-place. Storage mode/page size unchanged.
 
 #### Verification and memory
-1. Acquire the existing exclusive source lock; require a protected, healthy committed database. Explicit recovery of a selected surviving authenticated generation is separate; see ENCRYPTED_RECOVERY.md.
+1. Acquire the existing exclusive source lock; require a protected, healthy committed database. Explicit recovery of a selected surviving authenticated generation is separate; see SECURITY_DETAILS.md.
 2. Check reachable tree structure, checksums and per-page AEAD. Relational source check verifies every catalog/table and decodes each row.
 3. Exclusively create a temporary file in the destination directory; initialize a fresh authenticated envelope before writing any database content; only encrypted bytes written. Use existing sorted bulk packer with an ordered snapshot cursor (bounded by tree depth/page structure plus individual record limit). Relational compaction packs each table independently, tracks bounded table IDs/root mappings, then packs the catalog and commits. Relational existing integrity check retains up to its documented maximum table count of 65,536 catalog descriptors; no assertion of strict process RSS. Rows are streamed, not all loaded.
 4. Close and reopen the encrypted staged destination using output credentials; authenticate all reachable pages and compare every raw key/value byte against source (including overflow values). Relational checks compare all table IDs, names, schemas and row counts, then compare every raw encoded row byte across paired cursors. Empty tables and typed NULL values preserved.
@@ -579,10 +579,10 @@ Each frame = independently generated random 24-byte nonce || ciphertext (same le
 - Frame AAD exactly 46 bytes: magic (8), file identity (16), mode (1), block kind (1; 1 superblock, 2 page), page size u32 (4), slot ID (0/1) or page ID (1+) u64 (8), logical offset u64 (8).
 - Offset/length calculations checked; no whole-database scanning for open or point lookup. A read of one page requires its independent authentication. Existing logical tree checks and CRC retain accidental corruption detection but AEAD is the authentication mechanism.
 - Stats.file_bytes and Stats.committed_bytes remain logical native bytes; Stats.physical_file_bytes is physical bytes on disk, including encrypted envelope/frame overhead and any uncommitted tail; Stats.encrypted indicates backing. Incomplete uncommitted physical data tail ignored by logical length floor; committed truncation rejected.
-- Existing COW commit ordering remains: encrypt/write private pages, sync data, encrypt/write alternate header, sync all, acknowledge. If an encrypted superblock is torn or fails authentication, normal open refuses entire file instead of silently accepting an older snapshot. Explicit recovery of a caller-selected surviving authenticated generation to a new encrypted target is now supported; see ENCRYPTED_RECOVERY.md. Abrupt process abort before publication of a new superblock preserves old committed tree in the tested case.
+- Existing COW commit ordering remains: encrypt/write private pages, sync data, encrypt/write alternate header, sync all, acknowledge. If an encrypted superblock is torn or fails authentication, normal open refuses entire file instead of silently accepting an older snapshot. Explicit recovery of a caller-selected surviving authenticated generation to a new encrypted target is now supported; see SECURITY_DETAILS.md. Abrupt process abort before publication of a new superblock preserves old committed tree in the tested case.
 
 #### API/CLI
-Rust: Db::create_encrypted / Db::open_encrypted and corresponding relational methods, same CRUD/SQL and transaction APIs; encryption::copy_raw / copy_relational (verified offline copy to new encrypted file, also works with already encrypted source for offline rekey), backup::raw / relational support encrypted open handle, backup::restore_encrypted directly publishes encrypted snapshot. Source preserved; destination must not exist. No plaintext intermediate database generated during these copy/restore operations. Full snapshot copies include earlier committed pages, not secure deletion or compaction. Explicit raw and relational encrypted copy-compaction rebuilds only visible records into a freshly encrypted file; see ENCRYPTED_COMPACTION.md.
+Rust: Db::create_encrypted / Db::open_encrypted and corresponding relational methods, same CRUD/SQL and transaction APIs; encryption::copy_raw / copy_relational (verified offline copy to new encrypted file, also works with already encrypted source for offline rekey), backup::raw / relational support encrypted open handle, backup::restore_encrypted directly publishes encrypted snapshot. Source preserved; destination must not exist. No plaintext intermediate database generated during these copy/restore operations. Full snapshot copies include earlier committed pages, not secure deletion or compaction. Explicit raw and relational encrypted copy-compaction rebuilds only visible records into a freshly encrypted file; see SECURITY_DETAILS.md.
 
 CLI examples (password/key files contain exact bytes, protect permissions; never include passwords as arguments):
 ```
@@ -678,14 +678,14 @@ with connect_managed("new-dir", password=old_pw, management_key=manager_key, cre
 ```
 Unix only; Windows native SDK compile/runtime supports previously implemented embedded features, not managed directory cutover. Journaled data recovery and live AQ control are development features with actual tests, not independent certification. Apple/Android actual runtime and physical power-loss proof remain outstanding.
 
-Sources: src/managed_rotation.rs, src/rotatable_envelope.rs, src/encrypted_file.rs, src/journal.rs, src/relational.rs, src/snapshot.rs, src/{main,ffi}.rs, src/bin/atomdb-server.rs, include/atomdb.h, sdk/python/atomdb.py. Test functions unit managed_rotation::tests, tools/qa/managed_dek_e2e.py, tools/qa/managed_local_sdk_e2e.py, examples/managed_rotation_bench.rs. Exact results in MANAGED_DEK_ROTATION_TEST_REPORT.md.
+Sources: src/managed_rotation.rs, src/rotatable_envelope.rs, src/encrypted_file.rs, src/journal.rs, src/relational.rs, src/snapshot.rs, src/{main,ffi}.rs, src/bin/atomdb-server.rs, include/atomdb.h, sdk/python/atomdb.py. Test functions unit managed_rotation::tests, tools/qa/managed_dek_e2e.py, tools/qa/managed_local_sdk_e2e.py, examples/managed_rotation_bench.rs. Exact results in TEST_REPORT_SECURITY.md.
 
 Externally trusted minimum checkpoint export (24-byte identity + epoch, non-secret but store outside the replayable directory):
 ```sh
 atomdb --encrypted new-password-file managed-rel-checkpoint DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE
 atomdb --encrypted new-password-file managed-rel-verify-checkpoint DIR MANAGEMENT_KEY_FILE TRUSTED_MINIMUM_FILE
 ```
-For a managed server, add `--managed-minimum-checkpoint-file TRUSTED_MINIMUM_FILE` at startup. Trusted operator stdin `rekey-checkpoint<TAB>NEW_CHECKPOINT_FILE` creates a no-clobber checkpoint after a successful cutover. This is an epoch lower bound and identity check, not an authenticated ancestor chain across higher epochs; use independent exact rollback anchor to detect same-epoch ciphertext divergence. For independent durable AUTH3 account-state history add the distinct account activation management key and journal options in ACCOUNT_DURABLE_ACTIVATION.md. The same trusted stdin stream can export account checkpoint via `checkpoint<TAB>NEW_FILE`. No operator control is exposed through remote SQL.
+For a managed server, add `--managed-minimum-checkpoint-file TRUSTED_MINIMUM_FILE` at startup. Trusted operator stdin `rekey-checkpoint<TAB>NEW_CHECKPOINT_FILE` creates a no-clobber checkpoint after a successful cutover. This is an epoch lower bound and identity check, not an authenticated ancestor chain across higher epochs; use independent exact rollback anchor to detect same-epoch ciphertext divergence. For independent durable AUTH3 account-state history add the distinct account activation management key and journal options in SECURITY_DETAILS.md. The same trusted stdin stream can export account checkpoint via `checkpoint<TAB>NEW_FILE`. No operator control is exposed through remote SQL.
 
 
 ---
@@ -719,7 +719,7 @@ For raw stores use identity-raw, users-create-key (omit ACL list), serve, and cl
 
 #### Security limits and continuation
 
-Current admin is the owner-capable principal for DB operations; distinct live owner/admin delegation and signed user/ACL CRUD have not yet been implemented. Enrollment files are trusted local operator-controlled files, not signed ownership registries; OS ACL and secure host remain mandatory. Keep `--require-owner-keys` in deployment configuration to reject legacy password-only stores. No silent migration of old verifier files. Staged rotation/revocation/recovery now use the new-key proof lifecycle described in SECURITY_DETAILS.md and require full stop/restart; existing sessions cannot be revoked live yet. Database identity changes during copy/rekey require intentional re-enrollment against the new identity. The legacy hybrid TLS profile uses ordinary PKI. An explicit strict ML-DSA-65 certificate and handshake policy is now available; see PQ_CERTIFICATE_POLICY.md. Opt in at both server and client to reject classical chains/signatures without downgrade. Key compromise, endpoint malware, malicious server operator, SQL/runtime bugs and plaintext in process memory are separate threats. A public signed snapshot is distinct from live database read permission. No production security certification claimed.
+Current admin is the owner-capable principal for DB operations; distinct live owner/admin delegation and signed user/ACL CRUD have not yet been implemented. Enrollment files are trusted local operator-controlled files, not signed ownership registries; OS ACL and secure host remain mandatory. Keep `--require-owner-keys` in deployment configuration to reject legacy password-only stores. No silent migration of old verifier files. Staged rotation/revocation/recovery now use the new-key proof lifecycle described in SECURITY_DETAILS.md and require full stop/restart; existing sessions cannot be revoked live yet. Database identity changes during copy/rekey require intentional re-enrollment against the new identity. The legacy hybrid TLS profile uses ordinary PKI. An explicit strict ML-DSA-65 certificate and handshake policy is now available; see SECURITY_DETAILS.md. Opt in at both server and client to reject classical chains/signatures without downgrade. Key compromise, endpoint malware, malicious server operator, SQL/runtime bugs and plaintext in process memory are separate threats. A public signed snapshot is distinct from live database read permission. No production security certification claimed.
 
 
 ---
@@ -733,7 +733,7 @@ Current admin is the owner-capable principal for DB operations; distinct live ow
 
 - Build `cargo build --release --locked --features server-pq --bin atomdb-server` on a supported platform. Both raw and relational Rustls endpoints and matching clients negotiate TLS1.3 **X25519MLKEM768 only**, with AES-256-GCM/SHA384 only. AWS-LC implements the primitives. Classical-only peers cannot negotiate; no automatic fallback; both sides additionally inspect the negotiated group and cipher before application authentication, and disable resumption/tickets in this profile.
 - Standard `server` feature remains classical for compatibility; it does not silently represent itself as post-quantum. Explicit build profile displayed at startup. No change to embedded format.
-- The legacy hybrid TLS profile permits verified classical CA/hostname certificates; such certificates are not a mandatory post-quantum authentication policy. The separate opt-in strict ML-DSA-65 X.509 and CertificateVerify selection is documented in [SECURITY_DETAILS.md](SECURITY_DETAILS.md#doc-pq-certificate-policy). It preserves mandatory hybrid KEM/cipher selection and verifies trusted CA, hostname and chain signatures without classical downgrade. Strict application-level password + ML-DSA challenge authentication is independently implemented in OWNER_KEY_AUTH.md. Operational certificate revocation, renewal, key custody and independent review remain unfinished; no claim of quantum-proof identity or FIPS-validated product.
+- The legacy hybrid TLS profile permits verified classical CA/hostname certificates; such certificates are not a mandatory post-quantum authentication policy. The separate opt-in strict ML-DSA-65 X.509 and CertificateVerify selection is documented in [SECURITY_DETAILS.md](SECURITY_DETAILS.md#doc-pq-certificate-policy). It preserves mandatory hybrid KEM/cipher selection and verifies trusted CA, hostname and chain signatures without classical downgrade. Strict application-level password + ML-DSA challenge authentication is independently implemented in SECURITY_DETAILS.md. Operational certificate revocation, renewal, key custody and independent review remain unfinished; no claim of quantum-proof identity or FIPS-validated product.
 - Opt-in `pq-identity` feature (also included in server-pq): AWS-LC ML-DSA-65 detached signatures of immutable exports, verified using **independently pinned** 1952-byte public key. Manifest magic ATOMSIG1, expected 32-byte DB identity, u64 sequence, u64 content length, SHA-512 content digest, 3309-byte signature. Domain-separated signing of the fixed manifest, streaming content hash (64 KiB buffer); no bespoke primitive. Reject wrong key, DB identity, too-old sequence, changed manifest/data, truncation. Externally trusted sequence required for replay protection. This is a low-level Rust API, not yet Studio publishing, an ownership registry, or a file format replacement. Owner keys generated in memory or imported from externally protected PKCS#8, no plaintext private-key file writer.
 - Existing live file and backup encryption uses 256-bit XChaCha20-Poly1305 and Argon2id, optional independent 32-byte key file. Strong random keys remain essential even with quantum threat. Password entropy, endpoint security, AEAD nonce/integrity and key custody matter. AES-256-GCM is the strict network suite, not the existing at-rest primitive.
 
@@ -1175,7 +1175,7 @@ bump. Native C/Dart/JNI rotate-specific APIs not yet exposed; existing
 native open can detect v2 via same updated engine. Linux runtime tested
 process abort and simulated torn slot; physical power-loss guarantee,
 Windows/Android/macOS/iOS exact checkpoint runtime still pending.
-See ROTATABLE_CREDENTIALS_TEST_REPORT.md.
+See TEST_REPORT_SECURITY.md.
 
 
 ---
@@ -1345,7 +1345,7 @@ multi-node replication or distributed transactions in this slice.
 No guarantee against native process compromise, untrusted filesystem/
 operator, external credential theft or audit directory tampering.
 Windows/Android/macOS/iOS server runtime not verified at this checkpoint.
-See SECURE_TLS_RAW_SERVER_TEST_REPORT.md.
+See TEST_REPORT_SECURITY.md.
 
 
 ---
@@ -1394,11 +1394,11 @@ No existing database format change; raw v1 and relational v2 continue to use the
 
 Next after opt-in live encryption: independent threat-model review, authenticated root/rollback anchoring design, WAL/MVCC/online rotation and in-place/online encrypted reclamation. Offline encrypted raw/relational copy-compaction and explicit surviving-superblock recovery implemented. Do not claim active adversarial replay prevention.
 
-Optional externally trusted exact encrypted checkpoint now implemented, with full integrity and digest verification; no secure store, automatic advancement or anti-rollback guarantee if both file and token controlled by attacker. See ROLLBACK_ANCHOR.md.
+Optional externally trusted exact encrypted checkpoint now implemented, with full integrity and digest verification; no secure store, automatic advancement or anti-rollback guarantee if both file and token controlled by attacker. See SECURITY_DETAILS.md.
 
 Authenticated encrypted write-ahead COW commit-intent journal implemented for raw Unix writer and explicit NEW-file recovery. Full general WAL, relational and cross-platform verified writer remain incomplete.
 
-Seeded mutation/model property security regression added: 822k malformed/structured cases across native header/page, typed catalog/rows/index buckets, SQL parsing/execution, anchor and actual journal AEAD; 9,600 model operations over 1,200 transactions. Decoder guards wrong physical length, impossible zero-generation state, offset overflow. See FUZZ_PROPERTY_REPORT.md. Coverage-guided fuzzing and independent review pending.
+Seeded mutation/model property security regression added: 822k malformed/structured cases across native header/page, typed catalog/rows/index buckets, SQL parsing/execution, anchor and actual journal AEAD; 9,600 model operations over 1,200 transactions. Decoder guards wrong physical length, impossible zero-generation state, offset overflow. See TEST_REPORT_SECURITY.md. Coverage-guided fuzzing and independent review pending.
 
 Credential/KEK live rewrap implemented for opt-in ATOMENC2; actual online data key replacement, historical wrapper revocation, secure storage erasure and combined external-anchor atomic advancement remain incomplete.
 

@@ -1,6 +1,6 @@
 # ATOM DB architecture (historical foundation 0.1.0, evolved to unreleased 0.4.0)
 
-**Current architecture and scope:** CURRENT_FEATURE_MATRIX.md, STORAGE_FORMAT.md, SECURITY_DETAILS.md, SQL_DETAILS.md, SECURITY.md and REPOSITORY_AUDIT.md. The foundation below records how the engine began; subsequent independently implemented layers are not absent merely because they were future work in this foundation.
+**Current architecture and scope:** CURRENT_FEATURE_MATRIX.md, STORAGE_FORMAT.md, SECURITY_DETAILS.md, SQL_DETAILS.md, SECURITY.md and TEST_REPORT_ENGINE.md. The foundation below records how the engine began; subsequent independently implemented layers are not absent merely because they were future work in this foundation.
 
 ATOM DB is an independent Rust storage engine, not a wrapper around any existing database. It starts with an embedded, binary-keyed record layer, with a stable boundary for the future catalog, relational query executor, transaction manager, SDK and network server.
 
@@ -37,4 +37,4 @@ CRC32C is computed by a portable slicing-by-eight lookup table, tested against b
 ## 0.4.0 — separate relational roots and SQL bootstrap
 V2 relational databases use an independent catalog B+ tree and one ordered row-ID B+ tree per table, all sharing one physical append-only page store. Each table's typed descriptor records root, count and named columns. `RelTx` switches private tree root for a table operation, materializes the modified private root, restores private catalog, updates the descriptor, then eventually publishes one durable superblock; other tables and committed catalog remain untouched until commit. Batch paths coalesce edits; sorted bulk inserts into fresh tables stream directly. V1 raw mode remains compatible and intentionally distinct. `RelDb::check` validates catalog and every table's fences/row decode/count; duplicate names/roots fail. Initial SQL grammar uses a bounded independent tokenizer/parser and direct streaming executor, with indexed `WHERE id` and scans for other predicates. No old engine used. Next: efficient primary string/composite and secondary indexes, full catalog indexes, typed constraints/expressions and WAL/MVCC/security.
 
-In-process shared owner and raw/relational immutable snapshots implemented. Physical I/O serialized, snapshot metadata retained via Arc; no page reclamation, multi-process readers, parallel writer I/O or WAL yet. See SNAPSHOT_ISOLATION.md.
+In-process shared owner and raw/relational immutable snapshots implemented. Physical I/O serialized, snapshot metadata retained via Arc; no page reclamation, multi-process readers, parallel writer I/O or WAL yet. See DISTRIBUTED_DETAILS.md.

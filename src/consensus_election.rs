@@ -19,6 +19,7 @@ use log_journal::{Journal as ReplicatedJournal,Event as LogEvent,MAX_LOG_RECORD_
 pub type NodeId=[u8;16];
 pub const MAX_MEMBERS:usize=15;
 const MEMBERS_MAGIC:&[u8;8]=b"ATELECT1";
+const RAW_MEMBERS_MAGIC:&[u8;8]=b"ATELECT2";
 const MH:usize=8+32+8+2;
 const ME:usize=16+PUBLIC_KEY_BYTES;
 pub const MAX_MEMBERSHIP_BYTES:usize=MH+ME*MAX_MEMBERS+SIGNATURE_BYTES;
@@ -46,7 +47,7 @@ fn invalid(s:&'static str)->Error{Error::Invalid(s)}
 #[derive(Clone,Debug,Eq,PartialEq)]
 pub struct Member{pub id:NodeId,pub public_key:[u8;PUBLIC_KEY_BYTES]}
 #[derive(Clone,Debug,Eq,PartialEq)]
-pub struct Membership{cluster:[u8;32],epoch:u64,members:Vec<Member>}
+pub struct Membership{cluster:[u8;32],epoch:u64,members:Vec<Member>,raw_payloads:bool}
 impl Membership{
     pub fn new(cluster:[u8;32],epoch:u64,mut members:Vec<Member>)->Result<Self>{
         if cluster==[0;32]||epoch==0||members.len()<3||members.len()>MAX_MEMBERS||members.len()%2==0{
@@ -59,12 +60,14 @@ impl Membership{
                 return Err(invalid("zero or duplicate election node identity/key"));
             }
         }
-        Ok(Self{cluster,epoch,members})
+        Ok(Self{cluster,epoch,members,raw_payloads:false})
     }
+    /// Independently signed raw-batch-only membership; legacy readers reject it.
+    pub fn new_raw(cluster:[u8;32],epoch:u64,members:Vec<Member>)->Result<Self>{let mut m=Self::new(cluster,epoch,members)?;m.raw_payloads=true;Ok(m)}
     pub fn members(&self)->&[Member]{&self.members}
     fn body(&self)->Vec<u8>{
         let mut b=Vec::with_capacity(MH+self.members.len()*ME);
-        b.extend_from_slice(MEMBERS_MAGIC);b.extend_from_slice(&self.cluster);b.extend_from_slice(&self.epoch.to_be_bytes());
+        b.extend_from_slice(if self.raw_payloads{RAW_MEMBERS_MAGIC}else{MEMBERS_MAGIC});b.extend_from_slice(&self.cluster);b.extend_from_slice(&self.epoch.to_be_bytes());
         b.extend_from_slice(&(self.members.len()as u16).to_be_bytes());
         for m in &self.members{b.extend_from_slice(&m.id);b.extend_from_slice(&m.public_key);}
         b
@@ -77,11 +80,12 @@ impl Membership{
         let mut body=self.body();let sig=authority.sign_election_body(1,&body)?;body.extend_from_slice(&sig);Ok(body)
     }
     fn parse(b:&[u8])->Result<Self>{
-        if b.len()<MH||&b[..8]!=MEMBERS_MAGIC{return Err(invalid("election membership header"));}
+        if b.len()<MH||(&b[..8]!=MEMBERS_MAGIC&&&b[..8]!=RAW_MEMBERS_MAGIC){return Err(invalid("election membership header"));}
+        let raw_payloads=&b[..8]==RAW_MEMBERS_MAGIC;
         let n=u16::from_be_bytes(b[48..50].try_into().unwrap())as usize;
         if n>MAX_MEMBERS||b.len()!=MH+n*ME{return Err(invalid("election membership length"));}
         let members=b[MH..].chunks_exact(ME).map(|m|Member{id:m[..16].try_into().unwrap(),public_key:m[16..].try_into().unwrap()}).collect();
-        let out=Self::new(b[8..40].try_into().unwrap(),u64::from_be_bytes(b[40..48].try_into().unwrap()),members)?;
+        let mut out=Self::new(b[8..40].try_into().unwrap(),u64::from_be_bytes(b[40..48].try_into().unwrap()),members)?;out.raw_payloads=raw_payloads;
         if out.body()!=b{return Err(invalid("noncanonical election membership"));}
         Ok(out)
     }
@@ -102,6 +106,8 @@ impl VerifiedMembership{
     }
     pub fn artifact_digest(artifact:&[u8])->[u8;64]{digest(artifact)}
     pub fn pin(&self)->[u8;64]{self.pin}
+    pub fn raw_payloads(&self)->bool{self.membership.raw_payloads}
+    fn verify_payload(&self,payload:&[u8])->Result<()>{if self.raw_payloads(){crate::replicated_apply::decode_batch(payload)?;}Ok(())}
     pub fn quorum(&self)->usize{self.membership.members.len()/2+1}
     pub fn members(&self)->&[Member]{self.membership.members()}
     pub fn key(&self,id:NodeId)->Result<&[u8;PUBLIC_KEY_BYTES]>{
@@ -316,7 +322,7 @@ fn scan(dir:&Path,key:&[u8;32],m:&VerifiedMembership,id:NodeId,floor:Checkpoint)
         if let Some(old)=head{
             if previous!=old.checkpoint.tag{return Err(Error::Corrupt("election/replicated state chain mismatch"));}
             log_journal::apply(&mut log,old,s,ev.as_ref())?;
-        }else if previous!=[0;32]||s.voted_for.is_some()||s.term!=s.last.term||ev.is_some(){
+        }else if previous!=[0;32]||s.voted_for.is_some()||s.term!=s.last.term||ev.is_some()||m.raw_payloads()&&(s.last!=LogPosition::GENESIS||s.committed!=LogPosition::GENESIS){
             return Err(Error::Corrupt("election immutable initial state"));
         }
         self_request=remember_request(self_request,s);
@@ -337,6 +343,7 @@ impl ElectionNode{
     pub fn create(dir:impl AsRef<Path>,key:&[u8;32],membership:VerifiedMembership,node:NodeId,signer:OwnerSigningKey,last:LogPosition,committed:LogPosition)->Result<Self>{
         if key==&[0;32]{return Err(invalid("zero election state key"));}
         membership.node_key(node,&signer)?;validate_log(last,committed)?;
+        if membership.raw_payloads()&&(last!=LogPosition::GENESIS||committed!=LogPosition::GENESIS){return Err(invalid("raw-batch membership requires empty genesis"));}
         let dir=private_dir(dir.as_ref())?;
         if fs::read_dir(&dir)?.next().is_some(){return Err(invalid("election state directory must be empty on create"));}
         let lock=OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(dir.join(LOCK))?;crate::lock_file(&lock)?;
@@ -353,6 +360,7 @@ impl ElectionNode{
         Ok(Self{dir,_lock:lock,key:Zeroizing::new(*key),membership,signer,state:actual.state,poisoned:false,log:actual.log,self_request:actual.self_request})
     }
     pub fn state(&self)->Result<NodeState>{if self.poisoned{Err(Error::Poisoned)}else{Ok(self.state)}}
+    pub fn raw_payloads(&self)->Result<bool>{self.state()?;Ok(self.membership.raw_payloads())}
     #[cfg(feature="server-pq")]
     pub(crate) fn membership(&self)->&VerifiedMembership{&self.membership}
     #[cfg(feature="server-pq")]

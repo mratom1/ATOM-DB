@@ -1547,7 +1547,7 @@ retained. Healthy source headers required, fail on poisoned/invalid state.
 - Anchor capture/verify exposed as serialized per-call operations. They do not
   provide automatic cross-system external trust advance; application must
   coordinate policy so no other writer can intervene while trusted checkpoint
-  being advanced. See ROLLBACK_ANCHOR.md.
+  being advanced. See SECURITY_DETAILS.md.
 
 #### Guarantees and limitations
 
@@ -1574,3 +1574,49 @@ isolation levels, native ABI/Dart/JNI snapshot API or server.
 
 See TEST_REPORT_DISTRIBUTED.md for actual threaded tests and synthetic
 encrypted benchmark with old/new exact values.
+
+## Authenticated raw-batch membership and quorum-only native application
+
+The independently signed `ATELECT2` membership artifact selects a strict
+canonical raw PUT/DELETE payload policy. V1 `ATELECT1` remains byte-compatible
+for opaque encrypted log entries and is not native-applicable. The exact
+independently pinned membership signature and magic prevent policy downgrade.
+Raw membership starts at empty native log genesis. The elected proposer and
+every follower validate the raw batch before accepting it, including on
+authenticated journal replay; a valid signature alone does not bypass the
+payload format.
+
+On Unix with `pq-identity` (or `server-pq`), use
+`atomdb::replicated_apply::{Mutation, encode_batch, ReplicatedRawDb}`.
+Raw batches are bounded at 4096 strictly ascending unique nonzero u64 keys
+and 1 MiB total bytes. PUT is deterministic upsert, DELETE is deterministic
+idempotent deletion. All mutations and the exact applied term/index/digest
+are published in a single native COW commit in a dedicated encrypted mode-3
+file. Key 0 is reserved for the authenticated membership/node marker. Normal
+raw/relational API opens and prior-engine writes fail closed; this is a
+narrow native writer fence, not a writable leader lease. Access requires
+an exclusive authenticated ElectionNode and exact committed prefix; no
+ordinary mutable Db handle is exposed.
+
+Create a fresh raw-policy membership using `membership-sign-raw` with the
+same arguments as `membership-sign`. Enable log at empty genesis on every
+node, elect, and replicate using encoded raw batches. For each stopped node
+with its independently trusted floor, use:
+
+```text
+atomdb-election node-raw-create COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE PAGE_SIZE
+atomdb-election node-raw-apply COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE MAX_ENTRIES
+atomdb-election node-raw-check COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE KEY EXPECTED_FILE_OR_ABSENT
+```
+
+Password and optional 32-byte external key are protected input files; use
+literal `none` for no external key and `absent` for expected missing record.
+Apply is bounded at 4096 entries per invocation and never overwrites a
+different file. Actual durable applied and committed indices are distinct.
+Restart reads the exact stored marker, verifies it against the authenticated
+log, and applies only its next committed successor. If a native encrypted
+header is torn, ordinary open remains fail-closed; replay the authenticated
+complete committed log into a new replica file, retaining the damaged source.
+No arbitrary historical-log transfer, online automatic native application,
+SQL write protocol, general leader lease, native mode-3 rotation/backup/
+compaction/PITR, or hardware power-loss certification yet.

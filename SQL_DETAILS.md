@@ -324,7 +324,7 @@ Rust: RelTx::create_index (nonunique numeric), create_unique_index, drop_index, 
 Each outer index tree and every posting tree receives full structure/checksum/AEAD verification. Posting IDs have empty payload and exact count, per-posting total equals index entry count. Table scan checks each non-null row appears under its exact value in corresponding posting tree; cardinality equality and required membership detect duplicate/extra/missing rows and mismatched descriptor counts. Query verifies actual row against indexed key. Encrypted backup/restore preserve native metadata and all pages and validate. Encrypted compaction/recovery packs each independent posting tree and streams sorted outer descriptors with a bounded tree-level packer, then compares each logical posting membership and descriptor in source/destination. No plaintext posting spill, no giant distinct descriptor collection. No old index silently dropped.
 No production or billion-record claim, in-place compaction, general query optimizer, composite/text/hash/full-text/vector, WAL/MVCC/concurrent writers, server/distributed infrastructure. See TEST_REPORT_ENGINE.md for real benchmark and regression evidence.
 
-Subsequent text equality checkpoint uses separate ATCAT005 marker and exact hash collision handling; see TEXT_EQUALITY_INDEX.md. ATCAT002/003/004 numeric definitions remain unchanged.
+Subsequent text equality checkpoint uses separate ATCAT005 marker and exact hash collision handling; see SQL_DETAILS.md. ATCAT002/003/004 numeric definitions remain unchanged.
 
 
 ---
@@ -661,7 +661,7 @@ No nonunique equality posting trees, composite/partial/covering/hash/full-text/v
 
 Subsequent checkpoint: nonunique numeric posting-tree indexes are implemented; see SQL_DETAILS.md for current CREATE INDEX semantics and ATCAT004. Earlier unique-only limitations and benchmark figures remain historical to that milestone.
 
-Subsequent exact UTF-8 unique/nonunique text hash equality checkpoint uses separate ATCAT005 descriptors, inline singleton and collision postings; see TEXT_EQUALITY_INDEX.md. Numeric format remains unchanged.
+Subsequent exact UTF-8 unique/nonunique text hash equality checkpoint uses separate ATCAT005 descriptors, inline singleton and collision postings; see SQL_DETAILS.md. Numeric format remains unchanged.
 
 
 ---

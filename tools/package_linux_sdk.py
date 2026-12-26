@@ -22,7 +22,7 @@ def main():
     # intentionally excluded by the general native ignore, so copy it explicitly.
     shutil.copytree(ROOT/"sdk/android/native",out/"sdk/android/native",dirs_exist_ok=True)
     copy(ROOT/"examples/sdk_quickstart.rs",out/"examples/sdk_quickstart.rs")
-    for example in ("distributed_client.rs","mvcc_points_bench.rs","mvcc_ranges_bench.rs","pitr_bench.rs","pitr_time_bench.rs","pitr_replica_bench.rs"):
+    for example in ("distributed_client.rs","mvcc_points_bench.rs","mvcc_ranges_bench.rs","pitr_bench.rs","pitr_time_bench.rs","pitr_replica_bench.rs","replicated_apply_bench.rs"):
         if (ROOT/"examples"/example).exists():copy(ROOT/"examples"/example,out/"examples"/example)
     for document in sorted(ROOT.glob("*.md")):
         copy(document,out/document.name)

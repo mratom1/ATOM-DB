@@ -58,6 +58,7 @@ impl EntryHeader{
 }
 pub(super) fn sign_entry(m:&VerifiedMembership,r:Request,signer:&OwnerSigningKey,previous:LogPosition,payload:&[u8])->Result<Zeroizing<Vec<u8>>>{
     if payload.len()>MAX_LOG_PAYLOAD{return Err(invalid("replicated payload exceeds bound"));}
+    m.verify_payload(payload)?;
     m.node_key(r.candidate,signer)?;
     let mut salt=[0;32];getrandom::getrandom(&mut salt).map_err(|_|invalid("replicated entry salt randomness"))?;
     let h=EntryHeader{membership:m.pin,term:r.term,index:previous.index.checked_add(1).ok_or(invalid("replicated log index overflow"))?,
@@ -73,6 +74,7 @@ pub(super) fn verify_entry(m:&VerifiedMembership,election:&[u8],artifact:&[u8])-
     let (head,payload)=entry_parts(artifact)?;
     let h=EntryHeader::verify_for(m,r,head)?;
     if h.payload_len as usize!=payload.len()||h.payload_digest!=content_hash(&h.payload_salt,payload){return Err(Error::Corrupt("replicated entry payload length/digest mismatch"));}
+    m.verify_payload(payload)?;
     Ok((r,h))
 }
 
@@ -179,4 +181,38 @@ pub(super) fn sign_commit_receipt(m:&VerifiedMembership,signer:&OwnerSigningKey,
     let r=CommitReceipt{node:state.checkpoint.node,entry:c.entry.position(),committed:state.committed,floor:state.checkpoint,proof_digest:digest(proof)}.check(m,proof)?;
     m.node_key(r.node,signer)?;
     let mut b=r.body(m);let sig=signer.sign_election_body(6,&b)?;b.extend_from_slice(&sig);Ok(b)
+}
+
+#[cfg(test)]
+mod raw_policy_tests{
+    use super::*;
+    #[test]
+    fn signed_invalid_raw_payload_rejected_by_receiver_and_legacy_membership_pin_differs(){
+        let owner=OwnerSigningKey::generate().unwrap();let leader=OwnerSigningKey::generate().unwrap();
+        let peer=OwnerSigningKey::generate().unwrap();let third=OwnerSigningKey::generate().unwrap();
+        let members=vec![Member{id:[1;16],public_key:leader.public_key().unwrap()},Member{id:[2;16],public_key:peer.public_key().unwrap()},Member{id:[3;16],public_key:third.public_key().unwrap()}];
+        let cluster=[0x74;32];let generic=Membership::new(cluster,1,members.clone()).unwrap().sign(&owner).unwrap();
+        let raw=Membership::new_raw(cluster,1,members).unwrap().sign(&owner).unwrap();
+        assert_eq!(&generic[..8],b"ATELECT1");assert_eq!(&raw[..8],b"ATELECT2");
+        let pin=VerifiedMembership::artifact_digest(&raw);
+        assert!(VerifiedMembership::verify(&generic,&owner.public_key().unwrap(),cluster,1,pin).is_err());
+        let m=VerifiedMembership::verify(&raw,&owner.public_key().unwrap(),cluster,1,pin).unwrap();assert!(m.raw_payloads());
+        let d=tempfile::tempdir().unwrap();let a=d.path().join("a");let b=d.path().join("b");
+        for path in [&a,&b]{std::fs::create_dir(path).unwrap();std::fs::set_permissions(path,std::fs::Permissions::from_mode(0o700)).unwrap();}
+        // Keep the leader signing object separately to deliberately construct a
+        // correctly signed but invalid payload, bypassing normal propose.
+        let req=Request{membership:m.pin,term:1,candidate:[1;16],last:LogPosition::GENESIS,committed:LogPosition::GENESIS};
+        let req_bytes=req.sign(&m,&leader).unwrap();
+        let mut follower=ElectionNode::create(&b,&[0x43;32],m.clone(),[2;16],peer,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        follower.enable_replicated_log().unwrap();
+        let vote=follower.grant(&req_bytes).unwrap().unwrap();
+        let self_vote=Vote{term:1,candidate:[1;16],voter:[1;16],request_digest:req.request_digest()}.sign(&m,&leader).unwrap();
+        let cert=certificate(&m,&req_bytes,&[self_vote,vote]).unwrap();
+        let payload=b"not canonical raw operations";let salt=[7;32];
+        let h=EntryHeader{membership:m.pin,term:1,index:1,leader:[1;16],previous:LogPosition::GENESIS,election_request_digest:req.request_digest(),payload_len:payload.len()as u32,payload_salt:salt,payload_digest:content_hash(&salt,payload)};
+        let mut signed=h.body();signed.extend_from_slice(&leader.sign_election_body(4,&signed).unwrap());signed.extend_from_slice(payload);
+        assert!(EntryHeader::verify(&m,&cert,&signed[..ENTRY_HEADER_BYTES]).is_ok());
+        let before=follower.state().unwrap();assert!(follower.append_entry(&cert,&signed).is_err());assert_eq!(follower.state().unwrap(),before);
+        assert!(follower.committed_payload(1).is_err());
+    }
 }

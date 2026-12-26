@@ -1,0 +1,12 @@
+os=Linux-6.18.64-x86_64-with-glibc2.41
+available_cpus=9
+model name	: AMD EPYC 7763 64-Core Processor
+MemTotal:       10206448 kB
+Filesystem     Type 1K-blocks    Used Available Use% Mounted on
+/dev/vdb       ext4  20466256 2526180  16875116  14% QA-workspace
+rustc 1.90.0 (1159e78c4 2025-09-14)
+records=1000000 row_bytes=64 batch=4096 local_nodes=2 configured_members=3 page_size=4096 durable=true independently_synced_floors=true encrypted=true committed_index=245
+elapsed_s=41.748371 quorum_log_s=13.081668 native_apply_two_s=28.096874 exact_reopen_verify_two_s=29.155370 end_to_end_records_per_s=23953.03
+batch_p50_ms=108.294 batch_p95_ms=509.145 batch_p99_ms=1025.723 batch_max_ms=1556.666
+native_a_bytes=186798264 native_b_bytes=186798264 log_a_bytes=85932456 log_b_bytes=85932456 floor_a_bytes=62976 floor_b_bytes=62976 exact_verified_records_per_replica=1000000
+peak_child_rss_kib=72224 user_cpu_s=67.167519 system_cpu_s=11.662539 input_blocks=0 output_blocks=0
