@@ -1288,6 +1288,14 @@ impl PreparedStatement {
         out(Event::Transaction("commit"))
     }
 
+    #[cfg(feature="server")]
+    pub(crate) fn validate_remote_read_only(&self,parameters:&[Value])->Result<()>{
+        match self.bound_statement(parameters)?{
+            Stmt::Select{..}=>Ok(()),
+            Stmt::Explain(inner) if matches!(*inner,Stmt::Select{..})=>Ok(()),
+            _=>Err(Error::Invalid("remote read-only query required")),
+        }
+    }
     /// One parsed read-only statement, never a mutating script. Used by
     /// Studio when a plaintext database has no cryptographic owner proof.
     /// This is an API restriction, not OS permissions on plaintext files.

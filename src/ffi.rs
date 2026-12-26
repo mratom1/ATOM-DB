@@ -24,6 +24,10 @@ pub const BUSY:i32=6;
 pub const PANIC:i32=7;
 pub const CANCELLED:i32=8;
 pub const POISONED:i32=9;
+pub const DENIED:i32=10;
+pub const AUTH_REQUIRED:i32=11;
+pub const RATE_LIMITED:i32=12;
+pub const LIMIT:i32=13;
 
 pub const CREATE:u32=1;
 pub const RELATIONAL:u32=2;
@@ -132,7 +136,7 @@ fn boundary(op:impl FnOnce()->FResult<()>)->i32{
 /// never dereferences caller-provided handle values. In-flight operations keep
 /// their Arc when close removes a token; concurrent use of the same handle
 /// is refused with BUSY, including callback re-entry.
-enum Database{Raw(Db),Rel(RelDb)}
+enum Database{Raw(Db),Rel(RelDb),#[cfg(feature="server")] Remote(crate::server::RelClient)}
 type Shared=Arc<Mutex<Database>>;
 static REGISTRY:OnceLock<Mutex<BTreeMap<u64,Shared>>>=OnceLock::new();
 static NEXT:AtomicU64=AtomicU64::new(1);
@@ -298,7 +302,7 @@ pub unsafe extern "C" fn atomdb_check(handle:u64,tables:*mut u64,records:*mut u6
         if tables.is_null()||records.is_null()||tables==records{return Err(failure(INVALID,"invalid count output pointers"));}
         unsafe{tables.write(0);records.write(0);}
         with_db(handle,|db|{
-            let (t,r)=match db{Database::Raw(d)=>(0,d.check()?),Database::Rel(d)=>d.check()?};
+            let (t,r)=match db{Database::Raw(d)=>(0,d.check()?),Database::Rel(d)=>d.check()?,#[cfg(feature="server")] Database::Remote(_)=>return Err(failure(INVALID,"local integrity check requires a local database handle"))};
             unsafe{tables.write(t);records.write(r);}Ok(())
         })
     })
@@ -393,5 +397,118 @@ unsafe fn sql_impl(
             if cancelled{return Err(failure(CANCELLED,"SQL callback cancelled; provisional transaction rolled back"));}
             result?;Ok(())
         })
+    })
+}
+
+/// Remote C ABI v1 capability: 0 embedded-only, 1 classical TLS, 2 strict
+/// hybrid TLS with optional database-pinned ML-DSA key login. Server role/ACL
+/// enforcement applies; client private DER remains in this process.
+#[unsafe(no_mangle)]
+pub extern "C" fn atomdb_remote_capability()->u32{
+    if cfg!(feature="server-pq"){2}else if cfg!(feature="server"){1}else{0}
+}
+#[cfg(feature="server")]
+fn remote_status(status:u8)->FResult<()>{
+    use crate::server as s;
+    match status{
+        s::OK=>Ok(()),
+        s::DENIED=>Err(failure(DENIED,"remote permission denied")),
+        s::AUTH_REQUIRED=>Err(failure(AUTH_REQUIRED,"remote authentication required or failed")),
+        s::KEY_PROOF_REQUIRED=>Err(failure(AUTH_REQUIRED,"remote requires private-key proof")),
+        s::RATE_LIMITED=>Err(failure(RATE_LIMITED,"remote authentication rate limit")),
+        s::BUSY=>Err(failure(BUSY,"remote busy")),
+        s::NOT_FOUND=>Err(failure(NOT_FOUND,"remote record not found")),
+        s::INVALID=>Err(failure(INVALID,"remote statement invalid or denied")),
+        crate::remote_sql::LIMIT_REPLY=>Err(failure(LIMIT,"remote query budget exceeded")),
+        crate::remote_sql::CLIENT_CANCELLED=>Err(failure(POISONED,"remote callback cancelled; connection closed, mutation outcome may be uncertain; do not retry blindly")),
+        _=>Err(failure(IO,"remote server operation failed")),
+    }
+}
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_remote_open(
+    addr:*const u8,addr_len:usize,hostname:*const u8,hostname_len:usize,
+    ca:*const u8,ca_len:usize,user:*const u8,user_len:usize,password:*const u8,password_len:usize,
+    db_identity:*const u8,db_identity_len:usize,private_der:*const u8,private_der_len:usize,
+    timeout_ms:u32,out:*mut u64,
+)->i32{
+    boundary(||{
+        if out.is_null(){return Err(failure(INVALID,"null output handle"));}
+        unsafe{out.write(0);}
+        #[cfg(not(feature="server"))]
+        {Err(failure(INVALID,"remote SDK requires a server-enabled native library"))}
+        #[cfg(feature="server")]
+        {
+            let addr=unsafe{read_utf8(addr,addr_len,128)?}.parse::<std::net::SocketAddr>().map_err(|_|failure(INVALID,"invalid remote IP:port"))?;
+            let hostname=unsafe{read_utf8(hostname,hostname_len,253)?};
+            let ca=unsafe{read_utf8(ca,ca_len,MAX_PATH)?};
+            let username=unsafe{read_utf8(user,user_len,64)?};
+            let pwd=unsafe{read_bytes(password,password_len,1024)?};
+            let id=unsafe{read_bytes(db_identity,db_identity_len,16)?};
+            let der=unsafe{read_bytes(private_der,private_der_len,16384)?};
+            if ca.is_empty()||ca.contains('\0')||username.is_empty()||pwd.is_empty()||id.is_empty()!=der.is_empty()||(!id.is_empty()&&id.len()!=16){
+                return Err(failure(INVALID,"invalid remote credentials or trusted CA path"));
+            }
+            if !der.is_empty()&&!cfg!(feature="server-pq"){return Err(failure(INVALID,"key login requires strict hybrid TLS native library"));}
+            let mut client=crate::server::RelClient::connect(addr,hostname,ca,std::time::Duration::from_millis(timeout_ms.into()))?;
+            if der.is_empty(){remote_status(client.authenticate(username,pwd)?.status)?;}else{
+                #[cfg(feature="server-pq")]
+                {
+                    let key=crate::pq_identity::OwnerSigningKey::from_pkcs8(der)?;
+                    let id:[u8;16]=id.try_into().map_err(|_|failure(INVALID,"database identity length"))?;
+                    remote_status(client.authenticate_with_key(username,pwd,id,&key)?.status)?;
+                }
+                #[cfg(not(feature="server-pq"))]
+                return Err(failure(INVALID,"key login unsupported"));
+            }
+            let handle=register(Database::Remote(client))?;
+            unsafe{out.write(handle);}Ok(())
+        }
+    })
+}
+/// Single bounded remote SQL statement. Callback rows are provisional until
+/// status OK. Callback cancellation closes the connection and may leave a
+/// write outcome uncertain. Never retry such a write blindly.
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_remote_sql(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
+)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false)}}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_remote_query(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
+)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,true)}}
+#[allow(unused_variables)]
+unsafe fn remote_sql_impl(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,read_only:bool
+)->i32{
+    boundary(||{
+        #[cfg(not(feature="server"))]
+        {Err(failure(INVALID,"remote SDK requires a server-enabled native library"))}
+        #[cfg(feature="server")]
+        {
+            let sql=unsafe{read_utf8(sql_text,sql_len,MAX_SQL)?};
+            if accepted_type_mask&BASE_TYPES!=BASE_TYPES||accepted_type_mask&!SUPPORTED_TYPES!=0||param_count>1024||!(1..=10000).contains(&max_rows)||!(128..=16*1024*1024).contains(&max_bytes){
+                return Err(failure(INVALID,"remote query budget/type mask outside bounds"));
+            }
+            let values=unsafe{convert_params(params,param_count,accepted_type_mask)?};
+            if read_only{sql::PreparedStatement::prepare(sql)?.validate_remote_read_only(&values)?;}
+            with_db(handle,|d|{
+                let Database::Remote(client)=d else{return Err(failure(INVALID,"remote database handle required"));};
+                let status=client.execute(sql,&values,max_rows,max_bytes,|event|{
+                    let cols:Vec<AtomValue>=event.values.iter().map(AtomValue::from_value).collect();
+                    if cols.iter().any(|v|!allowed(accepted_type_mask,v.tag)){return Ok(false);}
+                    if let Some(cb)=callback{
+                        let e=AtomEvent{kind:event.kind as u32,reserved:0,values:cols.as_ptr(),count:cols.len(),affected:event.affected};
+                        if unsafe{cb(user,&e)}!=0{return Ok(false);}
+                    }
+                    Ok(true)
+                }).map_err(|e|FfiError{code:POISONED,detail:format!("remote connection/query error; mutation outcome may be uncertain; do not retry blindly: {e}")})?;
+                remote_status(status)
+            })
+        }
     })
 }

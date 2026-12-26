@@ -1,0 +1,38 @@
+using AtomDb;
+using System.Text;
+static void Assert(bool b){if(!b)throw new Exception("assertion failed");}
+static void Reject(Action a){try{a();}catch(AtomDbException){return;}throw new Exception("operation erroneously permitted");}
+static string Env(string n)=>Environment.GetEnvironmentVariable(n)??throw new Exception("missing "+n);
+static byte[] FileEnv(string n)=>File.ReadAllBytes(Env(n));
+if(args.Length>0&&args[0]=="remote"){
+    var opts=new RemoteOptions(Env("ATOMDB_QA_ADDR"),"localhost",Env("ATOMDB_QA_CA"),"owner",FileEnv("ATOMDB_QA_OWNER_PW"),Convert.FromHexString(Env("ATOMDB_QA_ID")),FileEnv("ATOMDB_QA_OWNER_KEY"));
+    using var owner=Database.ConnectRemote(opts);
+    owner.Execute("INSERT INTO items VALUES(?,?)",[7UL,"C# မြန်မာ"]);
+    Assert((string?)owner.Query("SELECT label FROM items WHERE id=?",[7UL])[0][0]=="C# မြန်မာ");
+    Reject(()=>owner.Query("DELETE FROM items WHERE id=7"));
+    using var reader=Database.ConnectRemote(opts with{Username="reader",Password=FileEnv("ATOMDB_QA_READER_PW"),PrivateKeyDer=FileEnv("ATOMDB_QA_READER_KEY")});
+    Reject(()=>reader.Execute("DELETE FROM items WHERE id=7"));Reject(()=>reader.Query("SELECT label FROM secret"));
+    Assert((string?)reader.Query("SELECT label FROM items WHERE id=?",[7UL])[0][0]=="C# မြန်မာ");
+    Console.WriteLine("C# remote: strict TLS ML-DSA owner/reader, native SQL, read-only gate and ACL verified");
+    return;
+}
+var temp=Directory.CreateTempSubdirectory("atomdb-dotnet-");
+var file=Path.Combine(temp.FullName,"data.atomdb");var pw=Encoding.UTF8.GetBytes("fixture test password");
+try{
+    using(var d=Database.Open(file,create:true,password:pw,journaled:true)){
+        d.Execute("CREATE TABLE t(id UNSIGNED PRIMARY KEY,word TEXT,n INTEGER,data BLOB)");
+        d.Execute("INSERT INTO t VALUES(?,?,?,?)",[ulong.MaxValue,"မြန်မာ😀",7L,new byte[]{0,255}]);
+        d.Execute("BEGIN; SAVEPOINT p; UPDATE t SET n=99 WHERE id=18446744073709551615; ROLLBACK TO p; UPDATE t SET n=8 WHERE id=18446744073709551615; COMMIT");
+        var row=d.Query("SELECT word,n,data FROM t WHERE id=?",[ulong.MaxValue])[0];
+        Assert((string?)row[0]=="မြန်မာ😀"&&(long)row[1]! == 8L&&((byte[])row[2]!).SequenceEqual(new byte[]{0,255}));
+        Reject(()=>d.Query("DELETE FROM t WHERE id=18446744073709551615"));
+        Reject(()=>d.Execute("UPDATE t SET n=90 WHERE id=18446744073709551615",visit:e=>e.Kind!=3));
+        Assert(d.Check()==(1UL,1UL));
+    }
+    Reject(()=>Database.Open(file,password:Encoding.UTF8.GetBytes("wrong password")));
+    using(var d=Database.Open(file,password:pw)){
+        Assert((long)d.Query("SELECT n FROM t")[0][0]! == 8L);
+        d.Execute("DELETE FROM t WHERE id=?",[ulong.MaxValue]);Assert(d.Check()==(1UL,0UL));
+    }
+    Console.WriteLine("C# embedded: encrypted Unicode/blob CRUD, UINT64 max, savepoint, cancellation, read-only and reopen verified");
+}finally{temp.Delete(true);}

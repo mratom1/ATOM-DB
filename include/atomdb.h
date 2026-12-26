@@ -11,7 +11,8 @@ extern "C" {
  * A handle is process-local, not a pointer. Calls are synchronous. */
 enum atomdb_status { ATOMDB_OK=0, ATOMDB_NOT_FOUND=1, ATOMDB_INVALID=2,
  ATOMDB_IO=3, ATOMDB_CORRUPT=4, ATOMDB_EXISTS=5, ATOMDB_BUSY=6,
- ATOMDB_PANIC=7, ATOMDB_CANCELLED=8, ATOMDB_POISONED=9 };
+ ATOMDB_PANIC=7, ATOMDB_CANCELLED=8, ATOMDB_POISONED=9,
+ ATOMDB_DENIED=10, ATOMDB_AUTH_REQUIRED=11, ATOMDB_RATE_LIMITED=12, ATOMDB_LIMIT=13 };
 enum atomdb_open_flags { ATOMDB_CREATE=1, ATOMDB_RELATIONAL=2, ATOMDB_ENCRYPTED=4, ATOMDB_JOURNALED=8 };
 enum atomdb_tag { ATOMDB_NULL=0, ATOMDB_INTEGER=1, ATOMDB_UNSIGNED=2,
  ATOMDB_REAL=3, ATOMDB_BOOLEAN=4, ATOMDB_TEXT=5, ATOMDB_BLOB=6, ATOMDB_UUID=7, ATOMDB_DECIMAL=8, ATOMDB_DATE=9, ATOMDB_TIME=10, ATOMDB_TIMESTAMP=11, ATOMDB_JSON=12 };
@@ -85,6 +86,26 @@ int32_t atomdb_sql_with_types(atomdb_handle handle,const uint8_t *sql_text,size_
  * API restriction only; plaintext files themselves do not have owner proof. */
 int32_t atomdb_sql_read_only(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
  const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,
+ atomdb_sql_callback callback,void *user);
+
+/* Optional remote SDK: 0 unavailable, 1 classical TLS, 2 strict hybrid TLS.
+ * For key login provide a pinned 16-byte database ID and locally protected
+ * ML-DSA-65 PKCS#8 DER; both lengths zero selects password-only auth.
+ * The DER stays on the client. Use atomdb_close for the remote handle. */
+uint32_t atomdb_remote_capability(void);
+int32_t atomdb_remote_open(const uint8_t *addr,size_t addr_len,const uint8_t *hostname,size_t hostname_len,
+ const uint8_t *ca,size_t ca_len,const uint8_t *user,size_t user_len,const uint8_t *password,size_t password_len,
+ const uint8_t *db_identity,size_t db_identity_len,const uint8_t *private_der,size_t private_der_len,
+ uint32_t timeout_ms,atomdb_handle *out);
+/* One bounded remote statement. Provisional rows, final status OK.
+ * Cancellation or transport failure can leave a write outcome uncertain. */
+int32_t atomdb_remote_sql(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
+ const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,uint32_t max_rows,uint32_t max_bytes,
+ atomdb_sql_callback callback,void *user);
+
+/* Native parsed read-only remote query; same server ACL applies. */
+int32_t atomdb_remote_query(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
+ const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,uint32_t max_rows,uint32_t max_bytes,
  atomdb_sql_callback callback,void *user);
 
 #ifdef __cplusplus

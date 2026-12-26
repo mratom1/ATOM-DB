@@ -1,0 +1,12 @@
+# ATOM DB Go SDK (Linux x64 tested)
+Use module github.com/mratom1/ATOM-DB/sdk/go via local replace with this folder.
+Use the matching native library; from Developer SDK root source use-linux-sdk.sh
+to configure cgo link and runtime loader paths. Go 1.24.2 tested. The example
+examples/developer/go is runnable. Open() for embedded, ConnectRemote() for
+strict TLS remote account login. Execute() uses typed prepared params or atomic
+local script, ReadOnly() streams only parsed read-only query rows. ExecuteBounded
+sets explicit remote budgets. Explicit Close(), never call same handle in a
+callback. Use int64/uint64, nil, bool, float64, string or []byte. Remote callback
+cancellation/transport error may leave a write outcome uncertain; do not retry
+blindly. Caller owns credential buffers. Go cgo runtime linking requires the
+correct OS/architecture native library. Linux actual, other targets pending.

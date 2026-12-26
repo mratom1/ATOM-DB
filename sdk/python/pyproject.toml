@@ -1,0 +1,10 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "atomdb-sdk"
+version = "0.4.0"
+description = "ATOM DB native embedded and verified TLS developer preview"
+requires-python = ">=3.10"
+[tool.setuptools]
+py-modules = ["atomdb"]

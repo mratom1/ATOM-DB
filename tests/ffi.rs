@@ -234,3 +234,13 @@ fn encrypted_relational_journal_opt_in_abi_and_reopen(){
  let mut tables=0u64;let mut records=0u64;
  assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!((tables,records),(1,1));assert_eq!(atomdb_close(h),OK);
 }
+
+#[test]
+fn remote_abi_capability_and_invalid_inputs_fail_closed(){
+ let expected=if cfg!(feature="server-pq"){2}else if cfg!(feature="server"){1}else{0};
+ assert_eq!(atomdb_remote_capability(),expected);
+ let mut h=42u64;
+ let rc=unsafe{atomdb_remote_open(ptr::null(),0,ptr::null(),0,ptr::null(),0,ptr::null(),0,ptr::null(),0,ptr::null(),0,ptr::null(),0,1000,&mut h)};
+ assert_eq!(rc,INVALID);assert_eq!(h,0);
+ assert_ne!(unsafe{atomdb_remote_query(u64::MAX,b"SELECT id FROM t".as_ptr(),16,ptr::null(),0,BASE_TYPES,1,1024,None,ptr::null_mut())},OK);
+}

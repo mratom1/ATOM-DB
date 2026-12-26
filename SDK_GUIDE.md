@@ -76,3 +76,7 @@ See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTR
 See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
 
 See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+
+## Developer kit checkpoint
+
+See DEVELOPER_QUICKSTART.md and DEVELOPER_QUICKSTART_MM.md for tested package install/import commands and examples. Native shared ABI v1 now has optional remote_open, remote_sql, remote_query and remote_capability. Linux x86-64 developer bundle includes actual strict hybrid TLS native .so, static library, CLI/server, Python local wheel with bundled native library, Node local npm tarball with N-API addon, .NET 10 local NuGet package with Linux RID native asset, Go cgo module, Java JAR/JNI adapter, Dart FFI package, C header, C/C++/Rust and app/backend examples, third-party notices and SHA-256 checksums. No public registry publication. Python, Go, Node and C# actual embedded + strict remote tests passed; Java JVM and Dart JIT/AOT embedded latest library smoke passed. Android/Windows/macOS/iOS native package/runtime validation and full extended types/async/pooling remain staged future work, no production-readiness assertion.

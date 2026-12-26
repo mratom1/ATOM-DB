@@ -22,3 +22,12 @@ with Database("target/release/libatomdb.so", "inventory.atomdb",
 ```
 
 The callback streams rows; do not accumulate unbounded results. Synchronous API, do not re-enter the same handle from a callback; use worker threads/queues appropriate to your app. Write errors propagate; nonzero callback interruption is handled by native engine. Supports NULL/int/unsigned/finite float/bool/text/blob base types; extended UUID/DECIMAL/temporal/JSON, remote API, async, transaction helper and platform package are future work. Private credentials should be kept in a trusted OS key store; Python process memory is not guaranteed erased. Never embed a server-owner private key in a distributable client or web browser.
+
+The Developer SDK wheel bundles the verified Linux x64 shared library. Install
+local wheel with pip --no-index; from atomdb import connect, connect_remote,
+Unsigned. connect auto-locates native binary or ATOMDB_NATIVE_LIBRARY.
+Remote supports strict hybrid TLS by default and optional owner/reader key
+challenge, pinned DB identity and CA/hostname. RemoteDatabase query is native
+parsed read-only, execute supports account-authorized single statements.
+Rows are provisional until success, callback or transport failures may leave
+writes uncertain. Local query bounded, each streams with callback cancellation.

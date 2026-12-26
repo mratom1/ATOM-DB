@@ -1,95 +1,174 @@
-"""Minimal synchronous embedded ATOM DB C ABI wrapper, no dependency on another DB."""
+"""Independent ATOM DB synchronous native Python SDK (ABI 1)."""
 from __future__ import annotations
 import ctypes as c
 from pathlib import Path
-
-class AtomError(RuntimeError): pass
+import os, platform, threading, math
+class AtomError(RuntimeError):
+    def __init__(self,message,status=None):super().__init__(message);self.status=status
 class Unsigned(int): pass
-
 class Value(c.Structure):
-    _fields_=[("tag",c.c_uint32),("reserved",c.c_uint32),("integer",c.c_int64),
-              ("unsigned_value",c.c_uint64),("real",c.c_double),("bytes",c.c_void_p),("len",c.c_size_t)]
+    _fields_=[("tag",c.c_uint32),("reserved",c.c_uint32),("integer",c.c_int64),("unsigned_value",c.c_uint64),("real",c.c_double),("bytes",c.c_void_p),("len",c.c_size_t)]
 class Event(c.Structure):
-    _fields_=[("kind",c.c_uint32),("reserved",c.c_uint32),("values",c.POINTER(Value)),
-              ("count",c.c_size_t),("affected",c.c_uint64)]
+    _fields_=[("kind",c.c_uint32),("reserved",c.c_uint32),("values",c.POINTER(Value)),("count",c.c_size_t),("affected",c.c_uint64)]
 Callback=c.CFUNCTYPE(c.c_int32,c.c_void_p,c.POINTER(Event))
+BASE_MASK=0x7f
 
-class Database:
-    def __init__(self,library,path,*,create=False,password=None,key=None,journaled=False):
-        self.lib=c.CDLL(str(Path(library).resolve()))
-        L=self.lib
-        L.atomdb_abi_version.restype=c.c_uint32
-        if L.atomdb_abi_version()!=1: raise AtomError("unsupported ATOM DB ABI")
+def locate_library(library=None):
+    if library is not None:return Path(library).resolve(strict=True)
+    if env:=os.environ.get("ATOMDB_NATIVE_LIBRARY"):return Path(env).resolve(strict=True)
+    system=platform.system().lower();arch=platform.machine().lower()
+    arch="x64" if arch in ("x86_64","amd64") else "arm64" if arch in ("aarch64","arm64") else arch
+    name={"windows":"atomdb.dll","linux":"libatomdb.so","darwin":"libatomdb.dylib"}.get(system)
+    if name:
+        here=Path(__file__).resolve().parent
+        for base in (here/"native",here.parent.parent/"native"):
+            p=base/f"{system}-{arch}"/name
+            if p.is_file():return p
+    raise AtomError("native ATOM DB library not found; use the matching Developer SDK or set ATOMDB_NATIVE_LIBRARY")
+
+class _Handle:
+    def _init(self,library):
+        self.lib=c.CDLL(str(locate_library(library)));self.handle=c.c_uint64();self._mutex=threading.Lock()
+        L=self.lib;L.atomdb_abi_version.restype=c.c_uint32
+        if L.atomdb_abi_version()!=1:raise AtomError("unsupported ATOM DB ABI")
         L.atomdb_last_error.argtypes=[c.c_void_p,c.c_size_t];L.atomdb_last_error.restype=c.c_size_t
-        L.atomdb_open.argtypes=[c.c_char_p,c.c_size_t,c.c_uint32,c.c_uint32,c.c_char_p,c.c_size_t,c.c_char_p,c.c_size_t,c.POINTER(c.c_uint64)]
-        L.atomdb_open.restype=c.c_int32
         L.atomdb_close.argtypes=[c.c_uint64];L.atomdb_close.restype=c.c_int32
-        L.atomdb_check.argtypes=[c.c_uint64,c.POINTER(c.c_uint64),c.POINTER(c.c_uint64)];L.atomdb_check.restype=c.c_int32
-        L.atomdb_sql.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,Callback,c.c_void_p]
-        L.atomdb_sql.restype=c.c_int32
-        self.handle=c.c_uint64()
-        p=str(Path(path).resolve()).encode("utf-8");pw=password or b""; k=key or b""
-        if key is not None and (not password or len(k)!=32): raise AtomError("key file requires password and exact 32 bytes")
-        flags=2|int(create)|(4 if password is not None else 0)|(8 if journaled else 0)
-        if journaled and password is None:raise AtomError("journaled mode requires encryption")
-        if password is not None and not pw: raise AtomError("empty encrypted database password")
-        self._check(L.atomdb_open(p,len(p),flags,0,pw,len(pw),k,len(k),c.byref(self.handle)))
     def _check(self,status):
         if status:
-            n=self.lib.atomdb_last_error(None,0)
-            buf=c.create_string_buffer(min(max(n,1),65536))
+            n=self.lib.atomdb_last_error(None,0);buf=c.create_string_buffer(min(max(n,1),65536))
             self.lib.atomdb_last_error(buf,len(buf))
-            raise AtomError(f"ATOM DB error {status}: {buf.value.decode('utf-8','replace')}")
+            raise AtomError(f"ATOM DB error {status}: {buf.value.decode('utf-8','replace')}",status)
+    def _enter(self):
+        if not self._mutex.acquire(blocking=False):raise AtomError("database handle busy",6)
     def close(self):
-        if self.handle.value:
-            self._check(self.lib.atomdb_close(self.handle)); self.handle.value=0
+        self._enter()
+        try:
+            if self.handle.value:self._check(self.lib.atomdb_close(self.handle));self.handle.value=0
+        finally:self._mutex.release()
     def __enter__(self):return self
     def __exit__(self,*_):self.close()
+    def _sql(self,sql,params,on_row,fn,extra=(),remote=False):
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            s=sql.encode("utf-8")
+            if not s or len(s)>1024*1024 or len(params)>(1024 if remote else 100000):raise AtomError("SQL or parameter count bound")
+            keep=[];vals=(Value*len(params))();total=0
+            for i,x in enumerate(params):
+                v=vals[i]
+                if x is None:v.tag=0
+                elif isinstance(x,Unsigned):
+                    if not 0<=x<2**64:raise AtomError("unsigned overflow")
+                    v.tag=2;v.unsigned_value=x
+                elif isinstance(x,bool):v.tag=4;v.unsigned_value=int(x)
+                elif isinstance(x,int):
+                    if not -(2**63)<=x<2**63:raise AtomError("integer overflow")
+                    v.tag=1;v.integer=x
+                elif isinstance(x,float):
+                    if not math.isfinite(x):raise AtomError("nonfinite parameter")
+                    v.tag=3;v.real=x
+                elif isinstance(x,(str,bytes)):
+                    b=x.encode("utf-8") if isinstance(x,str) else x;v.tag=5 if isinstance(x,str) else 6
+                    total+=len(b)
+                    if len(b)>16*1024*1024 or total>32*1024*1024:raise AtomError("parameter byte bound")
+                    buf=c.create_string_buffer(b);keep.append(buf);v.bytes=c.cast(buf,c.c_void_p).value;v.len=len(b)
+                else:raise AtomError(f"unsupported Python value: {type(x)}")
+            errors=[]
+            def receive(_user,event):
+                try:
+                    e=event.contents
+                    if e.kind==2 and on_row is not None:
+                        if e.count>1024:raise AtomError("native row field bound")
+                        row=[]
+                        for j in range(e.count):
+                            v=e.values[j]
+                            if v.tag==0:x=None
+                            elif v.tag==1:x=v.integer
+                            elif v.tag==2:x=Unsigned(v.unsigned_value)
+                            elif v.tag==3:x=v.real
+                            elif v.tag==4:x=bool(v.unsigned_value)
+                            elif v.tag in (5,6):
+                                if v.len>16*1024*1024:raise AtomError("native field byte bound")
+                                x=c.string_at(v.bytes,v.len) if v.len else b""
+                                if v.tag==5:x=x.decode("utf-8")
+                            else:raise AtomError(f"unsupported result tag {v.tag}")
+                            row.append(x)
+                        if on_row(tuple(row)) is False:return 1
+                    return 0
+                except BaseException as e:errors.append(e);return 1
+            cb=Callback(receive)
+            status=fn(self.handle,s,len(s),vals,len(vals),*extra,cb,None)
+            if errors:
+                if remote and status:
+                    try:self._check(status)
+                    except AtomError as e:raise e from errors[0]
+                raise errors[0]
+            self._check(status)
+        finally:self._mutex.release()
+    def query(self,sql,params=(),*,limit=1000,max_bytes=16*1024*1024):
+        if not 1<=limit<=10000 or not 128<=max_bytes<=16*1024*1024:raise AtomError("query result bound")
+        out=[];size=0
+        def collect(row):
+            nonlocal size
+            size+=sum(len(x.encode("utf-8")) if isinstance(x,str) else len(x) if isinstance(x,bytes) else 16 for x in row)
+            if len(out)>=limit or size>max_bytes:raise AtomError("result exceeds bound; use each() to stream")
+            out.append(row)
+        self.each(sql,params,collect,max_rows=limit,max_bytes=max_bytes)
+        return out
+
+class Database(_Handle):
+    def __init__(self,library,path,*,create=False,password=None,key=None,journaled=False):
+        self._init(library);L=self.lib
+        L.atomdb_open.argtypes=[c.c_char_p,c.c_size_t,c.c_uint32,c.c_uint32,c.c_char_p,c.c_size_t,c.c_char_p,c.c_size_t,c.POINTER(c.c_uint64)];L.atomdb_open.restype=c.c_int32
+        L.atomdb_check.argtypes=[c.c_uint64,c.POINTER(c.c_uint64),c.POINTER(c.c_uint64)];L.atomdb_check.restype=c.c_int32
+        L.atomdb_sql.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,Callback,c.c_void_p];L.atomdb_sql.restype=c.c_int32
+        L.atomdb_sql_read_only.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,c.c_uint64,Callback,c.c_void_p];L.atomdb_sql_read_only.restype=c.c_int32
+        p=str(Path(path).resolve()).encode("utf-8");pw=password or b"";k=key or b""
+        if key is not None and (not password or len(k)!=32):raise AtomError("key file requires password and exact 32 bytes")
+        flags=2|int(create)|(4 if password is not None else 0)|(8 if journaled else 0)
+        if journaled and password is None:raise AtomError("journaled mode requires encryption")
+        if password is not None and not pw:raise AtomError("empty encrypted database password")
+        self._check(L.atomdb_open(p,len(p),flags,0,pw,len(pw),k,len(k),c.byref(self.handle)))
     def check(self):
-        a,b=c.c_uint64(),c.c_uint64()
-        self._check(self.lib.atomdb_check(self.handle,c.byref(a),c.byref(b)))
-        return a.value,b.value
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            a,b=c.c_uint64(),c.c_uint64();self._check(self.lib.atomdb_check(self.handle,c.byref(a),c.byref(b)));return a.value,b.value
+        finally:self._mutex.release()
     def execute(self,sql,params=(),on_row=None):
-        if not self.handle.value:raise AtomError("closed handle")
-        keep=[]; vals=(Value*len(params))()
-        for i,x in enumerate(params):
-            v=vals[i]
-            if x is None:v.tag=0
-            elif isinstance(x,Unsigned):
-                if not 0<=x<2**64:raise AtomError("unsigned overflow")
-                v.tag=2;v.unsigned_value=x
-            elif isinstance(x,bool):v.tag=4;v.unsigned_value=int(x)
-            elif isinstance(x,int):
-                if not -(2**63)<=x<2**63:raise AtomError("integer overflow")
-                v.tag=1;v.integer=x
-            elif isinstance(x,float):v.tag=3;v.real=x
-            elif isinstance(x,(str,bytes)):
-                b=x.encode("utf-8") if isinstance(x,str) else x;v.tag=5 if isinstance(x,str) else 6
-                buf=c.create_string_buffer(b);keep.append(buf);v.bytes=c.cast(buf,c.c_void_p).value;v.len=len(b)
-            else:raise AtomError(f"unsupported Python value: {type(x)}")
-        errors=[]
-        def receive(_user,event):
-            try:
-                e=event.contents
-                if e.kind==2 and on_row is not None:
-                    row=[]
-                    for j in range(e.count):
-                        v=e.values[j]
-                        if v.tag==0:x=None
-                        elif v.tag==1:x=v.integer
-                        elif v.tag==2:x=Unsigned(v.unsigned_value)
-                        elif v.tag==3:x=v.real
-                        elif v.tag==4:x=bool(v.unsigned_value)
-                        elif v.tag in (5,6):
-                            x=c.string_at(v.bytes,v.len) if v.len else b""
-                            if v.tag==5:x=x.decode("utf-8")
-                        else:raise AtomError(f"unsupported result tag {v.tag}")
-                        row.append(x)
-                    on_row(tuple(row))
-                return 0
-            except BaseException as e:
-                errors.append(e);return 1
-        cb=Callback(receive);s=sql.encode("utf-8")
-        status=self.lib.atomdb_sql(self.handle,s,len(s),vals,len(vals),cb,None)
-        if errors:raise errors[0]
-        self._check(status)
+        self._sql(sql,params,on_row,self.lib.atomdb_sql)
+    def each(self,sql,params,on_row,*,max_rows=None,max_bytes=None):
+        # Embedded streaming; caller may return False to cancel.
+        self._sql(sql,params,on_row,self.lib.atomdb_sql_read_only,(BASE_MASK,))
+
+class RemoteDatabase(_Handle):
+    """Verified TLS native remote SQL; no private key goes over the network."""
+    def __init__(self,library,address,hostname,ca_file,username,password,*,db_identity=None,private_key_der=None,require_pq=True,timeout_ms=10000):
+        self._init(library);L=self.lib
+        try:
+            L.atomdb_remote_capability.restype=c.c_uint32
+            cap=L.atomdb_remote_capability()
+            if cap==0 or (require_pq and cap!=2):raise AtomError("matching strict hybrid TLS native library required")
+            L.atomdb_remote_open.argtypes=[c.c_char_p,c.c_size_t]*7+[c.c_uint32,c.POINTER(c.c_uint64)];L.atomdb_remote_open.restype=c.c_int32
+            proto=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,c.c_uint64,c.c_uint32,c.c_uint32,Callback,c.c_void_p]
+            L.atomdb_remote_sql.argtypes=proto;L.atomdb_remote_sql.restype=c.c_int32
+            L.atomdb_remote_query.argtypes=proto;L.atomdb_remote_query.restype=c.c_int32
+        except AttributeError as e:raise AtomError("native library has no remote SDK capability") from e
+        if isinstance(db_identity,str):db_identity=bytes.fromhex(db_identity)
+        ident=db_identity or b"";der=private_key_der or b""
+        if bool(ident)!=bool(der) or ident and len(ident)!=16:raise AtomError("DB identity and private key both required for strict account key login")
+        if not isinstance(password,bytes) or not password:raise AtomError("password must be nonempty bytes")
+        parts=[address.encode("utf-8"),hostname.encode("utf-8"),str(Path(ca_file).resolve()).encode("utf-8"),username.encode("utf-8"),password,ident,der]
+        args=[item for part in parts for item in (part,len(part))]
+        self._check(L.atomdb_remote_open(*args,timeout_ms,c.byref(self.handle)))
+    def query(self,sql,params=(),*,limit=1000,max_bytes=4*1024*1024):
+        return super().query(sql,params,limit=limit,max_bytes=max_bytes)
+    def execute(self,sql,params=(),on_row=None,*,max_rows=1000,max_bytes=4*1024*1024):
+        self._sql(sql,params,on_row,self.lib.atomdb_remote_sql,(BASE_MASK,max_rows,max_bytes),remote=True)
+    def each(self,sql,params,on_row,*,max_rows=1000,max_bytes=4*1024*1024):
+        self._sql(sql,params,on_row,self.lib.atomdb_remote_query,(BASE_MASK,max_rows,max_bytes),remote=True)
+
+def connect(path,*,library=None,**options):
+    return Database(library,path,**options)
+def connect_remote(address,hostname,ca_file,username,password,*,library=None,**options):
+    return RemoteDatabase(library,address,hostname,ca_file,username,password,**options)
