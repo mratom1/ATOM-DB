@@ -22,10 +22,12 @@ fn certs(d:&Path)->(PathBuf,PathBuf,PathBuf){
 }
 struct Fixture{_dir:tempfile::TempDir,ca:PathBuf,audit:PathBuf,db:SharedRelDb,addr:SocketAddr,stop:Arc<AtomicBool>,worker:Option<thread::JoinHandle<atomdb::Result<()>>>}
 impl Fixture{
-    fn new()->Self{
+    fn new()->Self{Self::setup(false)}
+    fn setup(fk:bool)->Self{
         let d=tempfile::tempdir().unwrap();let (ca,crt,key)=certs(d.path());
         let mut local=RelDb::create_encrypted(d.path().join("data.atomdb"),4096,b"fixture storage",None).unwrap();
         sql::execute_script(&mut local,"CREATE TABLE public_data (id UNSIGNED PRIMARY KEY, word TEXT, n INTEGER DEFAULT 0 CHECK(n>=-100), raw BLOB); CREATE TABLE private_data (id UNSIGNED PRIMARY KEY, word TEXT); INSERT INTO public_data VALUES(0,'မြန်မာ',-4,x'00ff'),(18446744073709551615,'😀',7,x'01'); INSERT INTO private_data VALUES(1,'private fixture'); CREATE INDEX ix_word ON public_data(word); CREATE INDEX ix_n_one ON public_data(n) WHERE n=1;",|_|Ok(())).unwrap();
+        if fk{sql::execute_script(&mut local,"CREATE TABLE fk_p(id UNSIGNED PRIMARY KEY,n TEXT); CREATE TABLE fk_c(id UNSIGNED PRIMARY KEY,pid UNSIGNED DEFAULT 1 REFERENCES fk_p(id)); INSERT INTO fk_p VALUES(1,'hidden'),(2,'other');",|_|Ok(())).unwrap();}
         let db=SharedRelDb::new(local).unwrap();
         // bounded result tests: 12 small rows and one larger than frame budget
         for i in 1..=12{db.prepared("INSERT INTO public_data VALUES (?, ?, ?, ?)",&[Value::Unsigned(i),Value::Text(format!("row{i}")),Value::Integer(i as i64),Value::Blob(vec![0,1])],|_|Ok(())).unwrap();}
@@ -36,6 +38,11 @@ impl Fixture{
         users.add_relational("admin",Role::Admin,ADMIN,&[]).unwrap();
         users.add_relational("other",Role::ReadOnly,OTHER,&["private_data".into()]).unwrap();
         users.add("legacy",Role::ReadOnly,b"legacy fixture password").unwrap(); // no ACL = deny relational reads
+        if fk{
+            users.add_relational("child_only",Role::Writer,WRITE,&["fk_c".into()]).unwrap();
+            users.add_relational("parent_only",Role::Writer,WRITE,&["fk_p".into()]).unwrap();
+            users.add_relational("both",Role::Writer,WRITE,&["fk_p".into(),"fk_c".into()]).unwrap();
+        }
         let store=d.path().join("users");users.save_new(&store).unwrap();
         let text=fs::read_to_string(&store).unwrap();assert!(text.starts_with("ATOMDB-AUTH2"));assert!(text.contains("\tpublic_data\n"));
         assert!(!text.contains(std::str::from_utf8(READ).unwrap()));
@@ -207,4 +214,25 @@ fn covering_index_only_remote_same_table_acl_and_ddl_denial(){
     denied(&mut c,"SELECT word FROM privt WHERE n=7",&[]);denied(&mut c,"EXPLAIN SELECT word FROM privt WHERE n=7",&[]);
     denied(&mut c,"CREATE UNIQUE INDEX newcover ON pubt(n) INCLUDE(word)",&[]);
     c.quit().unwrap();drop(c);stop.store(true,Ordering::Release);thread.join().unwrap().unwrap();
+}
+
+#[test]
+fn foreign_key_remote_acl_blocks_existence_oracles(){
+ let mut f=Fixture::setup(true);
+ let mut child=f.client("child_only",WRITE);
+ denied(&mut child,"INSERT INTO fk_c(id) VALUES(1)",&[]);
+ denied(&mut child,"INSERT INTO fk_c VALUES(1,?)",&[Value::Unsigned(99)]);
+ denied(&mut child,"INSERT INTO fk_c VALUES(1,?)",&[Value::Unsigned(1)]);
+ child.quit().unwrap();drop(child);
+ let mut parent=f.client("parent_only",WRITE);
+ denied(&mut parent,"DELETE FROM fk_p WHERE id=1",&[]);
+ denied(&mut parent,"DELETE FROM fk_p WHERE id=99",&[]);
+ parent.quit().unwrap();drop(parent);
+ let mut both=f.client("both",WRITE);
+ assert_eq!(execute(&mut both,"INSERT INTO fk_c(id) VALUES(1)",&[]).0,server::OK);
+ invalid(&mut both,"INSERT INTO fk_c VALUES(2,99)",&[]);
+ invalid(&mut both,"DELETE FROM fk_p WHERE id=1",&[]);
+ assert_eq!(execute(&mut both,"DELETE FROM fk_c WHERE id=1",&[]).0,server::OK);
+ assert_eq!(execute(&mut both,"DELETE FROM fk_p WHERE id=1",&[]).0,server::OK);
+ both.quit().unwrap();drop(both);f.shutdown();
 }

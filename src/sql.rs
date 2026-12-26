@@ -153,7 +153,7 @@ enum Stmt {
     Begin,
     Commit,
     Rollback,
-    Create(String, Schema, TableConstraints),
+    Create(String, Schema, TableConstraints,Vec<(u16,String)>),
     CreateUnique(String,String,String),
     CreateIndex(String,String,String),
     CreateComposite(String,String,Vec<String>,bool),
@@ -398,7 +398,7 @@ impl Parser {
             self.need("key")?;
             self.expect(',')?;
             let mut columns = Vec::new();
-            let mut defaults=Vec::new();let mut checks=Vec::new();
+            let mut defaults=Vec::new();let mut checks=Vec::new();let mut refs=Vec::new();
             loop {
                 let name = self.ident()?;
                 let ty = match self.ident()?.as_str() {
@@ -423,6 +423,11 @@ impl Parser {
                     }else if self.kw("default"){
                         if seen_default{return Err(Error::Invalid("duplicate DEFAULT"));}
                         defaults.push((index,self.literal()?.typed(ty)?));seen_default=true;
+                    }else if self.kw("references"){
+                        let parent=self.ident()?;self.expect('(')?;self.need("id")?;self.expect(')')?;
+                        let mut del=false;let mut upd=false;
+                        while self.kw("on"){if self.kw("delete"){if del{return Err(Error::Invalid("duplicate ON DELETE"));}del=true;}else if self.kw("update"){if upd{return Err(Error::Invalid("duplicate ON UPDATE"));}upd=true;}else{return Err(Error::Invalid("invalid foreign key action"));}self.need("restrict")?;}
+                        refs.push((index,parent));if refs.len()>256{return Err(Error::Invalid("foreign key count"));}
                     }else if self.kw("check"){
                         if checks.len()>=256{return Err(Error::Invalid("CHECK count limit"));}
                         self.expect('(')?;let checked=self.ident()?;
@@ -445,7 +450,7 @@ impl Parser {
                 self.expect(',')?;
             }
             let schema=Schema{columns};let constraints=TableConstraints::new(&schema,defaults,checks)?;
-            return Ok(Stmt::Create(name,schema,constraints));
+            return Ok(Stmt::Create(name,schema,constraints,refs));
         }
         if self.kw("insert") {
             self.need("into")?;
@@ -753,8 +758,8 @@ fn execute(
             let label=if let Some((index,_))=covering{format!("COVERING UNIQUE B+ INDEX-ONLY EQUALITY LOOKUP {index}")}else{plan_label(&choose_plan(&t,&filter,count,order_by_id)?)};
             out(Event::Columns(vec!["plan".into()]))?;out(Event::Row(vec![Value::Text(label)]))
         }
-        Stmt::Create(n, s, constraints) => {
-            tx.create_table_with_constraints(&n,s,constraints)?;
+        Stmt::Create(n,s,constraints,refs)=>{
+            tx.create_table_with_foreign_keys(&n,s,constraints,refs)?;
             out(Event::Affected(0))
         }
         Stmt::Insert(n, names, rows) => {
@@ -1020,7 +1025,7 @@ impl PreparedStatement {
     #[cfg(feature="server")]
     pub(crate) fn execute_authorized(
         &self,db:&mut RelDb,parameters:&[Value],
-        authorize:impl FnOnce(&str,u64,bool)->Result<()>,
+        mut authorize:impl FnMut(&str,u64,bool)->Result<()>,
         mut out:impl FnMut(Event)->Result<()>
     )->Result<()>{
         let stmt=self.bound_statement(parameters)?;
@@ -1039,6 +1044,7 @@ impl PreparedStatement {
         let mut tx=db.transaction()?;
         let t=tx.find(table).map_err(|e|match e{Error::NotFound=>Error::Invalid("remote table access denied"),other=>other})?;
         authorize(&t.name,t.id,write)?;
+        if write{tx.authorize_fk_dependencies(&t,matches!(&stmt,Stmt::Delete(..)),&mut authorize)?;}
         execute(&mut tx,stmt,&mut out)?;
         tx.commit()?;
         // Final outcome cannot retroactively cancel committed mutation.

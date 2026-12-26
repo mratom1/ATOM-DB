@@ -96,7 +96,7 @@ mod tests{
     fn canonical_constraint_catalog_bounds_mutations_and_semantic_corruption(){
         let schema=Schema{columns:vec![Column{name:"n".into(),data_type:Type::Integer,nullable:false}]};
         let constraints=TableConstraints::new(&schema,vec![(0,Value::Integer(7))],vec![(0,CheckOp::Ge,Value::Integer(0))]).unwrap();
-        let t=TableInfo{id:1,name:"t".into(),schema:schema.clone(),rows:1,indexes:vec![],constraints:constraints.clone(),root:2};
+        let t=TableInfo{id:1,name:"t".into(),schema:schema.clone(),rows:1,indexes:vec![],constraints:constraints.clone(),foreign_keys:vec![],referenced_by:vec![],root:2};
         let b=cat_encode(&t).unwrap();assert!(b.starts_with(CONSTRAINT_MAGIC));assert_eq!(cat_decode(1,&b,3,3).unwrap(),t);
         for n in 0..b.len(){assert!(cat_decode(1,&b[..n],3,3).is_err());}
         let mut seed=0x9aede1952f4u64;let mut valid=0;

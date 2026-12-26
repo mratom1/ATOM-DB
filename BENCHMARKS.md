@@ -106,3 +106,5 @@ Linux tmpfs encrypted raw 100k/1M exact values, post-envelope ciphertext byte-id
 ### Globally sorted hash index bulk construction
 
 Text and composite hash index create/rebuild use authenticated bounded external sorting of fixed-size hash/u64-ID pairs, then sorted singleton/posting chunks, rather than globally random COW insert order. Exact collision/uniqueness and format unchanged; see [HASH_INDEX_BULK_BUILD.md](HASH_INDEX_BULK_BUILD.md) and actual benchmark report. Temporary budget and uncommitted COW tail limits remain explicit.
+
+See [FOREIGN_KEYS_TEST_REPORT.md](FOREIGN_KEYS_TEST_REPORT.md) for actual 100k/1M encrypted FK and packed numeric posting benchmarks, including incomplete old 1M baseline and temporary capacity caveat.

@@ -16,6 +16,9 @@ const COVER_CAT_MAGIC:&[u8;8]=b"ATCAT008";
 mod constraints;
 pub use constraints::{CheckOp,TableConstraints};
 use constraints::CONSTRAINT_MAGIC;
+#[path="foreign_keys.rs"] mod foreign_keys;
+pub use foreign_keys::ForeignKey;
+use foreign_keys::FK_MAGIC;
 const FULLTEXT_CAT_MAGIC:&[u8;8]=b"ATCAT009";
 const MAX_INCLUDE:usize=8;
 const MAX_COVER_BYTES:usize=64*1024;
@@ -106,6 +109,8 @@ pub struct TableInfo {
     pub rows: u64,
     pub indexes: Vec<IndexInfo>,
     pub constraints:TableConstraints,
+    pub foreign_keys:Vec<ForeignKey>,
+    pub referenced_by:Vec<u64>,
     root: u64,
 }
 impl TableInfo{
@@ -209,6 +214,17 @@ fn predicate_bytes(columns:&[Column],p:&IndexPredicate)->Result<Vec<u8>>{
     Ok(bytes)
 }
 fn cat_encode(t:&TableInfo)->Result<Vec<u8>>{
+ let base=cat_encode_constraints(t)?;
+ if t.foreign_keys.is_empty()&&t.referenced_by.is_empty(){return Ok(base);}
+ foreign_keys::validate(t)?;
+ let mut b=FK_MAGIC.to_vec();b.extend_from_slice(&(u32::try_from(base.len()).map_err(|_|Error::Invalid("catalog length"))?).to_le_bytes());b.extend(base);
+ b.extend_from_slice(&(t.foreign_keys.len() as u16).to_le_bytes());
+ for f in &t.foreign_keys{b.extend_from_slice(&f.column.to_le_bytes());b.extend_from_slice(&f.parent_table.to_le_bytes());}
+ b.extend_from_slice(&(t.referenced_by.len() as u32).to_le_bytes());
+ for id in &t.referenced_by{b.extend_from_slice(&id.to_le_bytes());}
+ if b.len()>crate::MAX_VALUE{return Err(Error::Invalid("catalog limit"));}Ok(b)
+}
+fn cat_encode_constraints(t:&TableInfo)->Result<Vec<u8>>{
     let base=cat_encode_base(t)?;
     if t.constraints.is_empty(){return Ok(base);}
     let constraints=t.constraints.encode(&t.schema)?;
@@ -269,6 +285,18 @@ fn cat_encode_base(t: &TableInfo) -> Result<Vec<u8>> {
     Ok(b)
 }
 fn cat_decode(id:u64,mut b:&[u8],catalog_root:u64,pages:u64)->Result<TableInfo>{
+ if b.starts_with(FK_MAGIC){
+  take(&mut b,8)?;let len=get_u32(&mut b)? as usize;let base=take(&mut b,len)?;
+  let mut t=cat_decode_constraints(id,base,catalog_root,pages)?;
+  let n=get_u16(&mut b)? as usize;if n>MAX_COLUMNS{return Err(Error::Corrupt("foreign key count"));}
+  for _ in 0..n{t.foreign_keys.push(ForeignKey{column:get_u16(&mut b)?,parent_table:get_u64(&mut b)?});}
+  let reverse=get_u32(&mut b)? as usize;if reverse as u64>MAX_TABLES{return Err(Error::Corrupt("foreign key reverse count"));}
+  for _ in 0..reverse{t.referenced_by.push(get_u64(&mut b)?);}
+  if !b.is_empty()||(n==0&&reverse==0){return Err(Error::Corrupt("foreign key trailing bytes or empty descriptor"));}
+  foreign_keys::validate(&t).map_err(|_|Error::Corrupt("invalid foreign key descriptor"))?;Ok(t)
+ }else{cat_decode_constraints(id,b,catalog_root,pages)}
+}
+fn cat_decode_constraints(id:u64,mut b:&[u8],catalog_root:u64,pages:u64)->Result<TableInfo>{
     if b.starts_with(CONSTRAINT_MAGIC){
         take(&mut b,8)?;let len=get_u32(&mut b)? as usize;let inner=take(&mut b,len)?;
         // Base decoder rejects nested ATCAT010; recursion and unbounded descriptors impossible.
@@ -390,7 +418,7 @@ fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Resu
         schema,
         rows,
         indexes,
-        constraints:TableConstraints::default(),
+        constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],
         root,
     })
 }
@@ -658,6 +686,7 @@ impl RelDb {
             if rows != t.rows {
                 return Err(Error::Corrupt("table count mismatch"));
             }
+            foreign_keys::verify(&mut self.db,m,&t)?;
             for i in &t.indexes{
                 if !index_names.insert(i.name.clone())||(i.root!=0&&!roots.insert(i.root)){
                     return Err(Error::Corrupt("duplicate index name/root"));
@@ -692,6 +721,12 @@ impl RelTx<'_> {
         }
         r
     }
+    #[cfg(feature="server")]
+    pub(crate) fn authorize_fk_dependencies(&mut self,t:&TableInfo,deleting:bool,mut authorize:impl FnMut(&str,u64,bool)->Result<()>)->Result<()>{
+        let m=self.tx.m;let mut ids=t.foreign_keys.iter().map(|f|f.parent_table).collect::<BTreeSet<_>>();
+        if deleting{ids.extend(foreign_keys::children(self.tx.db,m,t.id)?);}
+        for id in ids{let b=self.tx.db.get_at(m,id)?.ok_or(Error::Corrupt("missing referenced table"))?;let d=cat_decode(id,&b,m.root,m.pages)?;authorize(&d.name,id,false)?;}Ok(())
+    }
     pub(crate) fn find(&mut self, name: &str) -> Result<TableInfo> {
         self.ensure()?;
         self.tx.flush_staged()?;
@@ -699,7 +734,8 @@ impl RelTx<'_> {
         lookup(self.tx.db, m, name)
     }
     pub fn create_table(&mut self,name:&str,schema:Schema)->Result<u64>{self.create_table_with_constraints(name,schema,TableConstraints::default())}
-    pub fn create_table_with_constraints(&mut self, name: &str, mut schema: Schema,constraints:TableConstraints) -> Result<u64> {
+    pub fn create_table_with_constraints(&mut self,name:&str,schema:Schema,constraints:TableConstraints)->Result<u64>{self.create_table_with_foreign_keys(name,schema,constraints,vec![])}
+    pub fn create_table_with_foreign_keys(&mut self, name:&str,mut schema:Schema,constraints:TableConstraints,refs:Vec<(u16,String)>)->Result<u64>{
         self.ensure()?;
         let result = (|| {
             let name = ident(name)?;
@@ -728,6 +764,14 @@ impl RelTx<'_> {
             let id = max
                 .checked_add(1)
                 .ok_or(Error::Invalid("table ID exhausted"))?;
+            if refs.len()>MAX_COLUMNS{return Err(Error::Invalid("foreign key count"));}
+            let mut foreign_keys=Vec::new();
+            for (column,parent) in refs{
+             if ident(&parent)?==name{return Err(Error::Invalid("self foreign key unsupported"));}
+             let p=lookup(self.tx.db,m,&parent)?;
+             foreign_keys.push(ForeignKey{column,parent_table:p.id});
+            }
+            foreign_keys.sort_by_key(|f|f.column);
             let t = TableInfo {
                 id,
                 name,
@@ -735,9 +779,22 @@ impl RelTx<'_> {
                 rows: 0,
                 indexes: Vec::new(),
                 constraints,
+                foreign_keys,
+                referenced_by:vec![],
                 root: 0,
             };
-            self.tx.insert(id, &cat_encode(&t)?)?;
+            let encoded=cat_encode(&t)?;
+            let parents=t.foreign_keys.iter().map(|f|f.parent_table).collect::<BTreeSet<_>>();
+            for parent in parents{
+                let cat=self.tx.m;
+                let b=self.tx.db.get_at(cat,parent)?.ok_or(Error::Corrupt("missing parent catalog"))?;
+                let mut p=cat_decode(parent,&b,cat.root,cat.pages)?;
+                p.referenced_by.push(id);
+                p.referenced_by.sort_unstable();
+                self.tx.put(parent,&cat_encode(&p)?)?;
+                self.tx.flush_staged()?;
+            }
+            self.tx.insert(id, &encoded)?;
             self.tx.flush_staged()?;
             Ok(id)
         })();
@@ -746,7 +803,7 @@ impl RelTx<'_> {
     fn with_table<T>(
         &mut self,
         name: &str,
-        op: impl FnOnce(&mut Tx<'_>, &TableInfo) -> Result<T>,
+        op: impl FnOnce(&mut Tx<'_>, &TableInfo,Meta) -> Result<T>,
     ) -> Result<T> {
         self.ensure()?;
         let result = (|| {
@@ -754,7 +811,7 @@ impl RelTx<'_> {
             if !t.indexes.is_empty(){return Err(Error::Invalid("indexed table mutation must maintain unique indexes"));}
             let cat = self.tx.m;
             self.tx.m = table_meta(cat, &t);
-            let out = op(&mut self.tx, &t)?;
+            let out = op(&mut self.tx, &t,cat)?;
             self.tx.flush_staged()?;
             t.root = self.tx.m.root;
             t.rows = self.tx.m.count;
@@ -775,7 +832,7 @@ impl RelTx<'_> {
     }
     pub fn insert(&mut self, name: &str, row: Row) -> Result<()> {
         if !self.is_indexed(name)?{
-            self.with_table(name, |tx, schema| tx.insert(row.id,&encode_checked_row(schema,&row.values)?))
+            self.with_table(name, |tx, schema,cat| {let b=encode_checked_row(schema,&row.values)?;let targets=foreign_keys::targets(tx.db,cat,schema)?;foreign_keys::enforce(tx.db,&targets,&row.values)?;tx.insert(row.id,&b)})
         }else{self.indexed_change(name,row.id,Some(row),Change::Insert).map(|_|())}
     }
     pub fn insert_many(
@@ -787,11 +844,13 @@ impl RelTx<'_> {
             let result=(||{let mut n=0u64;for row in rows{self.insert(name,row?)?;n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;}Ok(n)})();
             return self.fail(result);
         }
-        self.with_table(name, |tx, schema| {
+        self.with_table(name, |tx, schema,cat| {
+            let targets=foreign_keys::targets(tx.db,cat,schema)?;
+            let mut memo=foreign_keys::ReferenceMemo::new();
             let mut n = 0u64;
             for row in rows {
                 let r = row?;
-                tx.insert(r.id, &encode_checked_row(schema, &r.values)?)?;
+                let b=encode_checked_row(schema,&r.values)?;memo.enforce(tx.db,&targets,&r.values)?;tx.insert(r.id,&b)?;
                 n = n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
             }
             Ok(n)
@@ -806,21 +865,27 @@ impl RelTx<'_> {
             self.failed=true;
             return Err(Error::Invalid("indexed sorted bulk load not implemented; use insert_many"));
         }
-        self.with_table(name, |tx, schema| {
-            tx.bulk_load_sorted(rows.into_iter().map(|r| {
-                let r = r?;
-                Ok((r.id, encode_checked_row(schema, &r.values)?))
-            }))
+        self.with_table(name, |tx, schema,cat| {
+            if schema.foreign_keys.is_empty(){return tx.bulk_load_sorted(rows.into_iter().map(|r|{let r=r?;Ok((r.id,encode_checked_row(schema,&r.values)?))}));}
+            if tx.m.root!=0{return Err(Error::Invalid("bulk load requires a new empty store"));}
+            let targets=foreign_keys::targets(tx.db,cat,schema)?;
+            let mut builder=crate::PackedBuilder::new();
+            let mut memo=foreign_keys::ReferenceMemo::new();
+            for r in rows{let r=r?;let b=encode_checked_row(schema,&r.values)?;memo.enforce(tx.db,&targets,&r.values)?;builder.push(tx,r.id,&b)?;}
+            builder.finish(tx)
         })
     }
     pub fn update(&mut self, name: &str, row: Row) -> Result<()> {
         if !self.is_indexed(name)?{
-            self.with_table(name, |tx, schema| tx.update(row.id,&encode_checked_row(schema,&row.values)?))
+            self.with_table(name, |tx,schema,cat|{let b=encode_checked_row(schema,&row.values)?;let targets=foreign_keys::targets(tx.db,cat,schema)?;foreign_keys::enforce(tx.db,&targets,&row.values)?;tx.update(row.id,&b)})
         }else{self.indexed_change(name,row.id,Some(row),Change::Update).map(|_|())}
     }
     pub fn delete(&mut self, name: &str, id: u64) -> Result<bool> {
-        if !self.is_indexed(name)?{self.with_table(name, |tx,_|tx.delete(id))}
-        else{self.indexed_change(name,id,None,Change::Delete)}
+        let result=(||{let t=self.find(name)?;let m=self.tx.m;
+        if !self.tx.db.contains_at(table_meta(m,&t),id)?{return Ok(false);}
+        foreign_keys::restrict(self.tx.db,m,t.id,id)?;
+        if t.indexes.is_empty(){self.with_table(name,|tx,_,_|tx.delete(id))}
+        else{self.indexed_change(name,id,None,Change::Delete)}})();self.fail(result)
     }
     pub fn get(&mut self, name: &str, id: u64) -> Result<Option<Row>> {
         let t = self.find(name)?;
@@ -876,7 +941,7 @@ mod tests {
             schema: schema.clone(),
             rows: 1,
             indexes: Vec::new(),
-            constraints:TableConstraints::default(),
+            constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],
             root: 2,
         };
         let b = cat_encode(&t).unwrap();
@@ -1228,7 +1293,7 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
         let b = destination.db.get(id)?.ok_or(Error::Corrupt("missing destination catalog record"))?;
         let a = cat_decode(id, &a, source_meta.root, source_meta.pages)?;
         let b = cat_decode(id, &b, dest_meta.root, dest_meta.pages)?;
-        if a.id != b.id || a.name != b.name || a.schema != b.schema || a.constraints!=b.constraints || a.rows != b.rows {
+        if a.id != b.id || a.name != b.name || a.schema != b.schema || a.constraints!=b.constraints || a.foreign_keys!=b.foreign_keys || a.referenced_by!=b.referenced_by || a.rows != b.rows {
             return Err(Error::Corrupt("compacted table schema or identity mismatch"));
         }
         crate::compact::compare_cursors(
@@ -1573,6 +1638,7 @@ impl RelTx<'_>{
                 _=>{}
             }
             let encoded=row.as_ref().map(|r|encode_checked_row(&t,&r.values)).transpose()?;
+            if let Some(r)=&row{let targets=foreign_keys::targets(self.tx.db,cat,&t)?;foreign_keys::enforce(self.tx.db,&targets,&r.values)?;}
             for idx in 0..t.indexes.len(){
                 let mut i=t.indexes[idx].clone();
                 if i.key_kind==IndexKeyKind::FullTextHash{
@@ -1718,17 +1784,48 @@ fn mutate_posting(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:O
 impl RelTx<'_>{
     fn build_postings(&mut self,t:&TableInfo,i:&mut IndexInfo)->Result<()>{
         let source=self.tx.m;
-        let mut cat=source;
         i.root=0;i.entries=0;i.distinct_values=0;
+        // Read from a stable table snapshot, spill only fixed-size key/id pairs
+        // using the bounded authenticated sorter, and pack each posting tree once.
+        let mut sorter=crate::sql::IndexPairSorter::new();
         let mut next=Some(0);
         while let Some(start)=next{
-            let (keys,following)=row_key_batch(self.tx.db,source,t,i,start)?;
-            // Bounded batch, grouped by value; row IDs within each group arrive sorted.
-            let mut groups=std::collections::BTreeMap::<u64,Vec<u64>>::new();
-            for (key,id) in keys{groups.entry(key).or_default().push(id);}
-            for (key,ids) in groups{mutate_posting(&mut self.tx,&mut cat,i,key,None,&ids)?;}
+            let(keys,following)=row_key_batch(self.tx.db,source,t,i,start)?;
+            for(key,id) in keys{sorter.push(key,id)?;}
             next=following;
         }
+        let mut parent=crate::PackedBuilder::new();
+        let mut child=crate::PackedBuilder::new();
+        let mut current=None;
+        let mut last=None;
+        let mut total=0u64;
+        self.tx.m=Meta{pages:self.tx.m.pages,root:0,count:0,..source};
+        sorter.finish(|key,id|{
+            if last.is_some_and(|p|p>=(key,id)){return Err(Error::Corrupt("non-increasing posting build pair"));}
+            last=Some((key,id));
+            if let Some(k)=current{
+                if k!=key{
+                    let n=std::mem::replace(&mut child,crate::PackedBuilder::new()).finish(&mut self.tx)?;
+                    let posting=Posting{root:self.tx.m.root,count:n};
+                    parent.push(&mut self.tx,k,&posting_encode(posting))?;
+                    self.tx.m=Meta{pages:self.tx.m.pages,root:0,count:0,..source};
+                }
+            }
+            current=Some(key);
+            child.push(&mut self.tx,id,&[])?;
+            total=total.checked_add(1).ok_or(Error::Corrupt("posting entry count overflow"))?;
+            Ok(())
+        })?;
+        if let Some(k)=current{
+            let n=child.finish(&mut self.tx)?;
+            let posting=Posting{root:self.tx.m.root,count:n};
+            parent.push(&mut self.tx,k,&posting_encode(posting))?;
+        }
+        self.tx.m=Meta{pages:self.tx.m.pages,root:0,count:0,..source};
+        i.distinct_values=parent.finish(&mut self.tx)?;
+        self.tx.flush_staged()?;
+        i.root=self.tx.m.root;i.entries=total;
+        self.tx.m=Meta{pages:self.tx.m.pages,..source};
         Ok(())
     }
 }
@@ -2186,7 +2283,7 @@ mod seeded_relational_fuzz{
     #[test]
     fn seeded_composite_catalog_descriptor_mutations(){
         let schema=Schema{columns:vec![Column{name:"a".into(),data_type:Type::Text,nullable:true},Column{name:"b".into(),data_type:Type::Unsigned,nullable:false},Column{name:"c".into(),data_type:Type::Boolean,nullable:false}]};
-        let table=TableInfo{id:1,name:"t".into(),schema,rows:4,root:20,constraints:TableConstraints::default(),indexes:vec![
+        let table=TableInfo{id:1,name:"t".into(),schema,rows:4,root:20,constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],indexes:vec![
             IndexInfo{name:"single".into(),column:1,columns:vec![1],predicate:None,included:vec![],unique:false,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:3},
             IndexInfo{name:"composite".into(),column:0,columns:vec![0,1,2],predicate:None,included:vec![],unique:true,key_kind:IndexKeyKind::CompositeHash,root:22,entries:4,distinct_values:4},
         ]};
@@ -2212,7 +2309,7 @@ mod seeded_relational_fuzz{
         ]};
         let values=vec![Value::Integer(-9),Value::Unsigned(u64::MAX),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1]),Value::Boolean(true),Value::Real(3.25)];
         let row=encode_row(&schema,&values).unwrap();
-        let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,constraints:TableConstraints::default(),indexes:vec![
+        let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],indexes:vec![
             IndexInfo{name:"ix_u".into(),column:1,columns:vec![1],predicate:None,included:vec![],unique:true,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:4},
             IndexInfo{name:"ix_word".into(),column:2,columns:vec![2],predicate:None,included:vec![],unique:false,key_kind:IndexKeyKind::TextHash,root:22,entries:4,distinct_values:2},
         ]};

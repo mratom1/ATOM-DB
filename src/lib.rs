@@ -688,6 +688,14 @@ impl Db {
             }
         }
     }
+    fn contains_at(&mut self,m:Meta,key:u64)->Result<bool>{
+        let mut id=m.root;if id==0{return Ok(false);}
+        for _ in 0..MAX_DEPTH{let page=self.read_point_page(id,m.pages)?;match page.as_ref(){
+            Page::Leaf(e)=>return Ok(e.binary_search_by_key(&key,|v|v.key).is_ok()),
+            Page::Inner{first,slots}=>{let k=slots.partition_point(|(k,_)|*k<=key);id=if k==0{*first}else{slots[k-1].1};},
+            _=>return Err(Error::Corrupt("blob in index")),
+        }}Err(Error::Corrupt("tree depth"))
+    }
     fn get_at(&mut self,m:Meta,key:u64)->Result<Option<Vec<u8>>>{self.get_at_bounded(m,key,MAX_VALUE)}
     fn get_at_bounded(&mut self, m: Meta, key: u64,max:usize) -> Result<Option<Vec<u8>>> {
         let mut id = m.root;

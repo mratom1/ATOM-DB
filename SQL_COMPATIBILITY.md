@@ -17,7 +17,7 @@ SELECT word, meaning FROM terms WHERE word LIKE 'he%' LIMIT 10;
 COMMIT;
 ```
 
-Not implemented: DROP/ALTER TABLE, named INSERT column lists, SQL comments, joins, GROUP BY/HAVING, other aggregations, DISTINCT, OFFSET, expressions, multiple predicates, secondary string indexes, foreign keys, CHECK/defaults, decimal/date/UUID/JSON types, named parameters and reusable physical query plans, cost optimizer, WAL/MVCC/concurrent connections. Unsupported syntax is rejected, not silently simulated. Plain execute_script rejects unbound parameters; use PreparedStatement or execute_prepared for safe typed values. No production compatibility claim.
+Not implemented: DROP/ALTER TABLE, SQL comments, joins, GROUP BY/HAVING, other aggregations, DISTINCT, OFFSET, expressions, multiple predicates, secondary string indexes, composite/deferred/cascading foreign keys, arbitrary CHECK expressions, decimal/date/UUID/JSON types, named parameters and reusable physical query plans, cost optimizer, WAL/MVCC/concurrent connections. Unsupported syntax is rejected, not silently simulated. Plain execute_script rejects unbound parameters; use PreparedStatement or execute_prepared for safe typed values. No production compatibility claim.
 
 ## Typed prepared-statement API
 
@@ -69,3 +69,5 @@ ATCAT008 typed bounded INCLUDE payloads and actual index-only equality projectio
 See [FULLTEXT_INDEX.md](FULLTEXT_INDEX.md) for the current persistent exact-token index, supported syntax, format compatibility and explicit limitations.
 
 See [CONSTRAINTS.md](CONSTRAINTS.md) for persisted typed DEFAULT, scalar CHECK, engine enforcement, column-list INSERT and catalog compatibility.
+
+For currently verified immediate unsigned foreign keys, typed DEFAULT/CHECK and column-list INSERT, see [FOREIGN_KEYS.md](FOREIGN_KEYS.md) and [CONSTRAINTS.md](CONSTRAINTS.md). The consolidated [current feature matrix](CURRENT_FEATURE_MATRIX.md) supersedes historical subset statements.

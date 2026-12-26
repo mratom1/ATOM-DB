@@ -155,7 +155,7 @@ impl SharedRelDb{
     }
     #[cfg(feature="server")]
     pub(crate) fn prepared_authorized(&self,text:&str,params:&[Value],
-        authorize:impl FnOnce(&str,u64,bool)->Result<()>,
+        authorize:impl FnMut(&str,u64,bool)->Result<()>,
         visit:impl FnMut(crate::sql::Event)->Result<()>,
     )->Result<()>{
         let statement=crate::sql::PreparedStatement::prepare(text)?;
