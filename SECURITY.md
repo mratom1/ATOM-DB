@@ -1,6 +1,6 @@
 # Security status — 2026-12-26
 
-**Current release gate:** unreleased 0.4.0, Linux engine checkpoint 318 tests passed / 0 failed across unit, integration and serial relational TLS suites, not production-certified. See [current feature matrix](CURRENT_FEATURE_MATRIX.md) and [current limitations](KNOWN_LIMITATIONS.md) for authoritative outstanding work. Individual sections describe specific mechanisms and historical development scopes; historical omissions must not be read as claiming later features are absent. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/SECURITY.md) preserves the previous text.
+**Current release gate:** unreleased 0.4.0, Linux engine checkpoint 322 tests passed / 0 failed across unit, integration and serial relational TLS suites, not production-certified. See [current feature matrix](CURRENT_FEATURE_MATRIX.md) and [current limitations](KNOWN_LIMITATIONS.md) for authoritative outstanding work. Individual sections describe specific mechanisms and historical development scopes; historical omissions must not be read as claiming later features are absent. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/SECURITY.md) preserves the previous text.
 
 Development-only independent embedded engine with optional authenticated Rust TLS server and encrypted local storage. This document distinguishes verified security mechanisms from unfinished production controls. Do not use this version for sensitive production data; no independent security certification. CRC32C is NOT cryptographic authentication; a malicious file can forge checksums. File permissions are OS-controlled. Exclusive advisory lock protects cooperating processes, not hostile writers. Use isolated unprivileged processes for testing untrusted files.
 
@@ -144,3 +144,20 @@ absolute phase deadlines, bounded concurrency and constant-memory global
 connection admission; hostile traffic may exhaust service availability.
 Network election campaigns are operator-triggered and emit historical
 certificates only, not writable authority or replicated data commitment.
+
+### Replicated-log payload and commitment
+
+The opt-in V2 log journal persists the accepted entry ciphertext and exact
+metadata in the same immutable authenticated state record. XChaCha20-
+Poly1305 with locally derived domain-separated key, fresh 192-bit nonce,
+state-bound AAD and outer HMAC protects signed payload and signed commit
+proof; a fresh secret 32-byte salt prevents publicly visible position
+digests from directly checking low-entropy payload guesses. No plaintext
+entry/salt/payload digest is retained in the node journal, although lengths
+and state metadata are observable. A distinct-member majority of signed
+durable append acknowledgements including elected leader is required
+before advancing the native log commit index; only the exact locally
+accepted entry and current term can advance commitment. No native DB
+write/application, network log replication or writer fencing is provided
+by this local state-machine checkpoint. Retain external floor before
+releasing receipts; trusted nodes must not clone/rollback keys and state.

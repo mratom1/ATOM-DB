@@ -1,0 +1,1 @@
+PASS V2 log-activated strict-PQ election ALPN 3 separate listeners, no-quorum partition, majority resume, wrong leaf before request, misbound signer rejected, tampered signed frame rejected, same-term competing campaign after abrupt restart, failed floor withheld vote, exact recovered higher-term vote and historical certificates

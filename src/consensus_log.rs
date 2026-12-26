@@ -1,0 +1,149 @@
+//! Bounded exact-entry and durable append receipt codec. An authenticated
+//! majority commit proof is not a writable native DB capability.
+use super::*;
+use chacha20poly1305::{XChaCha20Poly1305,KeyInit,XNonce,aead::AeadInPlace};
+pub const MAX_LOG_PAYLOAD:usize=1024*1024;
+const ENTRY_MAGIC:&[u8;8]=b"ATELENT1";
+const EB:usize=8+64+8+8+16+POSITION_BYTES+64+4+32+64;
+pub const ENTRY_HEADER_BYTES:usize=EB+SIGNATURE_BYTES;
+pub const MAX_ENTRY_BYTES:usize=ENTRY_HEADER_BYTES+MAX_LOG_PAYLOAD;
+const ACK_MAGIC:&[u8;8]=b"ATELACK1";
+const AB:usize=8+64+8+8+64+16+16+64;
+pub const ACK_BYTES:usize=AB+SIGNATURE_BYTES;
+const COMMIT_MAGIC:&[u8;8]=b"ATELCOM1";
+pub const MAX_COMMIT_CERTIFICATE_BYTES:usize=8+4+2+MAX_CERTIFICATE_BYTES+ENTRY_HEADER_BYTES+ACK_BYTES*MAX_MEMBERS;
+fn content_hash(salt:&[u8;32],b:&[u8])->[u8;64]{
+    let mut h=Blake2b512::new();h.update(b"ATOMDB-REPLICATED-ENTRY-PAYLOAD-V1\0");h.update(salt);h.update(b);h.finalize().into()
+}
+fn position_hash(b:&[u8])->[u8;64]{
+    let mut h=Blake2b512::new();h.update(b"ATOMDB-REPLICATED-ENTRY-POSITION-V1\0");h.update(b);h.finalize().into()
+}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub struct EntryHeader{
+    pub membership:[u8;64],pub term:u64,pub index:u64,pub leader:NodeId,pub previous:LogPosition,
+    pub election_request_digest:[u8;64],pub payload_len:u32,pub payload_salt:[u8;32],pub payload_digest:[u8;64],
+}
+impl EntryHeader{
+    fn body(self)->Vec<u8>{
+        let mut b=Vec::with_capacity(EB);b.extend_from_slice(ENTRY_MAGIC);b.extend_from_slice(&self.membership);
+        b.extend_from_slice(&self.term.to_be_bytes());b.extend_from_slice(&self.index.to_be_bytes());b.extend_from_slice(&self.leader);
+        b.extend_from_slice(&self.previous.bytes());b.extend_from_slice(&self.election_request_digest);b.extend_from_slice(&self.payload_len.to_be_bytes());b.extend_from_slice(&self.payload_salt);b.extend_from_slice(&self.payload_digest);b
+    }
+    pub fn position(self)->LogPosition{LogPosition{term:self.term,index:self.index,digest:position_hash(&self.body())}}
+    fn validate(self,m:&VerifiedMembership,r:Request)->Result<Self>{
+        self.previous.validate()?;
+        if self.membership!=m.pin||self.term!=r.term||self.leader!=r.candidate||self.election_request_digest!=r.request_digest()||
+            self.term==0||self.term<self.previous.term||self.previous.index.checked_add(1)!=Some(self.index)||
+            self.previous.index<r.last.index||self.payload_len as usize>MAX_LOG_PAYLOAD||self.payload_salt==[0;32]||self.payload_digest==[0;64]{
+            return Err(invalid("replicated entry identity, term, predecessor or payload bound"));
+        }
+        Ok(self)
+    }
+    fn decode(b:&[u8])->Result<Self>{
+        if b.len()!=EB||&b[..8]!=ENTRY_MAGIC{return Err(invalid("replicated entry header format"));}
+        Ok(Self{membership:b[8..72].try_into().unwrap(),term:u64::from_be_bytes(b[72..80].try_into().unwrap()),
+            index:u64::from_be_bytes(b[80..88].try_into().unwrap()),leader:b[88..104].try_into().unwrap(),
+            previous:LogPosition::parse(&b[104..184])?,election_request_digest:b[184..248].try_into().unwrap(),
+            payload_len:u32::from_be_bytes(b[248..252].try_into().unwrap()),payload_salt:b[252..284].try_into().unwrap(),payload_digest:b[284..348].try_into().unwrap()})
+    }
+    pub fn verify(m:&VerifiedMembership,election:&[u8],signed_header:&[u8])->Result<Self>{
+        let r=verify_certificate(m,election)?;
+        Self::verify_for(m,r,signed_header)
+    }
+    fn verify_for(m:&VerifiedMembership,r:Request,signed_header:&[u8])->Result<Self>{
+        if signed_header.len()!=ENTRY_HEADER_BYTES{return Err(invalid("replicated signed header size"));}
+        let h=Self::decode(&signed_header[..EB])?.validate(m,r)?;
+        pq_identity::verify_election_body(4,m.key(h.leader)?,&signed_header[..EB],&signed_header[EB..])?;Ok(h)
+    }
+}
+pub(super) fn sign_entry(m:&VerifiedMembership,r:Request,signer:&OwnerSigningKey,previous:LogPosition,payload:&[u8])->Result<Zeroizing<Vec<u8>>>{
+    if payload.len()>MAX_LOG_PAYLOAD{return Err(invalid("replicated payload exceeds bound"));}
+    m.node_key(r.candidate,signer)?;
+    let mut salt=[0;32];getrandom::getrandom(&mut salt).map_err(|_|invalid("replicated entry salt randomness"))?;
+    let h=EntryHeader{membership:m.pin,term:r.term,index:previous.index.checked_add(1).ok_or(invalid("replicated log index overflow"))?,
+        leader:r.candidate,previous,election_request_digest:r.request_digest(),payload_len:payload.len()as u32,payload_salt:salt,payload_digest:content_hash(&salt,payload)}.validate(m,r)?;
+    let mut artifact=Zeroizing::new(h.body());let sig=signer.sign_election_body(4,&artifact)?;artifact.extend_from_slice(&sig);artifact.extend_from_slice(payload);Ok(artifact)
+}
+pub(super) fn entry_parts(artifact:&[u8])->Result<(&[u8],&[u8])>{
+    if artifact.len()<ENTRY_HEADER_BYTES||artifact.len()>MAX_ENTRY_BYTES{return Err(invalid("replicated entry artifact length"));}
+    Ok(artifact.split_at(ENTRY_HEADER_BYTES))
+}
+pub(super) fn verify_entry(m:&VerifiedMembership,election:&[u8],artifact:&[u8])->Result<(Request,EntryHeader)>{
+    let r=verify_certificate(m,election)?;
+    let (head,payload)=entry_parts(artifact)?;
+    let h=EntryHeader::verify_for(m,r,head)?;
+    if h.payload_len as usize!=payload.len()||h.payload_digest!=content_hash(&h.payload_salt,payload){return Err(Error::Corrupt("replicated entry payload length/digest mismatch"));}
+    Ok((r,h))
+}
+
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub struct AppendAck{pub voter:NodeId,pub leader:NodeId,pub position:LogPosition,pub election_request_digest:[u8;64]}
+impl AppendAck{
+    fn new(voter:NodeId,h:EntryHeader)->Self{Self{voter,leader:h.leader,position:h.position(),election_request_digest:h.election_request_digest}}
+    fn body(self,m:&VerifiedMembership)->Vec<u8>{
+        let mut b=Vec::with_capacity(AB);b.extend_from_slice(ACK_MAGIC);b.extend_from_slice(&m.pin);
+        b.extend_from_slice(&self.position.term.to_be_bytes());b.extend_from_slice(&self.position.index.to_be_bytes());b.extend_from_slice(&self.position.digest);
+        b.extend_from_slice(&self.leader);b.extend_from_slice(&self.voter);b.extend_from_slice(&self.election_request_digest);b
+    }
+    pub fn verify(m:&VerifiedMembership,election:&[u8],signed_header:&[u8],artifact:&[u8])->Result<Self>{
+        let h=EntryHeader::verify(m,election,signed_header)?;Self::verify_for(m,h,artifact)
+    }
+    fn verify_for(m:&VerifiedMembership,h:EntryHeader,artifact:&[u8])->Result<Self>{
+        if artifact.len()!=ACK_BYTES||&artifact[..8]!=ACK_MAGIC||artifact[8..72]!=m.pin{return Err(invalid("durable append ACK format/identity"));}
+        let a=Self{position:LogPosition::parse(&artifact[72..152])?,leader:artifact[152..168].try_into().unwrap(),
+            voter:artifact[168..184].try_into().unwrap(),election_request_digest:artifact[184..248].try_into().unwrap()};
+        if a!=Self::new(a.voter,h){return Err(invalid("durable append ACK exact entry/election binding"));}
+        pq_identity::verify_election_body(5,m.key(a.voter)?,&artifact[..AB],&artifact[AB..])?;Ok(a)
+    }
+}
+/// Only used by the durable local journal AFTER a native append is synced.
+pub(super) fn sign_ack(m:&VerifiedMembership,node:NodeId,signer:&OwnerSigningKey,h:EntryHeader)->Result<Vec<u8>>{
+    m.node_key(node,signer)?;let mut b=AppendAck::new(node,h).body(m);let sig=signer.sign_election_body(5,&b)?;b.extend_from_slice(&sig);Ok(b)
+}
+/// Historical proof of a distinct majority of signed durable append ACKs
+/// for the exact current-election-term entry. It really certifies log
+/// content/position but does not itself apply data or fence writers.
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub struct CommitCertificate{pub entry:EntryHeader,pub ack_count:usize}
+impl CommitCertificate{
+    pub fn build(m:&VerifiedMembership,election:&[u8],signed_header:&[u8],acks:&[Vec<u8>])->Result<Vec<u8>>{
+        let h=EntryHeader::verify(m,election,signed_header)?;
+        if acks.len()<m.quorum()||acks.len()>m.members().len(){return Err(invalid("replicated commit missing bounded majority"));}
+        let mut unique=BTreeSet::new();let mut sorted=Vec::with_capacity(acks.len());
+        for artifact in acks{let a=AppendAck::verify_for(m,h,artifact)?;if !unique.insert(a.voter){return Err(invalid("duplicate durable append ACK"));}sorted.push((a.voter,artifact));}
+        if !unique.contains(&h.leader){return Err(invalid("replicated commit missing leader durable ACK"));}
+        sorted.sort_unstable_by_key(|a|a.0);
+        let mut proof=Vec::with_capacity(14+election.len()+signed_header.len()+acks.len()*ACK_BYTES);
+        proof.extend_from_slice(COMMIT_MAGIC);proof.extend_from_slice(&(election.len()as u32).to_be_bytes());proof.extend_from_slice(&(acks.len()as u16).to_be_bytes());
+        proof.extend_from_slice(election);proof.extend_from_slice(signed_header);for(_,a)in sorted{proof.extend_from_slice(a);}
+        Ok(proof)
+    }
+    pub fn verify(m:&VerifiedMembership,proof:&[u8])->Result<Self>{
+        if proof.len()<14+ENTRY_HEADER_BYTES||proof.len()>MAX_COMMIT_CERTIFICATE_BYTES||&proof[..8]!=COMMIT_MAGIC{return Err(invalid("replicated commit certificate format"));}
+        let n=u32::from_be_bytes(proof[8..12].try_into().unwrap())as usize;
+        let count=u16::from_be_bytes(proof[12..14].try_into().unwrap())as usize;
+        if n>MAX_CERTIFICATE_BYTES||count<m.quorum()||count>m.members().len()||proof.len()!=14+n+ENTRY_HEADER_BYTES+count*ACK_BYTES{
+            return Err(invalid("replicated commit certificate length/quorum"));
+        }
+        let election=&proof[14..14+n];let head=&proof[14+n..14+n+ENTRY_HEADER_BYTES];
+        let acks:Vec<Vec<u8>>=proof[14+n+ENTRY_HEADER_BYTES..].chunks_exact(ACK_BYTES).map(|a|a.to_vec()).collect();
+        if Self::build(m,election,head,&acks)?!=proof{return Err(invalid("noncanonical replicated commit certificate"));}
+        Ok(Self{entry:EntryHeader::verify(m,election,head)?,ack_count:count})
+    }
+}
+// Independent encryption key derived from the local state MAC secret with
+// a dedicated domain and node/member separation. No plaintext entry payload
+// is written by the log journal. Nonces are fresh OS randomness.
+fn payload_key(key:&[u8;32],m:[u8;64],node:NodeId)->Zeroizing<[u8;32]>{
+    let mut msg=b"ATOMDB-REPLICATED-LOG-LOCAL-AEAD-KEY-V1\0".to_vec();msg.extend_from_slice(&m);msg.extend_from_slice(&node);
+    Zeroizing::new(hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256,key),&msg).as_ref().try_into().unwrap())
+}
+pub(super) fn seal_payload(key:&[u8;32],m:[u8;64],node:NodeId,nonce:[u8;24],aad:&[u8],plain:&[u8])->Result<Vec<u8>>{
+    let k=payload_key(key,m,node);let cipher=XChaCha20Poly1305::new_from_slice(k.as_ref()).expect("fixed log key");
+    let mut buffer=Zeroizing::new(plain.to_vec());cipher.encrypt_in_place(XNonce::from_slice(&nonce),aad,&mut *buffer).map_err(|_|invalid("replicated log encrypt"))?;Ok(buffer.to_vec())
+}
+pub(super) fn open_payload(key:&[u8;32],m:[u8;64],node:NodeId,nonce:[u8;24],aad:&[u8],encrypted:&[u8])->Result<Zeroizing<Vec<u8>>>{
+    if encrypted.len()<16||encrypted.len()>MAX_ENTRY_BYTES+16{return Err(Error::Corrupt("replicated ciphertext size"));}
+    let k=payload_key(key,m,node);let cipher=XChaCha20Poly1305::new_from_slice(k.as_ref()).expect("fixed log key");
+    let mut buffer=Zeroizing::new(encrypted.to_vec());cipher.decrypt_in_place(XNonce::from_slice(&nonce),aad,&mut *buffer).map_err(|_|Error::Corrupt("replicated log payload authentication"))?;Ok(buffer)
+}

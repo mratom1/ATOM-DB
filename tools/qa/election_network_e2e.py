@@ -10,6 +10,7 @@ def digest(path):return hashlib.blake2b(path.read_bytes()).hexdigest()
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--cli",type=pathlib.Path,default=ROOT/"target/release/atomdb-election")
+    ap.add_argument("--enable-log",action="store_true")
     a=ap.parse_args();old_umask=os.umask(0o077)
     try:
         with tempfile.TemporaryDirectory(prefix="atomdb-election-network-") as td:
@@ -43,7 +44,12 @@ def main():
                     rows.append("\t".join([n["id"],addr,"localhost",str(ca),leaf]))
                 out=path(label);out.write_text("\n".join(rows)+"\n");return out,digest(out)
             endpoint,epin=mapfile("endpoints")
-            for i in nodes:run(cli,"node-init",*common(i),genesis,genesis,path(f"initial{i}"))
+            shift=int(a.enable_log)
+            for i in nodes:
+                run(cli,"node-init",*common(i),genesis,genesis,path(f"initial{i}"))
+                if a.enable_log:
+                    assert "replicated_log_enabled=true" in run(cli,"node-log-enable",*common(i),path(f"initial{i}"),path(f"activated{i}"))
+            def initial(i):return path(f"{'activated' if a.enable_log else 'initial'}{i}")
             def latest(i):
                 return max(nodes[i]["floors"].glob("floor-*.pin"))
             def cpseq(i):return int(latest(i).name[6:26])
@@ -78,22 +84,22 @@ def main():
                 r=subprocess.run(args,input=frame,capture_output=True,timeout=12)
                 return r.stdout
             try:
-                launch(1,path("initial1"))
+                launch(1,initial(1))
                 # Two peers offline: minority cannot create certificate.
                 _,line=campaign(1,"campaign","minority.cert",False);assert "term=1 votes=1" in line and "unavailable=2" in line,line
-                launch(2,path("initial2"))
+                launch(2,initial(2))
                 cert1,line=campaign(1,"resume","first.cert",True);assert "term=1 votes=2" in line,line
                 assert "term=1" in run(cli,"verify-certificate",*cfg,cert1)
-                assert cpseq(1)==2 and cpseq(2)==2
+                assert cpseq(1)==2+shift and cpseq(2)==2+shift
                 # Generate a newer valid request on stopped node 3. Wrong
                 # independent TLS leaf pin must reject BEFORE transmitting.
-                r3,_,f3,_=local_start(3,"node3a",path("initial3"))
+                r3,_,f3,_=local_start(3,"node3a",initial(3))
                 req,_,f3b,out=local_start(3,"node3b",f3);assert "term=2" in out
                 old=cpseq(2);wrong,wpi=mapfile("wrongpin",{2:(nodes[2]["addr"],"f0"*64)})
                 request(2,req,"wrong.vote",wrong,wpi,ok=False)
                 assert cpseq(2)==old,"wrong leaf pin leaked valid higher term"
                 assert "network_vote=granted" in request(2,req,"third-to-second.vote")
-                assert cpseq(2)==3
+                assert cpseq(2)==3+shift
                 # Abrupt restart of the actual listener with its independently
                 # retained exact floor; another candidate in term 2 cannot win.
                 floor2=path("external2");floor2.write_bytes(latest(2).read_bytes())
@@ -122,12 +128,12 @@ def main():
                 request(2,req3,"unpublished.vote",ok=False);assert not path("unpublished.vote").exists()
                 stop(2,abrupt=True);launch(2,retained)
                 assert "network_vote=granted" in request(2,req3,"recovered.vote")
-                assert cpseq(2)==4
+                assert cpseq(2)==4+shift
                 launch(1,f1b)
                 cert3,line=campaign(1,"resume","third.cert",True);assert "term=3 votes=2" in line,line
                 assert "term=3" in run(cli,"verify-certificate",*cfg,cert3)
                 assert "historical_election_certificate=true term=1" in run(cli,"verify-certificate",*cfg,cert1)
-                print("PASS strict-PQ election ALPN 3 separate listeners, no-quorum partition, majority resume, wrong leaf before request, misbound signer rejected, tampered signed frame rejected, same-term competing campaign after abrupt restart, failed floor withheld vote, exact recovered higher-term vote and historical certificates")
+                print("PASS "+("V2 log-activated " if a.enable_log else "V1 " )+"strict-PQ election ALPN 3 separate listeners, no-quorum partition, majority resume, wrong leaf before request, misbound signer rejected, tampered signed frame rejected, same-term competing campaign after abrupt restart, failed floor withheld vote, exact recovered higher-term vote and historical certificates")
             finally:
                 for i in list(processes):
                     proc,_=processes.pop(i);terminate(proc)

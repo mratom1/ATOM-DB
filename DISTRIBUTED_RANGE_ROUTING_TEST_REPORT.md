@@ -257,3 +257,38 @@ production timeouts, all targets:
 da8b673e10fab76cdad7335a71279bbc34268ef81140043857daa02d4d17722a  target/release/atomdb-election
 a6a6bde4478f2a10c2e37afaedfe8fa18433d1c263afe0ea4e5faa9c59919edb  target/release/libatomdb.so
 ```
+
+## Encrypted replicated log and durable local quorum proof (2026-12-26)
+
+Source `src/consensus_log.rs`, `src/consensus_log_journal.rs`, integrated
+versioned `src/consensus_election.rs` journal (not a separate split-file
+transaction), dedicated PQ entry and ACK domains, explicit CLI empty
+genesis log activation and existing strict-PQ election interoperability.
+
+- `cargo test --offline --locked --release --features server-pq --test replicated_log -- --test-threads=1`: 3 passed, 0 failed. Genuine three independent native node stores: V1 election restart/empty activation, exact accepted and committed entries, majority proof, duplicate/minority/mixed/conflicting/forged receipts refused, authenticated salted encrypted contents without plaintext/salt/digest in state files, idempotent retry and recovery, contiguous prefix commitment, legacy nonzero metadata refusal, stale-term proposal/append and forged commit proof rejection, no commit without exact local entry, rollback, torn record, and ciphertext corruption even with test re-MAC. [Focused log](qa_reports/linux-replicated-log-focused.txt).
+- `cargo test --offline --locked --release --features server-pq --lib consensus_election::tests -- --test-threads=1`: 2 passed, 2 deliberate crash helper subprocess ignores (prior vote test and new actual process exit before/after native append publication and before/after commit publication; exact recovery of accepted-but-uncommitted payload, durable retry ACK and commit state). [Crash log](qa_reports/linux-replicated-log-crash.txt).
+- Prior V1 file-exchange and actual independent network-election process fixtures passed unchanged. [V1 file flow](qa_reports/linux-replicated-log-election-compat.txt), [V1 network flow](qa_reports/linux-replicated-log-network-v1.txt).
+- `python tools/qa/election_network_e2e.py --enable-log`: PASS, three independently activated V2 empty-log node processes continue real strict-PQ election partition/majority, restart, floor refusal/recovery, stale/misbound/tamper controls. This is election compatibility, not network log replication. [V2 network election log](qa_reports/linux-replicated-log-network-v2.txt).
+
+This is actual local durable authenticated log commitment, not SQL/native
+data apply, full Raft, remote AppendEntries, heartbeat, conflict repair,
+writer fencing or writable failover. The tested local malicious-file
+fixture does not certify hardware power-loss recovery or Byzantine safety.
+
+Final complete release-feature regression, locked Linux build and
+separate serial TLS target (no changed production timeouts):
+- Unit/bin targets: 76 passed, 12 deliberate helper ignores. [Unit log](qa_reports/linux-replicated-log-unit.txt).
+- All integration targets except relational TLS, two threads: 229 passed, 4 deliberate helper ignores. [Integration log](qa_reports/linux-replicated-log-integration.txt).
+- Serial relational TLS: 17 passed, 0 failed. [TLS log](qa_reports/linux-replicated-log-tls-serial.txt).
+- Doc test command passed, 0 executable tests. [Doc log](qa_reports/linux-replicated-log-doc.txt).
+- No-default/classical-server/standalone pq-identity release checks passed. [Platform log](qa_reports/linux-replicated-log-platform.txt).
+- Explicit locked server-pq release library/binaries build passed. [Build log](qa_reports/linux-replicated-log-build.txt).
+
+**322 distinct tests passed, 0 failed, 16 deliberate subprocess helper ignores**. Exact Linux build SHA-256:
+
+```text
+5414a79639a36a0edbcea2d8efb71d7fe8a508d5a997e7563994f376565acb33  target/release/atomdb
+aab443156aa74ede7933f66a22a3e644f3d44188ce9a1b06c8d3d812bcab55b3  target/release/atomdb-server
+595a3b3db90357d6e6723cdb5a046c4d0405215feb27298a00c79fb12dad376a  target/release/atomdb-election
+b27595b55b3577c367621898326da1f468109f4132948fabcd4c8be2597c07a4  target/release/libatomdb.so
+```

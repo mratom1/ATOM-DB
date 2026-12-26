@@ -1,0 +1,23 @@
+   Compiling atomdb v0.4.0 (<checkout>)
+    Finished `release` profile [optimized] target(s) in 57.50s
+     Running unittests src/lib.rs (target/release/deps/atomdb-f4bd2b1e1e56d256)
+
+running 4 tests
+test consensus_election::tests::crash_child ... ignored, intentional subprocess fault helper
+test consensus_election::tests::replicated_append_and_commit_process_crash_boundaries ...
+running 1 test
+
+running 1 test
+
+running 1 test
+
+running 1 test
+ok
+test consensus_election::tests::replicated_crash_child ... ignored, intentional replicated log subprocess fault helper
+test consensus_election::tests::subprocess_crash_before_and_after_vote_publication ...
+running 1 test
+
+running 1 test
+ok
+
+test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 84 filtered out; finished in 0.26s

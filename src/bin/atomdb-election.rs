@@ -53,8 +53,8 @@ mod platform{
         ElectionNode::open(arg(a,10)?,&*key(arg(a,9)?)?,membership(a)?,hex(arg(a,7)?)?,signer(arg(a,8)?)?,floor(arg(a,11)?)?)
     }
     fn report(n:&ElectionNode)->Result<()>{
-        let s=n.state()?;println!("term={} sequence={} voted_for={} last_term={} last_index={} committed_term={} committed_index={}",
-            s.term,s.checkpoint.sequence,s.voted_for.map(|id|text_hex(&id)).unwrap_or_else(||"none".into()),s.last.term,s.last.index,s.committed.term,s.committed.index);Ok(())
+        let s=n.state()?;println!("term={} sequence={} voted_for={} last_term={} last_index={} committed_term={} committed_index={} replicated_log_enabled={}",
+            s.term,s.checkpoint.sequence,s.voted_for.map(|id|text_hex(&id)).unwrap_or_else(||"none".into()),s.last.term,s.last.index,s.committed.term,s.committed.index,n.replicated_log_enabled()?);Ok(())
     }
     #[cfg(feature="server-pq")]
     fn peers(a:&[String],map_index:usize,pin_index:usize)->Result<atomdb::server::ElectionPeerMap>{
@@ -140,6 +140,11 @@ mod platform{
                 if let Some(vote)=grant{write_out(&output[0],&vote)?;println!("vote=granted");}else{println!("vote=denied");}
                 report(&n)?;
             }
+            "node-log-enable"=>{
+                if a.len()!=13{return Err(invalid("node-log-enable COMMON OLD_FLOOR NEW_FLOOR"));}
+                let output=outputs(arg(a,10)?,&[arg(a,12)?])?;let mut n=node(a)?;
+                let floor=n.enable_replicated_log()?;write_out(&output[0],&floor.to_bytes())?;report(&n)?;
+            }
             "node-inspect"=>{
                 if a.len()!=13{return Err(invalid("node-inspect COMMON OLD_FLOOR NEW_FLOOR"));}
                 let output=outputs(arg(a,10)?,&[arg(a,12)?])?;let n=node(a)?;
@@ -170,7 +175,7 @@ mod platform{
                 let m=membership(a)?;let r=e::verify_certificate(&m,&read(arg(a,7)?,e::MAX_CERTIFICATE_BYTES,false)?)?;
                 println!("historical_election_certificate=true term={} candidate={} request_digest={}",r.term,text_hex(&r.candidate),text_hex(&r.request_digest()));
             }
-            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nTrusted stdin: status, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
+            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\nnode-log-enable COMMON OLD_FLOOR NEW_FLOOR (empty genesis only; no native DB apply)\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nTrusted stdin: status, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
             _=>return Err(invalid("unknown election command"))
         }
         Ok(())

@@ -156,5 +156,8 @@ exchange CLI, independent state floors and historical certificate semantics
 are documented in [distributed range routing](DISTRIBUTED_RANGE_ROUTING.md#durable-fixed-membership-election-control-unix-opt-in-pq-identity).
 The server-pq build provides a separate strict-PQ network election-only
 listener and operator campaign as documented in that guide. No C/Dart/
-Python/Java election binding, replicated log, or writable leader promotion
-API is implemented by this checkpoint.
+Python/Java election binding or writable leader promotion API is implemented.
+The Rust ElectionNode API now supports explicit empty-genesis encrypted
+replicated-log activation, durable accepted-entry artifacts and exact
+majority commit proofs; see the same guide. Network append/ACK/commit and
+native database application remain unavailable.

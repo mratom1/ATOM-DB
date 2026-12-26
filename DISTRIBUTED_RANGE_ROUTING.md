@@ -349,9 +349,9 @@ safe promotion/recovery and dynamic membership remain outstanding.
 
 With the `server-pq` feature, the same election binary also runs a
 separate election-only TLS listener and an operator-triggered campaign over
-real sockets. It never opens the native database for writes. **This is
-not a replicated-log protocol, a heartbeat-based leader service or a
-writable failover implementation.** No automatic timer campaigns are
+real sockets. It never opens the native database for writes. **This election listener is
+not a network replicated-log protocol, a heartbeat-based leader service
+or a writable failover implementation.** No automatic timer campaigns are
 enabled until the leader liveness and replicated-log safety protocol is
 implemented.
 
@@ -431,3 +431,107 @@ ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS` verifies the exact
 recipient's TLS and vote; it does not create a local self-vote or election
 certificate. The tested process fixture is loopback on one Linux host,
 not a multi-host reliability certification.
+
+### Authenticated encrypted durable replicated-log foundation
+
+The Unix `pq-identity` Rust election owner now has an opt-in **local
+durable replicated-log state machine**. This is not yet a network AppendEntries
+protocol, complete Raft consensus, applied SQL/native database writes,
+writer fencing, or writable failover. Election TCP remains election-only.
+The Rust API transfers bounded signed artifacts in memory; no CLI command
+writes plaintext payloads or proof artifacts to disk. The separate
+`node-log-enable COMMON OLD_FLOOR NEW_FLOOR` command activates an empty
+enrolled log and emits the new exact state floor; `node-inspect` reports
+actual last/committed positions and whether the log is activated.
+
+- **V1 compatibility and atomic records.** Existing V1 election stores
+  reopen unchanged. A V2 log can only be explicitly activated at actual
+  empty genesis, not from nonzero operator-supplied V1 metadata (which
+  did not contain log entries). After activation, the same private,
+  exclusively locked HMAC-chained sequence journal writes versioned
+  ATELLOG2 records for enable, term/vote, append, and commit. A legacy
+  reader fails closed on the new magic. The accepted entry and derived
+  native log position are committed in one immutable fsynced no-clobber
+  record, not in two independently published files; the external
+  exact floor remains mandatory. New readers validate V1/V2 chain and
+  state transition semantics, exact earlier floor and every accepted
+  entry and commit proof on restart, rebuilding bounded entry metadata
+  rather than reading the whole payload history into memory.
+- **Exact encrypted contents.** Each entry is at most 1 MiB of payload,
+  bound to the membership, elected current-term candidate, exact
+  election request digest, term/index, predecessor position/digest,
+  and a fresh random 32-byte salt with domain-separated payload hash.
+  A separately domain-signed entry header binds its position digest;
+  retry uses exactly the same entry. A new local per-node AEAD key is
+  derived by domain-separated HMAC from the local state MAC secret;
+  fresh 192-bit XChaCha20-Poly1305 nonces protect the full signed entry
+  plus payload, and the full commit certificate (including the secret
+  payload salt), with state/record context as AAD. Outer HMAC authenticates
+  all state metadata and ciphertext. No plaintext payload, digest or
+  salt is written in the state journal; term/index, salted position
+  digests, lengths and election/commit metadata remain visible.
+  Plaintext is processed in bounded zeroizing memory; callers must
+  protect artifact/proof transport and any copies outside the journal.
+- **Append safety.** A proposal needs a verified majority election
+  certificate and the local leader's current persisted exact self-vote;
+  a follower checks that certificate, the leader's separate entry
+  signature, exact payload and predecessor, and actual accepted log
+  positions corresponding to the certified election's last/committed
+  prefix. The follower accepts only an exact next contiguous entry
+  (or idempotent retry at identical position). A higher valid entry
+  term and reset vote are persisted atomically with the entry; same-term
+  vote cannot be changed. Conflicting, missing, noncontiguous or
+  stale-term append is refused. No destructive truncation or overwrite,
+  including of uncommitted tails, is implemented; safe conflict
+  resolution/catch-up and richer replicated-log freshness are future
+  work. This conservative restriction limits liveness.
+- **Local acceptance versus quorum commitment.** An accepted entry is
+  not committed or applied data. Its separate ML-DSA-65 ACK is signed
+  only after durable authenticated append under the node lock and
+  binds the exact membership, current term, entry digest/index, elected
+  leader, voter and election request digest. The Rust API caller must
+  retain the new external exact floor **before transmitting** an ACK.
+  A canonical commit proof must contain a strict majority of distinct
+  pinned nodes including the elected leader's own durable ACK, all for
+  the same entry/current election. A commit record validates that proof
+  against the exact actual accepted local entry in the current term and
+  atomically advances the committed index (the verified contiguous prefix).
+  Stale-term proof cannot advance commitment, duplicate proof is
+  idempotent, and no committed prefix can roll back. A verified higher
+  proof does not create native database writer rights.
+- **Restart and recovery.** File sync and directory sync precede the
+  append ACK or commit return; ambiguous publication poisons in-memory
+  state until explicit reopen with the independently retained floor.
+  Recover the exact locally accepted signed entry and its election
+  certificate in zeroizing memory for idempotent retry; a signed
+  entry without commit proof remains accepted-but-uncommitted.
+  `committed_payload(index)` authenticates the exact original state
+  record sequence/tag and its payload before returning data in memory,
+  and rejects uncommitted indices. No native transaction application.
+  The journal still caps sequences at 65,536, stages at 64, and memory
+  at bounded entry metadata plus one bounded payload; no journal
+  compaction/snapshot transfer, no Byzantine protection or hardware
+  power-loss certification.
+
+Rust workflow with independent enrolled nodes (not a promotion API):
+
+```rust,ignore
+a.enable_replicated_log()?;
+b.enable_replicated_log()?;
+// Existing durable signed majority election certificate for a.
+let (entry, ack_a) = a.propose_entry(&election, payload)?;
+let ack_b = b.append_entry(&election, &entry)?;
+// Retain each latest external floor before sending its receipt.
+let proof = CommitCertificate::build(&membership, &election,
+    &entry[..ENTRY_HEADER_BYTES], &[ack_a, ack_b])?;
+a.commit_entry(&proof)?;
+b.commit_entry(&proof)?;
+// Only an authenticated committed log payload; native DB apply is absent.
+let bytes = b.committed_payload(1)?;
+```
+
+Remaining: authenticated bounded network append/ACK/commit delivery,
+historical prefix catch-up, durable uncommitted conflict reconciliation,
+heartbeat/leader liveness, membership changes, native logical/physical
+operation application and crash-idempotent apply marker, writer fencing
+and current-leader authorization before enabling writable failover.

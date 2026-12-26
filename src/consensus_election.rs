@@ -1,6 +1,6 @@
-//! Fixed-membership, crash-fault election certificates. No replicated-log
-//! append, writer fencing, lease, writable promotion or DB mutation is
-//! implemented by this module. Keys/nodes are trusted non-Byzantine actors;
+//! Fixed-membership, crash-fault election certificates plus opt-in bounded
+//! encrypted replicated-log append/majority commit proof. No writer fencing,
+//! lease, writable promotion or native DB application. Keys/nodes are trusted non-Byzantine actors;
 //! external exact state floors are required across restarts against rollback.
 use crate::{Error,Result,pq_identity::{self,OwnerSigningKey,PUBLIC_KEY_BYTES,SIGNATURE_BYTES}};
 use aws_lc_rs::hmac;
@@ -9,6 +9,13 @@ use std::{collections::BTreeSet,fs::{self,File,OpenOptions},io::{Read,Write},pat
     os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt}};
 use zeroize::Zeroizing;
 
+#[path="consensus_log.rs"]
+mod replicated_log;
+pub use replicated_log::{EntryHeader,AppendAck,CommitCertificate,MAX_LOG_PAYLOAD,MAX_ENTRY_BYTES,ENTRY_HEADER_BYTES,ACK_BYTES,MAX_COMMIT_CERTIFICATE_BYTES};
+use replicated_log::{entry_parts,verify_entry,sign_entry,sign_ack,seal_payload,open_payload};
+#[path="consensus_log_journal.rs"]
+mod log_journal;
+use log_journal::{Journal as ReplicatedJournal,Event as LogEvent,MAX_LOG_RECORD_BYTES};
 pub type NodeId=[u8;16];
 pub const MAX_MEMBERS:usize=15;
 const MEMBERS_MAGIC:&[u8;8]=b"ATELECT1";
@@ -106,8 +113,9 @@ impl VerifiedMembership{
     }
 }
 
-/// Operator-provisioned exact initial log metadata. Until a native replicated
-/// log is integrated there is deliberately no API to append/commit entries.
+/// Exact log metadata. Legacy V1 enrollment may provision positions; new
+/// replicated-log mode requires empty genesis and derives later positions
+/// exclusively from verified durable contents and quorum proof.
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub struct LogPosition{pub term:u64,pub index:u64,pub digest:[u8;64]}
 impl LogPosition{
@@ -212,28 +220,44 @@ impl Checkpoint{
 }
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub struct NodeState{pub checkpoint:Checkpoint,pub term:u64,pub voted_for:Option<NodeId>,pub request_digest:[u8;64],pub last:LogPosition,pub committed:LogPosition}
-fn record(s:NodeState,previous:[u8;32],key:&[u8;32])->Vec<u8>{
-    let mut b=Vec::with_capacity(RECORD_BYTES);b.extend_from_slice(RECORD_MAGIC);
+fn state_body(s:NodeState,previous:[u8;32])->Vec<u8>{
+    let mut b=Vec::with_capacity(RECORD_BODY);b.extend_from_slice(RECORD_MAGIC);
     b.extend_from_slice(&s.checkpoint.membership);b.extend_from_slice(&s.checkpoint.node);b.extend_from_slice(&s.checkpoint.sequence.to_be_bytes());
     b.extend_from_slice(&s.term.to_be_bytes());b.extend_from_slice(&s.voted_for.unwrap_or([0;16]));b.extend_from_slice(&s.request_digest);
-    b.extend_from_slice(&s.last.bytes());b.extend_from_slice(&s.committed.bytes());b.extend_from_slice(&previous);
-    let tag=hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256,key),&b);b.extend_from_slice(tag.as_ref());b
+    b.extend_from_slice(&s.last.bytes());b.extend_from_slice(&s.committed.bytes());b.extend_from_slice(&previous);b
+}
+fn record(s:NodeState,previous:[u8;32],key:&[u8;32])->Vec<u8>{
+    let mut b=state_body(s,previous);let tag=hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256,key),&b);b.extend_from_slice(tag.as_ref());b
 }
 fn decode(b:&[u8],key:&[u8;32],m:&VerifiedMembership,id:NodeId)->Result<(NodeState,[u8;32])>{
-    if b.len()!=RECORD_BYTES||&b[..8]!=RECORD_MAGIC||b[8..72]!=m.pin||b[72..88]!=id{return Err(Error::Corrupt("election state record format/identity"));}
-    hmac::verify(&hmac::Key::new(hmac::HMAC_SHA256,key),&b[..RECORD_BODY],&b[RECORD_BODY..])
+    if b.len()<RECORD_BYTES||b.len()>MAX_LOG_RECORD_BYTES||b[8..72]!=m.pin||b[72..88]!=id{return Err(Error::Corrupt("election state record format/identity"));}
+    let legacy=&b[..8]==RECORD_MAGIC;
+    if legacy&&b.len()!=RECORD_BYTES||!legacy&&(&b[..8]!=log_journal::MAGIC||b.len()<RECORD_BODY+1+32){
+        return Err(Error::Corrupt("election/replicated record version/size"));
+    }
+    let end=b.len()-32;
+    hmac::verify(&hmac::Key::new(hmac::HMAC_SHA256,key),&b[..end],&b[end..])
         .map_err(|_|Error::Corrupt("election state record authentication"))?;
-    let c=Checkpoint{membership:m.pin,node:id,sequence:u64::from_be_bytes(b[88..96].try_into().unwrap()),tag:b[RECORD_BODY..].try_into().unwrap()};
+    let c=Checkpoint{membership:m.pin,node:id,sequence:u64::from_be_bytes(b[88..96].try_into().unwrap()),tag:b[end..].try_into().unwrap()};
     Checkpoint::from_bytes(&c.to_bytes())?;
     let term=u64::from_be_bytes(b[96..104].try_into().unwrap());
     let vote:NodeId=b[104..120].try_into().unwrap();let request_digest:[u8;64]=b[120..184].try_into().unwrap();
     let last=LogPosition::parse(&b[184..264])?;let committed=LogPosition::parse(&b[264..344])?;
     validate_log(last,committed)?;
-    if (vote==[0;16])!=(request_digest==[0;64])||vote!=[0;16]&&(term==0||term<=last.term)||term<last.term{
+    if (vote==[0;16])!=(request_digest==[0;64])||vote!=[0;16]&&(term==0||legacy&&term<=last.term)||term<last.term{
         return Err(Error::Corrupt("election state invalid durable term/vote"));
     }
     let voted_for=if vote==[0;16]{None}else{m.key(vote)?;Some(vote)};
     Ok((NodeState{checkpoint:c,term,voted_for,request_digest,last,committed},b[344..376].try_into().unwrap()))
+}
+fn event(b:&[u8],key:&[u8;32],m:&VerifiedMembership,id:NodeId)->Result<Option<LogEvent>>{
+    if &b[..8]==RECORD_MAGIC{Ok(None)}else{Ok(Some(log_journal::decode_event(b,key,m,id)?))}
+}
+fn remember_request(old:Option<Request>,s:NodeState)->Option<Request>{
+    if s.voted_for!=Some(s.checkpoint.node){return None;}
+    if let Some(r)=old{if r.term==s.term&&r.request_digest()==s.request_digest{return Some(r);}}
+    let r=Request{membership:s.checkpoint.membership,term:s.term,candidate:s.checkpoint.node,last:s.last,committed:s.committed};
+    if r.request_digest()==s.request_digest{Some(r)}else{None}
 }
 fn state_path(dir:&Path,seq:u64)->PathBuf{dir.join(format!("state-{seq:020}.vote"))}
 fn private_dir(path:&Path)->Result<PathBuf>{
@@ -264,7 +288,9 @@ fn publish(dir:&Path,seq:u64,bytes:&[u8])->Result<()>{
     if std::env::var("ATOMDB_TEST_ELECTION_FAULT").as_deref()==Ok("after_publish"){std::process::exit(92);}
     File::open(dir)?.sync_all()?;Ok(())
 }
-fn scan(dir:&Path,key:&[u8;32],m:&VerifiedMembership,id:NodeId,floor:Checkpoint)->Result<NodeState>{
+#[derive(Debug,Eq,PartialEq)]
+struct Scanned{state:NodeState,log:Option<ReplicatedJournal>,self_request:Option<Request>}
+fn scan(dir:&Path,key:&[u8;32],m:&VerifiedMembership,id:NodeId,floor:Checkpoint)->Result<Scanned>{
     Checkpoint::from_bytes(&floor.to_bytes())?;
     if floor.membership!=m.pin||floor.node!=id{return Err(invalid("election external floor identity mismatch"));}
     let mut seqs=BTreeSet::new();let mut stages=0;
@@ -273,29 +299,27 @@ fn scan(dir:&Path,key:&[u8;32],m:&VerifiedMembership,id:NodeId,floor:Checkpoint)
         if name==LOCK{continue;}
         if name.starts_with(STAGE){
             stages+=1;if stages>MAX_STAGING{return Err(Error::Corrupt("election staging bound"));}
-            private_file(&e.path(),RECORD_BYTES as u64,false)?;continue;
+            private_file(&e.path(),MAX_LOG_RECORD_BYTES as u64,false)?;continue;
         }
         let digits=name.strip_prefix("state-").and_then(|s|s.strip_suffix(".vote")).filter(|s|s.len()==20&&s.bytes().all(|x|x.is_ascii_digit()))
             .ok_or(Error::Corrupt("unexpected election state directory entry"))?;
         let seq=digits.parse::<u64>().map_err(|_|Error::Corrupt("election state sequence"))?;
         if seq==0||seq>MAX_RECORDS||!seqs.insert(seq){return Err(Error::Corrupt("election state sequence bound"));}
     }
-    let mut head:Option<NodeState>=None;let mut floor_seen=false;
+    let mut head:Option<NodeState>=None;let mut floor_seen=false;let mut log=None;let mut self_request=None;
     for (i,seq) in seqs.into_iter().enumerate(){
         if seq!=i as u64+1{return Err(Error::Corrupt("election state sequence gap"));}
-        let mut b=Vec::new();private_file(&state_path(dir,seq),RECORD_BYTES as u64,false)?.take(RECORD_BYTES as u64+1).read_to_end(&mut b)?;
+        let mut b=Vec::new();private_file(&state_path(dir,seq),MAX_LOG_RECORD_BYTES as u64,false)?.take(MAX_LOG_RECORD_BYTES as u64+1).read_to_end(&mut b)?;
         let (s,previous)=decode(&b,key,m,id)?;
         if s.checkpoint.sequence!=seq{return Err(Error::Corrupt("election state filename mismatch"));}
+        let ev=event(&b,key,m,id)?;
         if let Some(old)=head{
-            // Election-only state never changes the provisioned log. Within
-            // a term only None -> one exact vote is permitted.
-            if previous!=old.checkpoint.tag||s.last!=old.last||s.committed!=old.committed||s.term<old.term||
-                (s.term==old.term&&(old.voted_for.is_some()||s.voted_for.is_none())){
-                return Err(Error::Corrupt("election state chain or same-term vote conflict"));
-            }
-        }else if previous!=[0;32]||s.voted_for.is_some()||s.term!=s.last.term{
+            if previous!=old.checkpoint.tag{return Err(Error::Corrupt("election/replicated state chain mismatch"));}
+            log_journal::apply(&mut log,old,s,ev.as_ref())?;
+        }else if previous!=[0;32]||s.voted_for.is_some()||s.term!=s.last.term||ev.is_some(){
             return Err(Error::Corrupt("election immutable initial state"));
         }
+        self_request=remember_request(self_request,s);
         if seq==floor.sequence{
             if s.checkpoint!=floor{return Err(invalid("election external floor fork"));}
             floor_seen=true;
@@ -304,9 +328,9 @@ fn scan(dir:&Path,key:&[u8;32],m:&VerifiedMembership,id:NodeId,floor:Checkpoint)
     }
     if !floor_seen{return Err(invalid("election journal older than independent trusted floor"));}
     File::open(dir)?.sync_all()?;
-    head.ok_or(Error::Corrupt("empty election journal"))
+    Ok(Scanned{state:head.ok_or(Error::Corrupt("empty election journal"))?,log,self_request})
 }
-pub struct ElectionNode{dir:PathBuf,_lock:File,key:Zeroizing<[u8;32]>,membership:VerifiedMembership,signer:OwnerSigningKey,state:NodeState,poisoned:bool}
+pub struct ElectionNode{dir:PathBuf,_lock:File,key:Zeroizing<[u8;32]>,membership:VerifiedMembership,signer:OwnerSigningKey,state:NodeState,poisoned:bool,log:Option<ReplicatedJournal>,self_request:Option<Request>}
 impl ElectionNode{
     /// Initialize an empty, private directory once. Initial accepted/committed
     /// log positions are trusted enrollment metadata; not a log replay API.
@@ -319,14 +343,14 @@ impl ElectionNode{
         let s=NodeState{checkpoint:Checkpoint{membership:membership.pin,node,sequence:1,tag:[0;32]},term:last.term,voted_for:None,request_digest:[0;64],last,committed};
         let b=record(s,[0;32],key);let (state,_)=decode(&b,key,&membership,node)?;
         publish(&dir,1,&b)?;
-        Ok(Self{dir,_lock:lock,key:Zeroizing::new(*key),membership,signer,state,poisoned:false})
+        Ok(Self{dir,_lock:lock,key:Zeroizing::new(*key),membership,signer,state,poisoned:false,log:None,self_request:None})
     }
     pub fn open(dir:impl AsRef<Path>,key:&[u8;32],membership:VerifiedMembership,node:NodeId,signer:OwnerSigningKey,floor:Checkpoint)->Result<Self>{
         if key==&[0;32]{return Err(invalid("zero election state key"));}
         membership.node_key(node,&signer)?;
         let dir=private_dir(dir.as_ref())?;let lock=private_file(&dir.join(LOCK),0,true)?;crate::lock_file(&lock)?;
-        let state=scan(&dir,key,&membership,node,floor)?;
-        Ok(Self{dir,_lock:lock,key:Zeroizing::new(*key),membership,signer,state,poisoned:false})
+        let actual=scan(&dir,key,&membership,node,floor)?;
+        Ok(Self{dir,_lock:lock,key:Zeroizing::new(*key),membership,signer,state:actual.state,poisoned:false,log:actual.log,self_request:actual.self_request})
     }
     pub fn state(&self)->Result<NodeState>{if self.poisoned{Err(Error::Poisoned)}else{Ok(self.state)}}
     #[cfg(feature="server-pq")]
@@ -337,7 +361,7 @@ impl ElectionNode{
     pub(crate) fn verify_external_floor(&self,floor:Checkpoint)->Result<()>{
         let state=self.state()?;
         let actual=scan(&self.dir,&self.key,&self.membership,state.checkpoint.node,floor)?;
-        if actual!=state{return Err(invalid("election state changed outside exclusive node"));}
+        if actual.state!=state||actual.log!=self.log||actual.self_request!=self.self_request{return Err(invalid("election state changed outside exclusive node"));}
         Ok(())
     }
     fn advance(&mut self,term:u64,vote:Option<NodeId>,request_digest:[u8;64])->Result<()>{
@@ -345,13 +369,115 @@ impl ElectionNode{
         if term<self.state.term||term==self.state.term&&(self.state.voted_for.is_some()||vote.is_none()){
             return Err(invalid("election state transition would repeat a term vote"));
         }
-        let mut s=self.state;s.checkpoint.sequence=s.checkpoint.sequence.checked_add(1).filter(|v|*v<=MAX_RECORDS).ok_or(invalid("election durable state record limit"))?;
+        let mut s=self.next_state()?;
         s.term=term;s.voted_for=vote;s.request_digest=request_digest;
-        let b=record(s,self.state.checkpoint.tag,&self.key);let (next,_)=decode(&b,&self.key,&self.membership,s.checkpoint.node)?;
+        let b=if self.log.is_some(){log_journal::election_record(s,self.state.checkpoint.tag,&self.key)}
+            else{record(s,self.state.checkpoint.tag,&self.key)};
+        self.persist_record(b)
+    }
+    fn next_state(&self)->Result<NodeState>{
+        let mut s=self.state()?;
+        s.checkpoint.sequence=s.checkpoint.sequence.checked_add(1).filter(|v|*v<=MAX_RECORDS).ok_or(invalid("election durable state record limit"))?;
+        Ok(s)
+    }
+    fn persist_record(&mut self,b:Vec<u8>)->Result<()>{
+        self.state()?;
+        let (next,previous)=decode(&b,&self.key,&self.membership,self.state.checkpoint.node)?;
+        if previous!=self.state.checkpoint.tag||self.state.checkpoint.sequence.checked_add(1)!=Some(next.checkpoint.sequence){
+            return Err(Error::Corrupt("replicated/election state transition chain"));
+        }
+        let ev=event(&b,&self.key,&self.membership,self.state.checkpoint.node)?;
+        log_journal::apply(&mut self.log,self.state,next,ev.as_ref())?;
         // Even an uncertain no-clobber or fsync failure must never permit a
-        // second vote from the old in-memory state. Reopen with external floor.
-        if let Err(e)=publish(&self.dir,s.checkpoint.sequence,&b){self.poisoned=true;return Err(e);}
-        self.state=next;Ok(())
+        // second vote/append/commit from the old in-memory state. Reopen with
+        // the external floor. Any uncommitted in-memory map is then discarded.
+        if let Err(e)=publish(&self.dir,next.checkpoint.sequence,&b){self.poisoned=true;return Err(e);}
+        self.state=next;self.self_request=remember_request(self.self_request,next);Ok(())
+    }
+    pub fn replicated_log_enabled(&self)->Result<bool>{self.state()?;Ok(self.log.is_some())}
+    /// Explicitly activate encrypted replicated-log records only over an
+    /// actual empty genesis. Existing V1 nonzero metadata is not log data.
+    /// An older engine rejects V2 records; no native DB file changes.
+    pub fn enable_replicated_log(&mut self)->Result<Checkpoint>{
+        let state=self.state()?;
+        if self.log.is_some(){return Ok(state.checkpoint);}
+        if state.last!=LogPosition::GENESIS||state.committed!=LogPosition::GENESIS{
+            return Err(invalid("replicated log activation requires enrolled empty genesis"));
+        }
+        let next=self.next_state()?;
+        self.persist_record(log_journal::enable_record(next,state.checkpoint.tag,&self.key))?;
+        Ok(self.state.checkpoint)
+    }
+    /// Elected candidate creates and durably accepts an exact entry. The
+    /// returned plaintext artifact is in zeroizing memory; transport/apply
+    /// is a separate layer. Retain state floor before releasing the ACK.
+    pub fn propose_entry(&mut self,election:&[u8],payload:&[u8])->Result<(Zeroizing<Vec<u8>>,Vec<u8>)>{
+        let s=self.state()?;self.log.as_ref().ok_or(invalid("replicated log not activated"))?;
+        let r=verify_certificate(&self.membership,election)?;
+        if r.candidate!=s.checkpoint.node||r.term!=s.term||s.voted_for!=Some(r.candidate)||s.request_digest!=r.request_digest(){
+            return Err(invalid("replicated proposal requires current durable elected self-vote"));
+        }
+        let artifact=sign_entry(&self.membership,r,&self.signer,s.last,payload)?;
+        let ack=self.append_entry(election,&artifact)?;Ok((artifact,ack))
+    }
+    /// Verify exact election certificate, entry signature and payload;
+    /// accept only an exact contiguous predecessor. Conflicting tails or
+    /// missing prefixes fail closed (no unsafe logical truncation yet).
+    pub fn append_entry(&mut self,election:&[u8],artifact:&[u8])->Result<Vec<u8>>{
+        let s=self.state()?;let log=self.log.as_ref().ok_or(invalid("replicated log not activated"))?;
+        let (r,h)=verify_entry(&self.membership,election,artifact)?;
+        if h.term<s.term{return Err(invalid("replicated append stale election term"));}
+        log.check_election_prefix(r,h)?;
+        if h.index<=s.last.index{
+            if h.term!=s.term||!log.matches(h){return Err(invalid("replicated append conflicting or stale existing tail"));}
+            return sign_ack(&self.membership,s.checkpoint.node,&self.signer,h);
+        }
+        if h.previous!=s.last{return Err(invalid("replicated append missing exact contiguous predecessor"));}
+        let mut next=self.next_state()?;next.last=h.position();
+        if h.term>s.term{next.term=h.term;next.voted_for=None;next.request_digest=[0;64];}
+        let b=log_journal::append_record(next,s.checkpoint.tag,&self.key,election,artifact)?;
+        self.persist_record(b)?;
+        sign_ack(&self.membership,s.checkpoint.node,&self.signer,h)
+    }
+    /// Persist an exact distinct-majority durable append proof before advancing
+    /// the local commit index. This records log commitment, not DB application.
+    pub fn commit_entry(&mut self,proof:&[u8])->Result<Checkpoint>{
+        let s=self.state()?;let log=self.log.as_ref().ok_or(invalid("replicated log not activated"))?;
+        let cert=CommitCertificate::verify(&self.membership,proof)?;
+        if !log.matches(cert.entry){return Err(invalid("replicated commit has no exact local accepted entry"));}
+        if cert.entry.index<=s.committed.index{return Ok(s.checkpoint);}
+        if cert.entry.term!=s.term{return Err(invalid("replicated commit requires entry in current term"));}
+        let mut next=self.next_state()?;next.committed=cert.entry.position();
+        let b=log_journal::commit_record(next,s.checkpoint.tag,&self.key,proof)?;
+        self.persist_record(b)?;Ok(self.state.checkpoint)
+    }
+    /// Inspect accepted metadata and read an authenticated payload into
+    /// zeroizing memory. Callers must use committed_payload before apply;
+    /// this implementation deliberately does not mutate a native DB.
+    pub fn accepted_header(&self,index:u64)->Result<EntryHeader>{
+        self.state()?;Ok(self.log.as_ref().ok_or(invalid("replicated log not activated"))?.stored(index)?.header)
+    }
+    /// Recover the exact signed accepted entry and its election certificate
+    /// from authenticated local ciphertext for a future authorized transport
+    /// or idempotent append retry. This is NOT a committed-data read or
+    /// permission to apply; payload is returned in zeroizing memory.
+    pub fn accepted_artifact(&self,index:u64)->Result<(Vec<u8>,Zeroizing<Vec<u8>>)>{
+        let s=self.state()?;
+        let stored=self.log.as_ref().ok_or(invalid("replicated log not activated"))?.stored(index)?;
+        let mut b=Vec::new();private_file(&state_path(&self.dir,stored.sequence),MAX_LOG_RECORD_BYTES as u64,false)?
+            .take(MAX_LOG_RECORD_BYTES as u64+1).read_to_end(&mut b)?;
+        let (actual,_)=decode(&b,&self.key,&self.membership,s.checkpoint.node)?;
+        if actual.checkpoint.sequence!=stored.sequence||actual.checkpoint.tag!=stored.tag{return Err(Error::Corrupt("replicated payload record sequence/tag"));}
+        match event(&b,&self.key,&self.membership,s.checkpoint.node)?{
+            Some(LogEvent::Append{header,election,artifact,..}) if header==stored.header=>Ok((election,artifact)),
+            _=>Err(Error::Corrupt("replicated payload record differs from verified log")),
+        }
+    }
+    pub fn committed_payload(&self,index:u64)->Result<Zeroizing<Vec<u8>>>{
+        let s=self.state()?;
+        if index==0||index>s.committed.index{return Err(invalid("replicated entry is not committed"));}
+        let (_,artifact)=self.accepted_artifact(index)?;
+        let (_,payload)=entry_parts(&artifact)?;Ok(Zeroizing::new(payload.to_vec()))
     }
     fn request(&self,term:u64)->Request{
         Request{membership:self.membership.pin,term,candidate:self.state.checkpoint.node,last:self.state.last,committed:self.state.committed}
@@ -367,7 +493,7 @@ impl ElectionNode{
     /// Recover an interrupted candidate's exact durable self-vote in the
     /// current term; never silently create a replacement request in that term.
     pub fn resume_election(&self)->Result<(Vec<u8>,Vec<u8>)>{
-        let s=self.state()?;let r=self.request(s.term);
+        let s=self.state()?;let r=self.self_request.unwrap_or_else(||self.request(s.term));
         if s.voted_for!=Some(r.candidate)||s.request_digest!=r.request_digest(){
             return Err(invalid("no exact durable self-vote to resume"));
         }
@@ -445,4 +571,55 @@ mod tests{
             }
         }
     }
+    #[test]
+    #[ignore="intentional replicated log subprocess fault helper"]
+    fn replicated_crash_child(){
+        let p=PathBuf::from(std::env::var("ATOMDB_TEST_REPLICATED_DIR").unwrap());
+        let artifact=fs::read(p.join("membership")).unwrap();
+        let m=VerifiedMembership::verify(&artifact,&fs::read(p.join("authority.pub")).unwrap(),[0x64;32],1,digest(&artifact)).unwrap();
+        let signer=OwnerSigningKey::from_pkcs8(&fs::read(p.join("leader.der")).unwrap()).unwrap();
+        let floor=Checkpoint::from_bytes(&fs::read(p.join("floor")).unwrap()).unwrap();
+        let mut node=ElectionNode::open(p.join("leader"),&[0x51;32],m,[1;16],signer,floor).unwrap();
+        match std::env::var("ATOMDB_TEST_REPLICATED_OP").as_deref(){
+            Ok("append")=>{let _=node.propose_entry(&fs::read(p.join("election")).unwrap(),b"private crash payload").unwrap();}
+            Ok("commit")=>{let _=node.commit_entry(&fs::read(p.join("proof")).unwrap()).unwrap();}
+            _=>panic!("unknown fixture phase"),
+        }
+        panic!("fault injection did not exit");
+    }
+    #[test]
+    fn replicated_append_and_commit_process_crash_boundaries(){
+        let d=tempfile::tempdir().unwrap();let p=d.path();let owner=OwnerSigningKey::generate().unwrap();
+        let leader=fixture_key(&p.join("leader.der"));let follower=OwnerSigningKey::generate().unwrap();let third=OwnerSigningKey::generate().unwrap();
+        let artifact=Membership::new([0x64;32],1,vec![member(1,&leader),member(2,&follower),member(3,&third)]).unwrap().sign(&owner).unwrap();
+        let m=VerifiedMembership::verify(&artifact,&owner.public_key().unwrap(),[0x64;32],1,digest(&artifact)).unwrap();
+        fs::write(p.join("membership"),artifact).unwrap();fs::write(p.join("authority.pub"),owner.public_key().unwrap()).unwrap();
+        for name in ["leader","follower"]{let dir=p.join(name);fs::create_dir(&dir).unwrap();fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();}
+        let mut a=ElectionNode::create(p.join("leader"),&[0x51;32],m.clone(),[1;16],leader,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        let mut b=ElectionNode::create(p.join("follower"),&[0x52;32],m.clone(),[2;16],follower,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        a.enable_replicated_log().unwrap();b.enable_replicated_log().unwrap();
+        let (request,vote)=a.start_election().unwrap();let other=b.grant(&request).unwrap().unwrap();
+        let election=certificate(&m,&request,&[vote,other]).unwrap();fs::write(p.join("election"),&election).unwrap();
+        let floor=a.state().unwrap().checkpoint;drop(a);fs::write(p.join("floor"),floor.to_bytes()).unwrap();
+        let reopen=|min|ElectionNode::open(p.join("leader"),&[0x51;32],m.clone(),[1;16],OwnerSigningKey::from_pkcs8(&fs::read(p.join("leader.der")).unwrap()).unwrap(),min).unwrap();
+        let fault=|op:&str,phase:&str,exit:i32|{
+            let s=Command::new(std::env::current_exe().unwrap()).args(["--exact","consensus_election::tests::replicated_crash_child","--ignored","--nocapture"])
+                .env("ATOMDB_TEST_REPLICATED_DIR",p).env("ATOMDB_TEST_REPLICATED_OP",op).env("ATOMDB_TEST_ELECTION_FAULT",phase).status().unwrap();
+            assert_eq!(s.code(),Some(exit));
+        };
+        fault("append","before_publish",91);let a=reopen(floor);
+        assert_eq!(a.state().unwrap().checkpoint,floor);assert_eq!(a.state().unwrap().last,LogPosition::GENESIS);drop(a);
+        fault("append","after_publish",92);let mut a=reopen(floor);
+        assert_eq!(a.state().unwrap().last.index,1);assert_eq!(a.state().unwrap().committed,LogPosition::GENESIS);
+        assert!(a.committed_payload(1).is_err());
+        let (cert,entry)=a.accepted_artifact(1).unwrap();assert_eq!(cert,election);
+        let ack=a.append_entry(&cert,&entry).unwrap();let back=b.append_entry(&cert,&entry).unwrap();
+        let proof=CommitCertificate::build(&m,&cert,&entry[..ENTRY_HEADER_BYTES],&[ack,back]).unwrap();
+        fs::write(p.join("proof"),proof).unwrap();let accepted=a.state().unwrap().checkpoint;drop(a);
+        fs::write(p.join("floor"),accepted.to_bytes()).unwrap();
+        fault("commit","before_publish",91);let a=reopen(accepted);assert!(a.committed_payload(1).is_err());drop(a);
+        fault("commit","after_publish",92);let a=reopen(accepted);assert_eq!(a.state().unwrap().committed.index,1);
+        assert_eq!(&*a.committed_payload(1).unwrap(),b"private crash payload");
+    }
+
 }
