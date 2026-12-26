@@ -73,3 +73,5 @@ See [CONSTRAINTS.md](CONSTRAINTS.md) for persisted typed DEFAULT, scalar CHECK, 
 For currently verified immediate unsigned foreign keys, typed DEFAULT/CHECK and column-list INSERT, see [FOREIGN_KEYS.md](FOREIGN_KEYS.md) and [CONSTRAINTS.md](CONSTRAINTS.md). The consolidated [current feature matrix](CURRENT_FEATURE_MATRIX.md) supersedes historical subset statements.
 
 See [SCHEMA_RENAME.md](SCHEMA_RENAME.md) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](SCHEMA_RENAME_TEST_REPORT.md).
+
+See [SCHEMA_ADD_COLUMN.md](SCHEMA_ADD_COLUMN.md) for transactional append-only column migration, canonical fill/default/CHECK, preserved index/FK metadata, bounded COW rewrite and limitations. [Actual tests and benchmark](SCHEMA_ADD_COLUMN_TEST_REPORT.md).

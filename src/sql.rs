@@ -162,6 +162,7 @@ enum Stmt {
     CreateFullText(String,String,String),
     RenameTable(String,String),
     RenameColumn(String,String,String),
+    AddColumn(String,Column,Option<Value>,Vec<(CheckOp,Value)>),
     DropIndex(String),
     RebuildIndex(String),
     Explain(Box<Stmt>),
@@ -353,7 +354,29 @@ impl Parser {
             return Ok(Stmt::Explain(Box::new(self.statement()?)));
         }
         if self.kw("alter"){
-            self.need("table")?;let table=self.ident()?;self.need("rename")?;
+            self.need("table")?;let table=self.ident()?;
+            if self.kw("add"){
+                self.kw("column");let name=self.ident()?;
+                let ty=match self.ident()?.as_str(){
+                    "int"|"integer"=>Type::Integer,"unsigned"=>Type::Unsigned,"real"=>Type::Real,
+                    "bool"|"boolean"=>Type::Boolean,"text"=>Type::Text,"blob"=>Type::Blob,
+                    _=>return Err(Error::Invalid("unsupported column type")),
+                };
+                let mut nullable=true;let mut seen_null=false;let mut default=None;let mut checks=Vec::new();
+                loop{
+                    if self.kw("not"){if seen_null{return Err(Error::Invalid("duplicate nullability"));}self.need("null")?;nullable=false;seen_null=true;}
+                    else if self.kw("null"){if seen_null{return Err(Error::Invalid("duplicate nullability"));}seen_null=true;}
+                    else if self.kw("default"){if default.is_some(){return Err(Error::Invalid("duplicate DEFAULT"));}default=Some(self.literal()?.typed(ty)?);}
+                    else if self.kw("check"){
+                        if checks.len()>=256{return Err(Error::Invalid("CHECK count limit"));}
+                        self.expect('(')?;let checked=self.ident()?;if checked!=name{return Err(Error::Invalid("CHECK must reference its own column"));}
+                        let op=if self.sym('='){CheckOp::Eq}else if self.sym('<'){if self.sym('='){CheckOp::Le}else{CheckOp::Lt}}else if self.sym('>'){if self.sym('='){CheckOp::Ge}else{CheckOp::Gt}}else{return Err(Error::Invalid("unsupported CHECK comparison"));};
+                        let value=self.literal()?.typed(ty)?;self.expect(')')?;checks.push((op,value));
+                    }else{break;}
+                }
+                return Ok(Stmt::AddColumn(table,Column{name,data_type:ty,nullable},default,checks));
+            }
+            self.need("rename")?;
             if self.kw("column"){
                 let old=self.ident()?;self.need("to")?;
                 return Ok(Stmt::RenameColumn(table,old,self.ident()?));
@@ -753,6 +776,7 @@ fn execute(
         Stmt::CreateUnique(name,table,col)=>{tx.create_unique_index(&name,&table,&col)?;out(Event::Affected(0))}
         Stmt::RenameTable(old,new)=>{tx.rename_table(&old,&new)?;out(Event::Affected(0))}
         Stmt::RenameColumn(table,old,new)=>{tx.rename_column(&table,&old,&new)?;out(Event::Affected(0))}
+        Stmt::AddColumn(table,col,default,checks)=>{tx.add_column(&table,col,default,checks)?;out(Event::Affected(0))}
         Stmt::DropIndex(name)=>{tx.drop_index(&name)?;out(Event::Affected(0))}
         Stmt::RebuildIndex(name)=>{tx.rebuild_index(&name)?;out(Event::Affected(0))}
         Stmt::Analytics(a)=>analytics::execute(tx,a,out),

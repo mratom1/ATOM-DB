@@ -243,6 +243,8 @@ fn local_schema_rename_preserves_live_acl_and_blocks_retired_name_rebinding(){
  let mut admin=f.client("admin",ADMIN);let mut writer=f.client("writer",WRITE);
  denied(&mut admin,"ALTER TABLE public_data RENAME TO moved",&[]);
  denied(&mut writer,"ALTER TABLE public_data RENAME COLUMN word TO label",&[]);
+ denied(&mut admin,"ALTER TABLE public_data ADD COLUMN forbidden TEXT",&[]);
+ denied(&mut writer,"ALTER TABLE public_data ADD COLUMN forbidden TEXT",&[]);
  let id=f.db.snapshot().unwrap().table("public_data").unwrap().id;
  f.db.sql("ALTER TABLE public_data RENAME TO moved; ALTER TABLE moved RENAME COLUMN word TO label;",|_|Ok(())).unwrap();
  assert_eq!(f.db.snapshot().unwrap().table("moved").unwrap().id,id);

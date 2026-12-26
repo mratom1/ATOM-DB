@@ -1604,6 +1604,62 @@ impl RelTx<'_>{
         })();
         self.fail(result)
     }
+    /// Append a typed column and transactionally rewrite only the row tree.
+    /// Existing index ordinals, keys, payloads and table identity are unchanged.
+    pub fn add_column(&mut self,table:&str,mut column:Column,default:Option<Value>,checks:Vec<(CheckOp,Value)>)->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            let old=self.find(table)?;
+            let cat=self.tx.m;
+            let mut new=old.clone();
+            column.name=ident(&column.name)?;
+            if !column.nullable&&default.as_ref().is_none_or(|v|matches!(v,Value::Null)){
+                return Err(Error::Invalid("ADD COLUMN NOT NULL requires a nonnull constant DEFAULT"));
+            }
+            let pos=u16::try_from(new.schema.columns.len()).map_err(|_|Error::Invalid("column count limit"))?;
+            new.schema.columns.push(column);
+            new.schema.validate()?;
+            let mut defaults=old.constraints.defaults().to_vec();
+            if let Some(v)=default{defaults.push((pos,v));}
+            let mut predicates=old.constraints.checks().to_vec();
+            predicates.extend(checks.into_iter().map(|(op,v)|(pos,op,v)));
+            new.constraints=TableConstraints::new(&new.schema,defaults,predicates)?;
+            let fill=new.constraints.default_value(pos as usize).cloned().unwrap_or(Value::Null);
+            // Validate default against its own CHECK even on an empty table.
+            let mut singleton=vec![Value::Null;new.schema.columns.len()];
+            singleton[pos as usize]=fill.clone();
+            new.constraints.enforce(&singleton)?;
+            if !old.foreign_keys.is_empty()||!old.referenced_by.is_empty(){foreign_keys::verify(self.tx.db,cat,&old)?;}
+            self.tx.m=Meta{root:0,count:0,..cat};
+            let mut builder=crate::PackedBuilder::new();
+            let mut next=if old.root==0{None}else{Some(0u64)};
+            while let Some(lo)=next{
+                let mut rows=Vec::with_capacity(INDEX_BATCH);
+                let mut bytes=0usize;let mut last=None;let mut deferred=None;
+                self.tx.db.walk(old.root,cat.pages,0,lo,u64::MAX,&mut|id,raw|{
+                    let mut row=decode_checked_row(&old,id,raw)?;
+                    row.values.push(fill.clone());
+                    let encoded=encode_checked_row(&new,&row.values)?;
+                    if encoded.len()>crate::MAX_VALUE{return Err(Error::Invalid("row byte limit"));}
+                    let cost=encoded.len().checked_add(64).ok_or(Error::Invalid("migration memory overflow"))?;
+                    let size=bytes.checked_add(cost).ok_or(Error::Invalid("migration memory overflow"))?;
+                    if !rows.is_empty()&&size>4*1024*1024{deferred=Some(id);return Ok(false);}
+                    bytes=size;rows.push((id,encoded));last=Some(id);
+                    Ok(rows.len()<INDEX_BATCH&&bytes<4*1024*1024)
+                })?;
+                let limited=rows.len()==INDEX_BATCH||bytes>=4*1024*1024;
+                next=deferred.or_else(||if limited{last.and_then(|id|id.checked_add(1))}else{None});
+                for(id,encoded)in rows{builder.push(&mut self.tx,id,&encoded)?;}
+            }
+            let count=builder.finish(&mut self.tx)?;
+            if count!=old.rows{return Err(Error::Corrupt("ADD COLUMN source row count mismatch"));}
+            self.tx.flush_staged()?;
+            new.root=self.tx.m.root;new.rows=count;
+            self.tx.m=Meta{pages:self.tx.m.pages,..cat};
+            self.save_table(&new)
+        })();
+        self.fail(result)
+    }
     fn save_table(&mut self,t:&TableInfo)->Result<()>{
         self.tx.put(t.id,&cat_encode(t)?)?;self.tx.flush_staged()
     }
