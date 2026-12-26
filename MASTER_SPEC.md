@@ -655,3 +655,7 @@ Continue implementing the system phase by phase. At the end of every development
 Begin with the core architecture and real persistent storage engine implementation.
 
 Final objective: Build ATOM DB into a reliable, secure, independently implemented database ecosystem capable of efficiently handling large-scale transactional and analytical workloads across mobile devices, desktop computers, servers, and distributed clusters. ဒါအရင်လုပ်ပေး
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Rust native database engine၊ Embedded offline/Server/Distributed modes၊ independent page storage/index၊ SQL/constraints၊ ACID/WAL/MVCC၊ encryption၊ backup၊ cross-platform Studio/SDK၊ migration၊ reproducible benchmark နှင့် production QA တို့သည် မူလရည်မှန်းချက်များ ဖြစ်သည်။ ဤစာရင်းသည် အားလုံးပြီးကြောင်း မဆိုလိုဘဲ feature တစ်ခုချင်းစီကို source၊ test နှင့် အမှန်တကယ် သိရှိထားသော ကန့်သတ်ချက်များဖြင့် စစ်ဆေးရန် ဖြစ်သည်။

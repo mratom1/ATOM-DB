@@ -10,3 +10,7 @@ SQLite 3.46.1 native C API, prepared INSERT, one durable transaction (DELETE jou
 |100,000,000|71.617418|165.141503|1.840465|0.203682|8,939,425,792|7,603,478,528|
 
 SQLite 100M integrity check + count: 42.589 seconds, sample lookups all matched. ATOM DB 0.1.0 structural check: 87.349 sec, 10k exact key-prefix sample lookups. 100M ATOM sorted bulk 2.30x faster in this workload; SQLite lookup P95 9.04x faster and file ~15% smaller. The SQL parser, mature concurrency, recovery and secondary indexes of SQLite are not implemented in ATOM DB. Do not claim equivalent production performance. PostgreSQL/MongoDB not installed or tested on this machine. Exact SQLite C harness and JSON results included. SQLite is a benchmark-only comparator, never an ATOM DB dependency.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+အောက်ရှိ ရလဒ်များသည် ဖော်ပြထားသော hardware/workload အတွက်သာ ဖြစ်သည်။ Insert throughput နှင့် random lookup latency ကို မရောထွေးပါနှင့်။

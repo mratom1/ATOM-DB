@@ -63,3 +63,7 @@ python tools/migration/benchmark_records.py --count 100000 \
 ```
 
 The benchmark generates a synthetic fixture, performs encrypted import and native reopen/every-row verification, then plaintext CSV export and every-row roundtrip verification. It reports the input/output hashes, physical sizes, elapsed times, and process max RSS where the OS exposes it. Files live in an isolated temporary directory and are removed after normal completion. Results are workload/platform-specific; not database-wide throughput or production certification.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+မူရင်း database ကို overwrite မလုပ်ဘဲ ဖိုင်အသစ်ထဲ ပြောင်းရွှေ့ပါ။ Record count/value/constraint များ ပြန်စစ်ပါ။

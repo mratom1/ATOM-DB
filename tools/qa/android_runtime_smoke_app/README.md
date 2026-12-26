@@ -75,3 +75,7 @@ genuine Activity log PASS for this launch token; APK build or signature
 verification alone is not a pass. Retain APK/linker hashes, runtime.log, ABI,
 API level, signature output and stdout. Engine and Java managed/PQ features
 outside this test remain unverified on Android.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Android native runtime စမ်းရန် fixture app ဖြစ်သည်။ Device/emulator နှင့် actual result ကို သီးခြားမှတ်တမ်းတင်ပြီး production application ဟု မယူဆပါနှင့်။

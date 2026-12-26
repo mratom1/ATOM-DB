@@ -948,3 +948,7 @@ Focused UUID 2, C ABI 5, actual relational TLS 8 tests passed; standalone compil
 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 cargo test --locked --release --features server -- --test-threads=1
 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 cargo run --locked --release --features server --example uuid_bench -- 1000000
 ```
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Native storage၊ SQL၊ type/constraint၊ index၊ transaction/savepoint၊ corruption နှင့် benchmark အစမ်းရလဒ်များကို သက်ဆိုင်ရာအပိုင်းတွင် မူရင်း command နှင့်တကွ ကြည့်နိုင်သည်။ Dataset၊ hardware နှင့် workload ကို တွဲဖတ်ပါ။

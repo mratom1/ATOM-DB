@@ -91,3 +91,7 @@ libatomdb.so path. From repo root:
       -cp "$QA/classes" com.atomdb.Smoke "$dir"
 
 See TEST_REPORT_SDK.md for actual evidence.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Android device ABI ကိုက်ညီသော native library နှင့် JNI wrapper သုံးပါ။ Database ကို app private storage ထဲ offline သိမ်းနိုင်သည်။ Runtime test report ကို စစ်ပါ။

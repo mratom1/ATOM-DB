@@ -1,0 +1,12 @@
+   Compiling atomdb v0.4.0 (ATOM-DB)
+    Finished `release` profile [optimized] target(s) in 1m 07s
+     Running unittests src/lib.rs (target/release/deps/atomdb-f4bd2b1e1e56d256)
+
+running 1 test
+test consensus_election::tests::historical_conflict_repair_crash_before_after_immutable_publication ...
+running 1 test
+
+running 1 test
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 94 filtered out; finished in 0.15s

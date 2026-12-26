@@ -78,3 +78,7 @@ position is zero. User records use nonzero u64 keys. The marker and all
 record mutations share the same native COW commit, and are authenticated
 through the encrypted backing. Ordinary v1/v2 database formats remain intact.
 See [distributed details](DISTRIBUTED_DETAILS.md#authenticated-raw-batch-membership-and-quorum-only-native-application).
+
+## မြန်မာလို အနှစ်ချုပ်
+
+.atomdb သည် ကိုယ်ပိုင် binary file format ဖြစ်သည်။ v1 raw၊ v2 relational နှင့် quorum-proven raw application အတွက် သီးခြား encrypted v3 ရှိသည်။ Checked 64-bit record/page ID နှင့် offset အသုံးပြု၍ data page ရေးပြီး sync ဖြစ်မှ alternate header publish လုပ်သည်။ Encrypted mode တွင် page/header authentication ပါသည်။ Mode မကိုက်သော API မှ ဖိုင်ကို ပြင်ခွင့်မပေးပါ။

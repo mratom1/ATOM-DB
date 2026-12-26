@@ -971,3 +971,54 @@ Exact tested Linux build SHA-256:
 - `libatomdb.so`: `4d3b49b4d105019deafb3ef3abac11c188178ca4eb00865292d9c5025dfcfa4a`
 
 No automatic online native apply, leader lease, general SQL or conflicting-tail recovery claim.
+
+## Historical committed catch-up and older uncommitted conflict repair (2026-12-26)
+
+Locked Rust 1.90.0 Linux x86_64 release `server-pq`. Actual authenticated
+historical record publication and safe logical older uncommitted suffix
+replacement, not an automatic leader election, general distributed SQL
+or Byzantine-tolerant guarantee.
+
+- `cargo test ... --test replicated_log -- --test-threads=1`: **6 passed**.
+  Exact historical signed artifact and proof extraction, 1 MiB payload
+  bound, newer vote retained, missing predecessor/proof mismatch/tamper
+  rejected, exact historical reopen and re-transfer, older uncommitted
+  suffix replacement and unchanged original journal bytes. [Focused](qa_reports/linux-historical-catchup-focused.txt).
+- `cargo test ... --lib consensus_election::tests::historical_conflict_repair_crash_before_after_immutable_publication`: 1 passed. Actual abrupt
+  subprocess exit before and after immutable historical record publication;
+  old accepted suffix or exact committed replacement restored, old
+  immutable records and exact proof retained. [Crash](qa_reports/linux-historical-catchup-crash.txt).
+- `python tools/qa/replicated_log_network_e2e.py --catchup --native-apply --legacy-cli PRIOR_ATOMDB`:
+  PASS three separate strict-PQ listeners. Missing predecessor refused,
+  exact 1..4 historical transfer, exact retry from independent peer, all
+  three reopened logs and dedicated encrypted native replicas match;
+  previous network controls retained. [Network E2E](qa_reports/linux-historical-catchup-e2e.txt).
+- `python tools/qa/replicated_conflict_network_e2e.py`: PASS, actual
+  independent processes and term change; minority old accepted entry
+  never applied, newer majority proof repairs older uncommitted suffix,
+  immutable old journal bytes unchanged, exact restarted committed
+  records and native mode3 application. [Conflict E2E](qa_reports/linux-historical-catchup-conflict-e2e.txt).
+- Prior V1 election separate process fixture PASS: [V1](qa_reports/linux-historical-catchup-v1.txt).
+  Locked server-pq release library/binaries built: [build](qa_reports/linux-historical-catchup-build.txt).
+
+Regression: unit/bin **81/0/14**, integrations excluding relational TLS
+**232/0/4**, relational TLS serial **17/0/0**, doc command passed (0 tests).
+**330 passed, 0 failed, 18 intentional subprocess helpers ignored.**
+No-default/classical/standalone pq-identity release compile checks passed.
+[Unit](qa_reports/linux-historical-catchup-unit.txt),
+[integration](qa_reports/linux-historical-catchup-integration.txt),
+[TLS](qa_reports/linux-historical-catchup-tls-serial.txt),
+[doc](qa_reports/linux-historical-catchup-doc.txt),
+[platform](qa_reports/linux-historical-catchup-platform.txt).
+
+Exact tested Linux release SHA-256:
+- `atomdb`: `cf5b00d7bb705ad0c2d5685ae119065cefd85435dad92bf6cc3d13559e9224d9`
+- `atomdb-server`: `3c2a680aa37266c156aed2bebe85d499893d3eab40cd0f787bcc73d7f7c5443a`
+- `atomdb-election`: `8b4e1d10ee8edc2a50a44190b9286e7dc29f15816b28b67e301e9f9cffd6bd8e`
+- `libatomdb.so`: `32a6f1e6c5a2102255ac02e3c7cf94b56d1535466816a825db70e0a377f747fd`
+
+No unproved tail truncation, automatic election, inherited leader tail resolution or WAN-scale throughput claim.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+သီးခြား node process များနှင့် TLS အမှန်တကယ် run၍ quorum မပြည့်ခြင်း၊ restart၊ wrong pin၊ stale term၊ historical catch-up၊ old minority conflict နှင့် native replica data ပြန်ရခြင်း စမ်းထားသည်။ Latest regression 330 passed / 0 failed ဖြစ်သည်။ Automatic writable failover/WAN scale အားလုံး အောင်ခြင်း မဟုတ်ပါ။

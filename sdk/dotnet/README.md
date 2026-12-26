@@ -8,3 +8,7 @@ Use using-var for lifetime, no same-handle callback re-entry; remote
 provisional events and uncertain writes on connection failure are documented.
 Do not ship backend private keys to web or mobile clients. Other target
 native runtime assets and .NET target versions not verified in this bundle.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+.NET/C# project တွင် target-native AtomDb package/library ကို ချိတ်ပြီး handle ကို သင့်လျော်စွာ dispose လုပ်ပါ။ Parameterized query အသုံးပြုပါ။

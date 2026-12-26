@@ -42,3 +42,7 @@ ATOMDB_NATIVE_LIBRARY to the matching native binary for worker integration tests
 flutter test otherwise runs the home widget test and skips native worker.
 Actual target OS status recorded separately from source; do not claim an
 unexecuted platform passed.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+ATOM DB Studio သည် Flutter management UI ဖြစ်သည်။ Database/table/query/data management ကို စမ်းသုံးနိုင်သည့် platform/build နှင့် ကျန် runtime လိုအပ်ချက်ကို test report မှာ စစ်ပါ။

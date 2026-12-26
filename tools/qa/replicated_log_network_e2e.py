@@ -6,7 +6,7 @@ from replica_follow_e2e import start, terminate
 from managed_dek_e2e import wait_line, send
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument("--cli",type=pathlib.Path,default=ROOT/"target/release/atomdb-election");ap.add_argument("--native-apply",action="store_true");ap.add_argument("--legacy-cli",type=pathlib.Path);a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument("--cli",type=pathlib.Path,default=ROOT/"target/release/atomdb-election");ap.add_argument("--native-apply",action="store_true");ap.add_argument("--legacy-cli",type=pathlib.Path);ap.add_argument("--catchup",action="store_true");a=ap.parse_args()
     mask=os.umask(0o077)
     try:
         with tempfile.TemporaryDirectory(prefix="atomdb-replicated-network-") as td:
@@ -103,31 +103,40 @@ def main():
                 data=b"\x01"+struct.pack(">I",0xFFFFFFFF)+b"x"
                 subprocess.run(cmd,input=struct.pack(">I",len(data))+data,capture_output=True,timeout=12)
                 status(2,4,4)
+                if a.catchup:
+                    node3=nodes[3]["id"]
+                    response=command(1,f"catchup\t{node3}\t2\t3","historical_catchup");assert "confirmed=0" in response,response
+                    status(3,0,0)
+                    response=command(1,f"catchup\t{node3}\t1\t4","historical_catchup");assert "confirmed=4 next_index=5" in response,response
+                    status(3,4,4)
+                    response=command(2,f"catchup\t{node3}\t1\t4","historical_catchup");assert "confirmed=4" in response,response
+                    status(3,4,4)
                 floors={i:anchor(i,f"final{i}") for i in nodes}
                 for i in list(processes):stop(i)
-                for i in (1,2):
+                for i in ((1,2,3) if a.catchup else (1,2)):
                     for j,payload in enumerate(payloads,1):check(i,floors[i],j,payload)
                     for file in nodes[i]["state"].glob("*.vote"):
                         raw=file.read_bytes()
                         for j in range(1,5):assert f"PRIVATE_REPLICATED_{j}_".encode() not in raw
-                check(3,floors[3],1,payloads[0],ok=False)
+                if not a.catchup:check(3,floors[3],1,payloads[0],ok=False)
+                else:print("PASS historical network exact committed prefix catch-up, missing predecessor refusal, retransmission from independent peer, exact three-node bytes after reopen")
                 if a.native_apply:
                     password=path("password");password.write_bytes(b"native replica E2E fixture credential")
                     for i in (1,2,3):
                         native=path(f"replica{i}.atomdb");args=[*common(i),floors[i],native,password,"none"]
                         assert "native_replica_created=true" in run(cli,"node-raw-create",*args,4096)
-                        expected=4 if i in (1,2) else 0
+                        expected=4 if i in (1,2) or a.catchup else 0
                         assert f"native_replica_applied={expected} applied_index={expected}" in run(cli,"node-raw-apply",*args,8)
                         assert f"native_replica_applied=0 applied_index={expected}" in run(cli,"node-raw-apply",*args,8)
                         for key in range(1,5):
-                            assert "verified_native_replica_value=true" in run(cli,"node-raw-check",*args,key,values[3] if i in (1,2) and key==4 else "absent")
+                            assert "verified_native_replica_value=true" in run(cli,"node-raw-check",*args,key,values[3] if (i in (1,2) or a.catchup) and key==4 else "absent")
                         assert b"PRIVATE_REPLICATED_" not in native.read_bytes()
                         before=hashlib.sha256(native.read_bytes()).digest()
                         for binary in [cli.with_name("atomdb")]+([a.legacy_cli] if a.legacy_cli else []):
                             run(binary,"--encrypted",password,"put",native,4,"unauthorized",ok=False)
                             run(binary,"--encrypted",password,"sql",native,"CREATE TABLE bypass (id UNSIGNED)",ok=False)
                             assert hashlib.sha256(native.read_bytes()).digest()==before
-                    print("PASS separate native encrypted mode-3 file on each node; two committed exact replicas, minority remains empty; restart no duplicate application")
+                    print("PASS separate native encrypted mode-3 file on each node; exact committed replicas; restart no duplicate application")
                 print("PASS strict-PQ network append/ACK/commit receipt 3 V2 processes; minority accepted not committed; exact resume; failed floor withheld ACK, recovered exact log; wrong leaf before payload; stale certificate and malformed frame rejected; missing prefix refused; independent committed byte checks and no plaintext journal")
             finally:
                 for i in list(processes):

@@ -186,3 +186,62 @@ fn native_quorum_applied_database_exact_replay_and_mode_fence(){
     assert_eq!(again.progress(&a).unwrap().applied,da.progress(&a).unwrap().applied);
     assert_eq!(again.get(&a,2).unwrap(),da.get(&a,2).unwrap());
 }
+
+#[test]
+fn historical_committed_prefix_install_preserves_newer_vote_and_exact_proofs(){
+    let f=Fixture::new();let mut a=f.create(1);let mut b=f.create(2);let mut c=f.create(3);
+    for n in [&mut a,&mut b,&mut c]{n.enable_replicated_log().unwrap();}
+    let cert=f.elect(&mut a,&mut b);
+    let mut entries=Vec::new();
+    let marker=b"historical committed first";let mut first=marker.repeat(MAX_LOG_PAYLOAD/marker.len()+1);first.truncate(MAX_LOG_PAYLOAD);
+    for payload in [first.as_slice(),b"historical committed second".as_slice()]{
+        let (entry,ack)=a.propose_entry(&cert,payload).unwrap();let back=b.append_entry(&cert,&entry).unwrap();
+        let proof=CommitCertificate::build(&f.m,&cert,header(&entry),&[ack,back]).unwrap();
+        a.commit_entry(&proof).unwrap();b.commit_entry(&proof).unwrap();entries.push((entry,proof));
+    }
+    c.append_entry(&cert,&entries[0].0).unwrap();
+    c.start_election().unwrap();c.start_election().unwrap();
+    assert_eq!(c.state().unwrap().term,3);let old=c.state().unwrap();
+    assert!(c.append_entry(&cert,&entries[0].0).is_err());
+    assert!(c.install_committed_entry(&cert,&entries[1].0,&entries[1].1).is_err());
+    assert!(c.install_committed_entry(&cert,&entries[0].0,&entries[1].1).is_err());
+    let mut altered=entries[0].1.clone();let last=altered.len()-1;altered[last]^=1;
+    assert!(c.install_committed_entry(&cert,&entries[0].0,&altered).is_err());assert_eq!(c.state().unwrap(),old);
+    let (e,entry,proof)=a.committed_artifact(1).unwrap();assert_eq!(e,cert);assert_eq!(&*entry,&*entries[0].0);assert_eq!(&*proof,&entries[0].1);
+    let floor=c.install_committed_entry(&e,&entry,&proof).unwrap();assert_eq!(c.install_committed_entry(&e,&entry,&proof).unwrap(),floor);
+    assert_eq!(c.state().unwrap().term,old.term);assert_eq!(c.state().unwrap().voted_for,old.voted_for);assert_eq!(c.state().unwrap().request_digest,old.request_digest);
+    drop(c);let mut c=f.open(3,floor).unwrap();
+    assert_eq!(&*c.committed_payload(1).unwrap(),first.as_slice());
+    let (ce,ca,cp)=c.committed_artifact(1).unwrap();assert_eq!(ce,e);assert_eq!(&*ca,&*entry);assert_eq!(&*cp,&*proof);
+    let (e,entry,proof)=a.committed_artifact(2).unwrap();let floor=c.install_committed_entry(&e,&entry,&proof).unwrap();
+    assert_eq!(c.state().unwrap().committed,a.state().unwrap().committed);assert_eq!(c.state().unwrap().term,3);
+    drop(c);let c=f.open(3,floor).unwrap();
+    assert_eq!(&*c.committed_payload(2).unwrap(),b"historical committed second");
+    assert!(c.committed_artifact(3).is_err());
+    for file in fs::read_dir(f.dir(3)).unwrap(){let bytes=fs::read(file.unwrap().path()).unwrap();assert!(!bytes.windows(b"historical committed".len()).any(|w|w==b"historical committed"));}
+}
+
+#[test]
+fn historical_majority_proof_repairs_only_strictly_older_uncommitted_suffix(){
+    let f=Fixture::new();let mut a=f.create(1);let mut b=f.create(2);let mut c=f.create(3);
+    for n in [&mut a,&mut b,&mut c]{n.enable_replicated_log().unwrap();}
+    let old_cert=f.elect(&mut a,&mut b);
+    a.propose_entry(&old_cert,b"abandoned old entry one").unwrap();
+    a.propose_entry(&old_cert,b"abandoned old entry two").unwrap();
+    let before=a.state().unwrap();assert_eq!(before.last.index,2);assert_eq!(before.committed,LogPosition::GENESIS);
+    let original=fs::read_dir(f.dir(1)).unwrap().filter_map(|e|{let p=e.unwrap().path();p.extension().is_some_and(|x|x=="vote").then(||(p.clone(),fs::read(p).unwrap()))}).collect::<Vec<_>>();
+    let cert=f.elect(&mut b,&mut c);let (entry,ack)=b.propose_entry(&cert,b"new majority first").unwrap();let back=c.append_entry(&cert,&entry).unwrap();
+    let proof=CommitCertificate::build(&f.m,&cert,header(&entry),&[ack,back]).unwrap();b.commit_entry(&proof).unwrap();c.commit_entry(&proof).unwrap();
+    assert!(a.append_entry(&cert,&entry).is_err());assert_eq!(a.state().unwrap(),before);
+    let floor=a.install_committed_entry(&cert,&entry,&proof).unwrap();
+    assert_eq!(a.state().unwrap().committed,b.state().unwrap().committed);assert_eq!(a.state().unwrap().last.index,1);
+    assert!(a.accepted_header(2).is_err());assert!(a.committed_payload(2).is_err());
+    assert_eq!(&*a.committed_payload(1).unwrap(),b"new majority first");
+    for (p,bytes) in original{assert_eq!(fs::read(p).unwrap(),bytes);}
+    drop(a);let mut a=f.open(1,before.checkpoint).unwrap();assert_eq!(a.state().unwrap().checkpoint,floor);
+    assert_eq!(a.install_committed_entry(&cert,&entry,&proof).unwrap(),floor);
+    let (new,ack)=b.propose_entry(&cert,b"new majority second").unwrap();let back=c.append_entry(&cert,&new).unwrap();
+    let proof2=CommitCertificate::build(&f.m,&cert,header(&new),&[ack,back]).unwrap();b.commit_entry(&proof2).unwrap();c.commit_entry(&proof2).unwrap();
+    a.install_committed_entry(&cert,&new,&proof2).unwrap();assert_eq!(&*a.committed_payload(2).unwrap(),b"new majority second");
+    assert_eq!(a.state().unwrap().committed,c.state().unwrap().committed);
+}

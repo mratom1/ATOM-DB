@@ -28,3 +28,7 @@ Current strict subset: simple unquoted ASCII identifiers, first column `id INTEG
 ## Roadmap
 
 Support richer SQLite schema mapping through explicit migration reports before copying. PostgreSQL/MySQL use their own read-only connectors, stable snapshots and typed schema mapping; MongoDB requires explicit collection/document mapping. CSV/JSONL/Parquet and SQL dump tools need bounded streaming, conversion diagnostics, schema/index recreation, cancellation and integrity verification. No source driver should become ATOM DB storage. Studio import wizard should show plan and unresolved mappings, progress and verified cutover only; no fake universal migration checkbox.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+အခြား database မှ ပြောင်းရွှေ့မီ မူရင်းကို backup ယူထားပါ။ Export/import သို့မဟုတ် ထောက်ပံ့ထားသော migration tool ဖြင့် ATOM DB ဖိုင်အသစ်ထဲ ထည့်ပြီး row count၊ Unicode၊ type၊ key နှင့် constraints ကို ပြန်စစ်ပါ။ အောင်ပြီးမှ app connection ပြောင်းပါ။ SQLite migration အချို့ ရှိသော်လည်း MySQL၊ PostgreSQL၊ MongoDB၊ Parquet အပြည့်အစုံကို မပြီးသေးပါ။

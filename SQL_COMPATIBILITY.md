@@ -89,3 +89,7 @@ See [SQL_DETAILS.md](SQL_DETAILS.md#doc-decimal-type) for 38-digit exact decimal
 Within explicit atomic BEGIN ... COMMIT/ROLLBACK scripts, SAVEPOINT name, ROLLBACK TO [SAVEPOINT] name, RELEASE [SAVEPOINT] name (bounded nested stack). Prepared/remote single statement transaction controls are rejected; any execution error still triggers full script rollback. See SQL_DETAILS.md.
 
 Explicit remote command 17 provides an atomic prepared DML/select batch and expanded authorized SQL operators including supported analytics, join, sort, MATCH and AND. See SQL_DETAILS.md. Legacy command 16 retains its stricter single-statement policy. DDL remains local.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+CREATE TABLE၊ INSERT/SELECT/UPDATE/DELETE၊ WHERE၊ index၊ join/aggregation နှင့် စမ်းသပ်ထားသည့် constraints/binding အပိုင်းများ ရှိသည်။ SQL standard အားလုံး၊ PostgreSQL/MySQL dialect အားလုံး ကိုက်ညီပြီးဟု မဆိုပါ။ Unsupported syntax ဖြစ်ပါက ဤစာမျက်နှာ၏ လက်ရှိထောက်ပံ့မှုကို စစ်ပြီး ကိုက်ညီသော SQL သုံးပါ။

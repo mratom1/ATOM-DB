@@ -1,8 +1,8 @@
 # ATOM DB
 
-Independent, Rust-native database engine for embedded applications and experimental TLS servers. No SQLite, PostgreSQL, MySQL, MongoDB or other database engine is used as storage.
+Independent, Rust-native database engine for embedded applications and experimental TLS servers. No SQLite, PostgreSQL, MySQL, MongoDB or other database engine is used as storage. Embedded operation stores data locally without an account, internet connection or central ATOM service. Self-hosted server/distributed operation uses the developer's own configured endpoints; no mandatory relay through the ATOM project owner's server, and no owner-server access to user data is needed. An optional separately chosen hosting service is not part of the core data path.
 
-**Unreleased 0.4.0 · 327 Linux release tests passed across unit, integration and serial TLS suites, zero failed (17 intentional subprocess helpers ignored). Not production-ready.**
+**Unreleased 0.4.0 · 330 Linux release tests passed across unit, integration and serial TLS suites, zero failed (18 intentional subprocess helpers ignored). Not production-ready.**
 
 ## Start here
 
@@ -49,7 +49,7 @@ Raw reads print hexadecimal. Compaction writes a new destination and preserves t
 
 Native engine and CLI: `src/`; language bindings: `sdk/`; Flutter Studio: `studio/`; deployment examples: `deploy/`. Platform-specific runtime evidence is recorded separately in the matrix. The archive contains no Git remote or separate open-source license; the owner controls distribution. Current full production installers, universal SDK packages and Apple runtime verification are not yet complete.
 
-Latest engine evidence: [release verification logs and report](TEST_REPORT_DISTRIBUTED.md#quorum-only-native-raw-database-application-2026-12-26) and [replica verification](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report), including signed raw-batch membership, quorum-only encrypted native apply and atomic marker, encrypted replicated-log entries and majority commit proofs, strict-PQ network append/ACK/commit receipts and election campaigns and fixed-membership durable majority election certificates, automatic independent native-verifying checkpoint authority, signed-target strict-PQ follower, offline retry and restart, revocation, exact recovery and bounded native/SQL batch updates.
+Latest engine evidence: [release verification logs and report](TEST_REPORT_DISTRIBUTED.md#historical-committed-catch-up-and-older-uncommitted-conflict-repair-2026-12-26) and [replica verification](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report), including exact historical committed catch-up and safe older uncommitted conflict repair, signed raw-batch membership, quorum-only encrypted native apply and atomic marker, encrypted replicated-log entries and majority commit proofs, strict-PQ network append/ACK/commit receipts and election campaigns and fixed-membership durable majority election certificates, automatic independent native-verifying checkpoint authority, signed-target strict-PQ follower, offline retry and restart, revocation, exact recovery and bounded native/SQL batch updates.
 
 ## Detailed documentation
 
@@ -60,3 +60,13 @@ Latest engine evidence: [release verification logs and report](TEST_REPORT_DISTR
 - [Engine and SQL verification reports](TEST_REPORT_ENGINE.md)
 - [SDK, platform and migration verification reports](TEST_REPORT_SDK.md)
 - [Security and fault-injection verification reports](TEST_REPORT_SECURITY.md)
+
+## မြန်မာလို အနှစ်ချုပ်
+
+ATOM DB သည် Rust ဖြင့် ကိုယ်ပိုင်တည်ဆောက်ထားသော database engine ဖြစ်ပြီး SQLite၊ PostgreSQL၊ MySQL စသည့် database များကို အတွင်းမှာ ပြန်သုံးထားခြင်းမဟုတ်ပါ။
+
+- Embedded mode တွင် ဖုန်း၊ ကွန်ပျူတာမှ internet မလိုဘဲ app ထဲမှာ သိမ်းနိုင်သည်။
+- Server mode တွင် developer သည် ကိုယ်ပိုင် server မှာ ATOM DB တင်ပြီး client များနှင့် TLS ဖြင့် ချိတ်နိုင်သည်။
+- Distributed mode သည် သူတို့ကိုယ်ပိုင် node များကြား data များ ခွဲသိမ်း/အတည်ပြုခြင်း ဖြစ်သည်။ ATOM DB ပိုင်ရှင်၏ server ကို မဖြစ်မနေ ဖြတ်သန်းခြင်း၊ user data ကို ပိုင်ရှင်ဆီ ပို့ခြင်း မလိုအပ်ပါ။
+
+လက်ရှိသည် မထုတ်ရသေးသော development build ဖြစ်သည်။ [လုပ်ဆောင်မှု အခြေအနေ](IMPLEMENTATION_STATUS.md) နှင့် test မှတ်တမ်းများကို ကြည့်ပါ။

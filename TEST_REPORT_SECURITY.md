@@ -903,3 +903,7 @@ Windows, Android, macOS and hostile-filesystem tests not run here; no fuzzing, r
 
 ##### Combined final source verification
 `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 cargo test --release --locked --offline -- --test-threads=1`: exit 0, 38 passed, 0 failed, 2 ignored intentional crash helpers (parent recovery tests passed). Unit 5 (0.03 s), backup 4 (4.63 s), prepared 4 (0.04 s), relational 6 (0.12 s), storage 19 (0.33 s). Build reported 4m38s including waits/compile. Prepared tests verify typed re-use and CRUD, malicious input remains data, literal question marks, invalid arity/type/identifier/multiple statement rejection before writes. This command compiled and tested the integrated sources of both slices, not the earlier isolated changes. No performance claim from test timings.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+မှားသော credential၊ tampered/truncated file၊ authentication၊ authorization၊ PQ certificate၊ key lifecycle နှင့် recovery အပိုင်းများကို စမ်းထားသည်။ Test အောင်ခြင်းသည် independent security certification သို့မဟုတ် လုံးဝ hack မရခြင်း အာမခံချက် မဟုတ်ပါ။

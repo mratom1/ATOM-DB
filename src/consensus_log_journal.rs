@@ -9,12 +9,14 @@ const ENABLE:u8=1;
 const ELECTION:u8=2;
 const APPEND:u8=3;
 const COMMIT:u8=4;
-pub(super) const MAX_LOG_RECORD_BYTES:usize=RECORD_BODY+1+8+24+MAX_CERTIFICATE_BYTES+MAX_ENTRY_BYTES+16+32;
+const HISTORICAL:u8=5;
+pub(super) const MAX_HISTORICAL_BLOB:usize=12+MAX_CERTIFICATE_BYTES+MAX_ENTRY_BYTES+MAX_COMMIT_CERTIFICATE_BYTES;
+pub(super) const MAX_LOG_RECORD_BYTES:usize=RECORD_BODY+1+4+24+MAX_HISTORICAL_BLOB+16+32;
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub(super) struct Stored{pub sequence:u64,pub tag:[u8;32],pub header:EntryHeader}
 #[derive(Clone,Debug,Default,Eq,PartialEq)]
-pub(super) struct Journal{pub entries:BTreeMap<u64,Stored>}
+pub(super) struct Journal{pub entries:BTreeMap<u64,Stored>,pub proofs:BTreeMap<u64,Stored>}
 impl Journal{
     fn position(&self,index:u64)->Option<LogPosition>{
         if index==0{Some(LogPosition::GENESIS)}else{self.entries.get(&index).map(|e|e.header.position())}
@@ -33,7 +35,8 @@ pub(super) enum Event{
     Enable,
     Election,
     Append{request:Request,header:EntryHeader,election:Vec<u8>,artifact:Zeroizing<Vec<u8>>},
-    Commit(CommitCertificate),
+    Commit{certificate:CommitCertificate,artifact:Zeroizing<Vec<u8>>},
+    Historical{request:Request,header:EntryHeader,election:Vec<u8>,artifact:Zeroizing<Vec<u8>>,proof:Zeroizing<Vec<u8>>},
 }
 fn auth(mut b:Vec<u8>,key:&[u8;32])->Vec<u8>{
     let tag=hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256,key),&b);b.extend_from_slice(tag.as_ref());b
@@ -62,6 +65,17 @@ pub(super) fn commit_record(s:NodeState,previous:[u8;32],key:&[u8;32],proof:&[u8
     let encrypted=seal_payload(key,s.checkpoint.membership,s.checkpoint.node,nonce,&b,proof)?;
     b.extend_from_slice(&encrypted);Ok(auth(b,key))
 }
+pub(super) fn historical_record(s:NodeState,previous:[u8;32],key:&[u8;32],election:&[u8],artifact:&[u8],proof:&[u8])->Result<Vec<u8>>{
+    if election.len()>MAX_CERTIFICATE_BYTES||artifact.len()>MAX_ENTRY_BYTES||proof.len()>MAX_COMMIT_CERTIFICATE_BYTES{return Err(invalid("historical committed artifact bound"));}
+    let mut payload=Zeroizing::new(Vec::with_capacity(12+election.len()+artifact.len()+proof.len()));
+    for size in [election.len(),artifact.len(),proof.len()]{payload.extend_from_slice(&(size as u32).to_be_bytes());}
+    payload.extend_from_slice(election);payload.extend_from_slice(artifact);payload.extend_from_slice(proof);
+    let mut b=prefix(s,previous,HISTORICAL);let mut nonce=[0;24];
+    getrandom::getrandom(&mut nonce).map_err(|_|invalid("historical log nonce randomness"))?;
+    b.extend_from_slice(&((payload.len()+16)as u32).to_be_bytes());b.extend_from_slice(&nonce);
+    let encrypted=seal_payload(key,s.checkpoint.membership,s.checkpoint.node,nonce,&b,&payload)?;
+    b.extend_from_slice(&encrypted);Ok(auth(b,key))
+}
 /// HMAC and state identity have already been verified by decode. Append
 /// ciphertext is decrypted only into bounded zeroizing memory; exact entry
 /// signature, election certificate and payload digest verified on every scan.
@@ -88,7 +102,23 @@ pub(super) fn decode_event(b:&[u8],key:&[u8;32],m:&VerifiedMembership,node:NodeI
             if !(16..=MAX_COMMIT_CERTIFICATE_BYTES+16).contains(&n)||ext.len()!=28+n{return Err(Error::Corrupt("replicated commit record length"));}
             let nonce=ext[4..28].try_into().unwrap();
             let proof=open_payload(key,m.pin,node,nonce,&b[..RECORD_BODY+1+28],&ext[28..])?;
-            Ok(Event::Commit(CommitCertificate::verify(m,&proof)?))
+            Ok(Event::Commit{certificate:CommitCertificate::verify(m,&proof)?,artifact:proof})
+        }
+        HISTORICAL=>{
+            if ext.len()<28{return Err(Error::Corrupt("historical commit record short"));}
+            let n=u32::from_be_bytes(ext[..4].try_into().unwrap())as usize;
+            if !(16..=MAX_HISTORICAL_BLOB+16).contains(&n)||ext.len()!=28+n{return Err(Error::Corrupt("historical commit record length"));}
+            let nonce=ext[4..28].try_into().unwrap();
+            let payload=open_payload(key,m.pin,node,nonce,&b[..RECORD_BODY+1+28],&ext[28..])?;
+            if payload.len()<12{return Err(Error::Corrupt("historical bundle lengths"));}
+            let nc=u32::from_be_bytes(payload[0..4].try_into().unwrap())as usize;
+            let ne=u32::from_be_bytes(payload[4..8].try_into().unwrap())as usize;
+            let np=u32::from_be_bytes(payload[8..12].try_into().unwrap())as usize;
+            if nc>MAX_CERTIFICATE_BYTES||ne>MAX_ENTRY_BYTES||np>MAX_COMMIT_CERTIFICATE_BYTES||payload.len()!=12+nc+ne+np{return Err(Error::Corrupt("historical bundle bounds"));}
+            let election=payload[12..12+nc].to_vec();let artifact=Zeroizing::new(payload[12+nc..12+nc+ne].to_vec());let proof=Zeroizing::new(payload[12+nc+ne..].to_vec());
+            let (request,header)=verify_entry(m,&election,&artifact)?;
+            if CommitCertificate::verify(m,&proof)?.entry!=header{return Err(Error::Corrupt("historical proof differs from exact entry"));}
+            Ok(Event::Historical{request,header,election,artifact,proof})
         }
         _=>Err(Error::Corrupt("replicated unknown/noncanonical journal event")),
     }
@@ -130,13 +160,33 @@ pub(super) fn apply(log:&mut Option<Journal>,old:NodeState,next:NodeState,event:
             }
             l.entries.insert(header.index,Stored{sequence:next.checkpoint.sequence,tag:next.checkpoint.tag,header:*header});Ok(())
         }
-        Some(Event::Commit(proof))=>{
-            let l=log.as_ref().ok_or(Error::Corrupt("replicated log not activated"))?;
+        Some(Event::Commit{certificate:proof,..})=>{
+            let l=log.as_mut().ok_or(Error::Corrupt("replicated log not activated"))?;
             if !l.matches(proof.entry)||!same_vote(old,next)||next.last!=old.last||next.committed!=proof.entry.position()||
                 proof.entry.term!=old.term||next.committed.index<=old.committed.index||next.committed.index>old.last.index{
                 return Err(Error::Corrupt("replicated commit proof/state/term mismatch"));
             }
-            Ok(())
+            l.proofs.insert(proof.entry.index,Stored{sequence:next.checkpoint.sequence,tag:next.checkpoint.tag,header:proof.entry});Ok(())
+        }
+        Some(Event::Historical{request,header,..})=>{
+            let l=log.as_mut().ok_or(Error::Corrupt("replicated log not activated"))?;
+            l.check_election_prefix(*request,*header)?;
+            let existing=l.entries.get(&header.index).copied();
+            let replace=existing.is_some_and(|e|e.header!=*header);
+            let expected_last=if existing.is_some()&&!replace{old.last}else{header.position()};
+            if header.previous!=old.committed||old.committed.index.checked_add(1)!=Some(header.index)||next.committed!=header.position()||
+                next.last!=expected_last||header.term>old.term&&next.term!=header.term||
+                header.term<=old.term&&!same_vote(old,next)||header.term>old.term&&(next.voted_for.is_some()||next.request_digest!=[0;64])||
+                replace&&(header.term<=old.last.term||l.proofs.range(header.index..).next().is_some())||
+                existing.is_none()&&old.last!=old.committed{
+                return Err(Error::Corrupt("historical commit exact contiguous prefix or conflicting tail"));
+            }
+            let stored=Stored{sequence:next.checkpoint.sequence,tag:next.checkpoint.tag,header:*header};
+            // Logical suffix replacement only. The authenticated original
+            // state records, including its old floor, remain immutable.
+            if replace{l.entries.split_off(&header.index);}
+            if existing.is_none()||replace{l.entries.insert(header.index,stored);}
+            l.proofs.insert(header.index,stored);Ok(())
         }
     }
 }

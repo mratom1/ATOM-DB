@@ -119,3 +119,7 @@ Remote statements/resource budgets enforced. Rows provisional until success; tra
 ## Atomic batches and verified record interchange
 
 Use Python RemoteDatabase.execute_batch(sql, params, on_row) with explicit batch server command 17; access to every referenced table is checked before execution. See SQL_DETAILS.md. CSV/JSONL typed migration command examples and exact verification are under tools/migration/README.md.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+မိမိ OS/CPU နှင့် ကိုက်ညီသော native SDK ကို ရယူပြီး local project ထဲတွင် သက်ဆိုင်ရာ language wrapper ဖြင့် ခေါ်သုံးပါ။ Linux x86-64 bundle ကို ဖြည်ပြီး use-linux-sdk.sh ကို source လုပ်၍ library path သတ်မှတ်နိုင်သည်။ Password/key ကို source code ထဲ hardcode မလုပ်ပါနှင့်။ ဥပမာများသည် database ဖိုင်အသစ်ဖန်တီးပြီး မူရင်းဖိုင်ကို overwrite မလုပ်ပါ။ [မြန်မာ Developer Guide](DEVELOPER_QUICKSTART_MM.md) တွင် အဆင့်လိုက်ကြည့်နိုင်သည်။

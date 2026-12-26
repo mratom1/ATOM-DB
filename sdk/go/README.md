@@ -10,3 +10,7 @@ callback. Use int64/uint64, nil, bool, float64, string or []byte. Remote callbac
 cancellation/transport error may leave a write outcome uncertain; do not retry
 blindly. Caller owns credential buffers. Go cgo runtime linking requires the
 correct OS/architecture native library. Linux actual, other targets pending.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Go SDK သည် native C ABI ကို cgo ဖြင့်ခေါ်သည်။ ကိုက်ညီသော native library နှင့် linker path သတ်မှတ်ပြီး result ကို callback/stream ဖြင့် ဖတ်ပါ။

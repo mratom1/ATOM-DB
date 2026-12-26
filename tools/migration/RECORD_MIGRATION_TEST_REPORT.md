@@ -49,3 +49,7 @@ Raw result including SHA-256 hashes: `benchmark_records_linux_100k.json`. Input 
 - Only one-table explicit base-type interchange; no full relational schema dump, UUID/DECIMAL/DATE/JSON extended ABI types, multi-table FK reconstruction or schema migration of defaults/checks/triggers. No Parquet, PostgreSQL, MySQL, MongoDB connector here. These need explicit mapping, compatible drivers and independently provisioned test fixtures. SQLite remains its separate pre-existing connector.
 - Export is deliberately plaintext with explicit authorization. Python memory, interpreter copies, swap and abandoned plaintext export temporary file are outside cryptographic guarantees. Native cooperative file lock protects normal concurrent users, not hostile filesystem directories.
 - No resumable transfer; cancellation is cooperative between rows/batches and before publication, not inside a blocking native index build. Process/power-loss simulations and Windows/macOS file publication/runtime not executed in this slice; hard-link filesystem capability required. The same source is suitable for testing a matching Windows or macOS SDK, but source compatibility alone is not runtime verification.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+အမှန်တကယ် ပြောင်းရွှေ့စမ်းထားသော record များ၏ count၊ value နှင့် Unicode တူညီမှုအတွက် မှတ်တမ်းဖြစ်သည်။

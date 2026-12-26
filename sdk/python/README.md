@@ -31,3 +31,7 @@ challenge, pinned DB identity and CA/hostname. RemoteDatabase query is native
 parsed read-only, execute supports account-authorized single statements.
 Rows are provisional until success, callback or transport failures may leave
 writes uncertain. Local query bounded, each streams with callback cancellation.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Python တွင် OS ကိုက်ညီသော native library နှင့် atomdb wrapper ချိတ်ပါ။ Parameter bind သုံးပြီး database handle ကို ပိတ်ပါ။ Embedded operation အတွက် internet မလိုပါ။

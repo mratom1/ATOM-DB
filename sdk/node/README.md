@@ -11,3 +11,7 @@ for signed 64-bit, Buffer for BLOB; safe Number for integer/finite real
 write outcomes may be uncertain after failure/cancel. No public-front-end
 private keys. Synchronous; use workers/queues. Native binary is Linux x64
 only in this package; other OS require matching tested native addon/library.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Node.js/TypeScript တွင် local native addon သုံးပါ။ 64-bit ID အတွက် BigInt သုံးပြီး synchronous query များကို busy event loop မှ သီးခြား worker ထဲ run သင့်သည်။

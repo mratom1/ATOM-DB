@@ -689,3 +689,7 @@ Old database engines reject unknown UUID catalog type tag when reading participa
 C ABI struct layout and existing ABI version 1 remain unchanged. Legacy `atomdb_sql` explicitly refuses UUID parameter tags and UUID row results to protect old wrappers, including older JNI implementations which otherwise cannot copy UUID bytes. New additive `atomdb_sql_v2` opts into extended typed values, UUID tag7, exactly 16 bytes in `bytes/len`; callbacks borrow the bytes only during invocation. New C, Dart and JNI/Java SDK source uses explicit v2. Use `AtomUuid` in Dart and `Value.uuid(byte[])` / `asUuid()` in Java; copies and exact lengths validated, not Blob. New wrappers require the new symbol. Do not silently reinterpret unknown types. See [executed results](TEST_REPORT_ENGINE.md#doc-uuid-type-test-report) for platform scope.
 
 The subsequent DECIMAL checkpoint introduces capability-mask SQL entrypoint for future extended types; old v2 remains UUID-only. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-decimal-type).
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Index အမျိုးအစား၊ SQL query၊ Unicode/JSON၊ UUID၊ temporal/decimal type၊ keys/constraints၊ schema ပြောင်းလဲမှုနှင့် savepoint အကြောင်း အသေးစိတ်များကို ဤနေရာတွင် စုထားသည်။ ငွေကြေး data အတွက် binary floating point ထက် သင့်လျော်သော exact decimal ကို သုံးပါ။ Query အမျိုးအစားအလိုက် အကန့်အသတ်ကို သက်ဆိုင်ရာအပိုင်းတွင် စစ်ပါ။

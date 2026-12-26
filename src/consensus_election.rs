@@ -482,9 +482,61 @@ impl ElectionNode{
         let (actual,_)=decode(&b,&self.key,&self.membership,s.checkpoint.node)?;
         if actual.checkpoint.sequence!=stored.sequence||actual.checkpoint.tag!=stored.tag{return Err(Error::Corrupt("replicated payload record sequence/tag"));}
         match event(&b,&self.key,&self.membership,s.checkpoint.node)?{
-            Some(LogEvent::Append{header,election,artifact,..}) if header==stored.header=>Ok((election,artifact)),
+            Some(LogEvent::Append{header,election,artifact,..})|Some(LogEvent::Historical{header,election,artifact,..}) if header==stored.header=>Ok((election,artifact)),
             _=>Err(Error::Corrupt("replicated payload record differs from verified log")),
         }
+    }
+    /// Retrieve the exact durable majority proof for one committed entry.
+    /// Some older local callers committed a later index covering a prefix;
+    /// an earlier entry without its own proof cannot use this exact-index API.
+    pub fn committed_artifact(&self,index:u64)->Result<(Vec<u8>,Zeroizing<Vec<u8>>,Zeroizing<Vec<u8>>)>{
+        let s=self.state()?;
+        if index==0||index>s.committed.index{return Err(invalid("historical artifact requires committed index"));}
+        let log=self.log.as_ref().ok_or(invalid("replicated log not activated"))?;
+        let stored=*log.proofs.get(&index).ok_or(invalid("no exact historical commit proof retained for index"))?;
+        let (election,artifact)=self.accepted_artifact(index)?;
+        let mut bytes=Vec::new();private_file(&state_path(&self.dir,stored.sequence),MAX_LOG_RECORD_BYTES as u64,false)?.take(MAX_LOG_RECORD_BYTES as u64+1).read_to_end(&mut bytes)?;
+        let (actual,_)=decode(&bytes,&self.key,&self.membership,s.checkpoint.node)?;
+        if actual.checkpoint.sequence!=stored.sequence||actual.checkpoint.tag!=stored.tag{return Err(Error::Corrupt("historical proof record sequence/tag"));}
+        let proof=match event(&bytes,&self.key,&self.membership,s.checkpoint.node)?{
+            Some(LogEvent::Commit{certificate,artifact}) if certificate.entry==stored.header=>artifact,
+            Some(LogEvent::Historical{header,proof,..}) if header==stored.header=>proof,
+            _=>return Err(Error::Corrupt("historical exact proof record mismatch"))
+        };
+        Ok((election,artifact,proof))
+    }
+    /// Install one exact quorum-proven historical successor without granting
+    /// a historical leader write rights. A newer durable vote is preserved.
+    /// A strictly older conflicting uncommitted suffix can be replaced only
+    /// by the exact majority-proven successor to the local committed prefix.
+    /// All original immutable journal records remain; never truncate a proof
+    /// or committed entry, or a same/newer-term accepted suffix.
+    pub fn install_committed_entry(&mut self,election:&[u8],artifact:&[u8],proof:&[u8])->Result<Checkpoint>{
+        let s=self.state()?;let log=self.log.as_ref().ok_or(invalid("replicated log not activated"))?;
+        let (r,h)=verify_entry(&self.membership,election,artifact)?;
+        if CommitCertificate::verify(&self.membership,proof)?.entry!=h{return Err(invalid("historical commit proof differs from exact entry"));}
+        if h.index<=s.committed.index{
+            if !log.matches(h){return Err(invalid("historical proof conflicts with committed prefix"));}
+            return Ok(s.checkpoint);
+        }
+        if h.previous!=s.committed||s.committed.index.checked_add(1)!=Some(h.index){return Err(invalid("historical commit missing exact committed predecessor"));}
+        log.check_election_prefix(r,h)?;
+        let existing=h.index<=s.last.index;
+        let replace=existing&&!log.matches(h);
+        if replace&&(h.term<=s.last.term||log.proofs.range(h.index..).next().is_some())||!existing&&s.last!=s.committed{
+            return Err(invalid("historical commit conflicting accepted tail is not strictly older and uncommitted"));
+        }
+        let mut next=self.next_state()?;
+        if !existing||replace{next.last=h.position();}
+        next.committed=h.position();
+        if h.term>s.term{next.term=h.term;next.voted_for=None;next.request_digest=[0;64];}
+        let b=log_journal::historical_record(next,s.checkpoint.tag,&self.key,election,artifact,proof)?;
+        self.persist_record(b)?;Ok(self.state.checkpoint)
+    }
+    #[cfg(feature="server-pq")]
+    pub(crate) fn install_committed_entry_receipt(&mut self,election:&[u8],artifact:&[u8],proof:&[u8])->Result<Vec<u8>>{
+        self.install_committed_entry(election,artifact,proof)?;
+        replicated_log::sign_commit_receipt(&self.membership,&self.signer,self.state()?,proof)
     }
     pub fn committed_payload(&self,index:u64)->Result<Zeroizing<Vec<u8>>>{
         let s=self.state()?;
@@ -657,4 +709,51 @@ mod tests{
         let retry=b.commit_entry_receipt(&proof).unwrap();assert_eq!(CommitReceipt::verify(&m,&proof,&retry).unwrap(),r);
     }
 
+
+    #[test]
+    #[ignore="intentional historical conflict repair subprocess fault helper"]
+    fn historical_crash_child(){
+        let p=PathBuf::from(std::env::var("ATOMDB_TEST_HISTORICAL_DIR").unwrap());
+        let artifact=fs::read(p.join("membership")).unwrap();
+        let m=VerifiedMembership::verify(&artifact,&fs::read(p.join("authority.pub")).unwrap(),[0x75;32],1,digest(&artifact)).unwrap();
+        let signer=OwnerSigningKey::from_pkcs8(&fs::read(p.join("a.der")).unwrap()).unwrap();
+        let floor=Checkpoint::from_bytes(&fs::read(p.join("floor")).unwrap()).unwrap();
+        let mut node=ElectionNode::open(p.join("a"),&[0x41;32],m,[1;16],signer,floor).unwrap();
+        node.install_committed_entry(&fs::read(p.join("election")).unwrap(),&fs::read(p.join("entry")).unwrap(),&fs::read(p.join("proof")).unwrap()).unwrap();
+        panic!("historical crash injection did not terminate");
+    }
+    #[test]
+    fn historical_conflict_repair_crash_before_after_immutable_publication(){
+        let d=tempfile::tempdir().unwrap();let p=d.path();let owner=OwnerSigningKey::generate().unwrap();
+        let ak=fixture_key(&p.join("a.der"));let bk=OwnerSigningKey::generate().unwrap();let ck=OwnerSigningKey::generate().unwrap();
+        let artifact=Membership::new([0x75;32],1,vec![member(1,&ak),member(2,&bk),member(3,&ck)]).unwrap().sign(&owner).unwrap();
+        let m=VerifiedMembership::verify(&artifact,&owner.public_key().unwrap(),[0x75;32],1,digest(&artifact)).unwrap();
+        fs::write(p.join("membership"),artifact).unwrap();fs::write(p.join("authority.pub"),owner.public_key().unwrap()).unwrap();
+        for name in ["a","b","c"]{let p=p.join(name);fs::create_dir(&p).unwrap();fs::set_permissions(p,fs::Permissions::from_mode(0o700)).unwrap();}
+        let mut a=ElectionNode::create(p.join("a"),&[0x41;32],m.clone(),[1;16],ak,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        let mut b=ElectionNode::create(p.join("b"),&[0x42;32],m.clone(),[2;16],bk,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        let mut c=ElectionNode::create(p.join("c"),&[0x43;32],m.clone(),[3;16],ck,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        for node in [&mut a,&mut b,&mut c]{node.enable_replicated_log().unwrap();}
+        let (req,v)=a.start_election().unwrap();let back=b.grant(&req).unwrap().unwrap();let cert=certificate(&m,&req,&[v,back]).unwrap();
+        a.propose_entry(&cert,b"abandoned fixture first").unwrap();a.propose_entry(&cert,b"abandoned fixture second").unwrap();
+        let old=a.state().unwrap();assert_eq!(old.last.index,2);assert_eq!(old.committed,LogPosition::GENESIS);
+        let originals=fs::read_dir(p.join("a")).unwrap().filter_map(|e|{let f=e.unwrap().path();f.extension().is_some_and(|x|x=="vote").then(||(f.clone(),fs::read(f).unwrap()))}).collect::<Vec<_>>();
+        drop(a);fs::write(p.join("floor"),old.checkpoint.to_bytes()).unwrap();
+        let (req,v)=b.start_election().unwrap();let back=c.grant(&req).unwrap().unwrap();let cert=certificate(&m,&req,&[v,back]).unwrap();
+        let (entry,ack)=b.propose_entry(&cert,b"exact repaired fixture").unwrap();let back=c.append_entry(&cert,&entry).unwrap();let proof=CommitCertificate::build(&m,&cert,&entry[..ENTRY_HEADER_BYTES],&[ack,back]).unwrap();
+        b.commit_entry(&proof).unwrap();c.commit_entry(&proof).unwrap();
+        fs::write(p.join("election"),&cert).unwrap();fs::write(p.join("entry"),&*entry).unwrap();fs::write(p.join("proof"),&proof).unwrap();
+        let reopen=||ElectionNode::open(p.join("a"),&[0x41;32],m.clone(),[1;16],OwnerSigningKey::from_pkcs8(&fs::read(p.join("a.der")).unwrap()).unwrap(),old.checkpoint).unwrap();
+        let fault=|phase,code|{
+            let result=Command::new(std::env::current_exe().unwrap()).args(["--exact","consensus_election::tests::historical_crash_child","--ignored","--nocapture"])
+                .env("ATOMDB_TEST_HISTORICAL_DIR",p).env("ATOMDB_TEST_ELECTION_FAULT",phase).status().unwrap();
+            assert_eq!(result.code(),Some(code));
+        };
+        fault("before_publish",91);{let a=reopen();assert_eq!(a.state().unwrap(),old);assert!(a.committed_payload(1).is_err());assert!(a.accepted_header(2).is_ok());}
+        fault("after_publish",92);let mut a=reopen();assert_eq!(a.state().unwrap().committed,b.state().unwrap().committed);assert_eq!(a.state().unwrap().last.index,1);assert!(a.accepted_header(2).is_err());
+        assert_eq!(&*a.committed_payload(1).unwrap(),b"exact repaired fixture");
+        let (e,bytes,pf)=a.committed_artifact(1).unwrap();assert_eq!(e,cert);assert_eq!(&*bytes,&*entry);assert_eq!(&*pf,&proof);
+        let floor=a.state().unwrap().checkpoint;assert_eq!(a.install_committed_entry(&cert,&entry,&proof).unwrap(),floor);
+        for (f,bytes) in originals{assert_eq!(fs::read(f).unwrap(),bytes);}
+    }
 }

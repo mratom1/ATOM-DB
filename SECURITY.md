@@ -1,6 +1,6 @@
 # Security status — 2026-12-26
 
-**Current release gate:** unreleased 0.4.0, Linux engine checkpoint 327 tests passed / 0 failed across unit, integration and serial relational TLS suites, not production-certified. See [current feature matrix](CURRENT_FEATURE_MATRIX.md) and [current limitations](KNOWN_LIMITATIONS.md) for authoritative outstanding work. Individual sections describe specific mechanisms and historical development scopes; historical omissions must not be read as claiming later features are absent. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/SECURITY.md) preserves the previous text.
+**Current release gate:** unreleased 0.4.0, Linux engine checkpoint 330 tests passed / 0 failed across unit, integration and serial relational TLS suites, not production-certified. See [current feature matrix](CURRENT_FEATURE_MATRIX.md) and [current limitations](KNOWN_LIMITATIONS.md) for authoritative outstanding work. Individual sections describe specific mechanisms and historical development scopes; historical omissions must not be read as claiming later features are absent. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/SECURITY.md) preserves the previous text.
 
 Development-only independent embedded engine with optional authenticated Rust TLS server and encrypted local storage. This document distinguishes verified security mechanisms from unfinished production controls. Do not use this version for sensitive production data; no independent security certification. CRC32C is NOT cryptographic authentication; a malicious file can forge checksums. File permissions are OS-controlled. Exclusive advisory lock protects cooperating processes, not hostile writers. Use isolated unprivileged processes for testing untrusted files.
 
@@ -162,3 +162,17 @@ independently pinned leaf before payload, bounded exact APPEND/COMMIT frames,
 and signed peer-specific ACK/commit receipts. Native journal and the separate
 external floor are durable before a success receipt is emitted. Dedicated mode-3 native raw application is now scoped to a separately signed raw-batch membership; ordinary raw/relational write opens are fenced, and the apply marker and mutations are committed atomically. No leader lease, automatic online native apply or general SQL write protocol is provided yet. Trusted
 nodes must not clone/rollback keys and state.
+
+Historical committed transfer authenticates the original exact entry and
+majority proof before one immutable encrypted journal publication.
+A conflicting accepted suffix is logically replaced only with a strictly
+higher-term majority-proven exact successor to the identical local
+committed prefix; every removed logical entry must be older and
+uncommitted. Same/newer-term conflicts fail closed; physical original
+journal records and external floors remain intact. Older committed
+history cannot grant a stale leader write authority. Pinned strict-PQ
+transport and signed commit receipts retain the same floor rules.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Authenticated encryption၊ password နှင့် optional key file၊ encrypted backup/journal၊ TLS၊ role permission နှင့် audit တို့ကို သုံးထားသည်။ Plaintext password/production key ကို app source ထဲ မထားပါနှင့်။ Strict post-quantum mode သည် pinned certificate နှင့် hybrid cryptography ကို သုံးသော်လည်း မည်သည့်တိုက်ခိုက်မှုမဆို ရာနှုန်းပြည့်ခံနိုင်သည်ဟု မဆိုပါ။ External trusted floor ကို rollback ကာကွယ်ရန် သီးခြားထားပါ။ Self-hosted/embedded user data ကို ATOM DB ပိုင်ရှင်၏ server ဆီ မဖြစ်မနေ မပို့ပါ။

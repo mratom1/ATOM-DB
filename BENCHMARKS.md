@@ -223,3 +223,7 @@ Reproducible `cargo build --offline --locked --release --features server-pq --ex
     peak_child_rss_kib=72224 user_cpu_s=67.167519 system_cpu_s=11.662539 input_blocks=0 output_blocks=0
 
 [100k raw benchmark log](qa_reports/linux-native-apply-bench-100k.txt), [1M raw benchmark log](qa_reports/linux-native-apply-bench-1m.txt). No billion-record distributed claim.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+အမြန်နှုန်းများသည် hardware၊ record size၊ cache၊ encryption၊ durability နှင့် workload တို့အပေါ် မူတည်သည်။ 64-byte record တစ်သိန်းကို local quorum နှင့် encrypted replica နှစ်ခုတွင် 3.55 စက္ကန့်၊ တစ်သန်းကို 41.75 စက္ကန့်ဖြင့် သိမ်းခဲ့ပြီး ပြန်ဖွင့်၍ နှစ်ခုလုံး၏ record အားလုံး တိတိကျကျ တူကြောင်း အတည်ပြုခဲ့သည်။ တစ်သန်းအတွက် native file တစ်ခု 186.8 MB၊ log တစ်ခု 85.9 MB၊ peak RAM 70.5 MiB ဝန်းကျင်ရှိသည်။ WAN သို့မဟုတ် ဘီလျံချီ distributed benchmark အောင်ပြီးဟု မဆိုလိုပါ။

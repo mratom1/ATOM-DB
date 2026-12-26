@@ -145,7 +145,7 @@ pub(super) fn seal_payload(key:&[u8;32],m:[u8;64],node:NodeId,nonce:[u8;24],aad:
     let mut buffer=Zeroizing::new(plain.to_vec());cipher.encrypt_in_place(XNonce::from_slice(&nonce),aad,&mut *buffer).map_err(|_|invalid("replicated log encrypt"))?;Ok(buffer.to_vec())
 }
 pub(super) fn open_payload(key:&[u8;32],m:[u8;64],node:NodeId,nonce:[u8;24],aad:&[u8],encrypted:&[u8])->Result<Zeroizing<Vec<u8>>>{
-    if encrypted.len()<16||encrypted.len()>MAX_ENTRY_BYTES+16{return Err(Error::Corrupt("replicated ciphertext size"));}
+    if encrypted.len()<16||encrypted.len()>super::log_journal::MAX_HISTORICAL_BLOB+16{return Err(Error::Corrupt("replicated ciphertext size"));}
     let k=payload_key(key,m,node);let cipher=XChaCha20Poly1305::new_from_slice(k.as_ref()).expect("fixed log key");
     let mut buffer=Zeroizing::new(encrypted.to_vec());cipher.decrypt_in_place(XNonce::from_slice(&nonce),aad,&mut *buffer).map_err(|_|Error::Corrupt("replicated log payload authentication"))?;Ok(buffer)
 }

@@ -162,3 +162,13 @@ replicated-log activation, durable accepted-entry artifacts and exact
 majority commit proofs; see the same guide. The strict-PQ network listener
 also supports bounded append/ACK/commit with verified peer receipts and exact
 latest-current-term resume. Dedicated encrypted raw native application is available through the Unix Rust ReplicatedRawDb API and trusted node-raw-create/apply/check CLI for separately signed raw-batch membership. [Usage](DISTRIBUTED_DETAILS.md#authenticated-raw-batch-membership-and-quorum-only-native-application). No general SQL or C/Dart/JNI remote apply API.
+
+The Unix Rust election API also exposes `committed_artifact` and
+`install_committed_entry` for exact historical majority-proven data.
+The trusted node listener's `catchup<TAB>PEER_NODE_HEX<TAB>START_INDEX<TAB>MAX_COUNT`
+command pushes at most 64 retained exact proofs to a pinned peer, reporting
+verified durable receipts. [Historical catch-up and repair](DISTRIBUTED_DETAILS.md#exact-committed-historical-catch-up-and-older-accepted-suffix-repair).
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Developer သည် offline Embedded SDK သို့မဟုတ် remote Server SDK ရွေးနိုင်သည်။ Rust၊ C ABI၊ Dart FFI၊ JNI၊ Python၊ Node/TypeScript၊ .NET၊ Go wrapper များသည် target-native binary ကို လိုအပ်သည်။ Commit မရေရာသည့် error ရလျှင် ပြန်ဖွင့်၍ စစ်ပြီးမှ retry လုပ်ပါ။ Large query တွေ streaming/cursor ဖြင့် ဖတ်ပါ၊ SQL input တွေ parameter bind သုံးပါ။

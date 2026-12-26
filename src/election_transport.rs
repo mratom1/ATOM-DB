@@ -8,8 +8,8 @@ use std::{path::PathBuf,os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt
 
 pub const ELECTION_ALPN:&[u8]=b"atomdb-election-v1";
 pub const REPLICATED_LOG_ALPN:&[u8]=b"atomdb-replicated-log-v1";
-const APPEND:u8=1;const COMMIT:u8=2;
-const MAX_LOG_FRAME:usize=5+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES;
+const APPEND:u8=1;const COMMIT:u8=2;const HISTORICAL:u8=3;
+const MAX_LOG_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
 const MAX_MAP:usize=32768;
 const MAX_FLOORS:u64=65536;
 const MAX_STAGE:usize=64;
@@ -91,6 +91,20 @@ impl ElectionPeerMap{
         let ack=AppendAck::verify(&self.membership,election,head,&r.data)?;
         if ack.voter!=node{return Err(bad("replicated append ACK differs from pinned endpoint node"));}
         Ok(r.data)
+    }
+    pub fn install_committed_entry(&self,node:NodeId,election:&[u8],artifact:&[u8],proof:&[u8],timeout:Duration)->Result<CommitReceipt>{
+        if election.len()>e::MAX_CERTIFICATE_BYTES||artifact.len()<e::ENTRY_HEADER_BYTES||artifact.len()>e::MAX_ENTRY_BYTES||proof.len()>e::MAX_COMMIT_CERTIFICATE_BYTES{return Err(bad("historical network artifact bounds"));}
+        let h=EntryHeader::verify(&self.membership,election,&artifact[..e::ENTRY_HEADER_BYTES])?;
+        if CommitCertificate::verify(&self.membership,proof)?.entry!=h{return Err(bad("historical network proof differs from exact entry"));}
+        let mut client=self.pinned_client(node,timeout,REPLICATED_LOG_ALPN)?;
+        let mut frame=Zeroizing::new(Vec::with_capacity(13+election.len()+artifact.len()+proof.len()));
+        frame.push(HISTORICAL);for size in [election.len(),artifact.len(),proof.len()]{frame.extend_from_slice(&(size as u32).to_be_bytes());}
+        frame.extend_from_slice(election);frame.extend_from_slice(artifact);frame.extend_from_slice(proof);
+        let r=client.request_bounded(&frame,e::COMMIT_RECEIPT_BYTES+1)?;
+        if r.status!=OK{return Err(bad("historical peer did not confirm committed entry"));}
+        let receipt=CommitReceipt::verify(&self.membership,proof,&r.data)?;
+        if receipt.node!=node{return Err(bad("historical commit receipt differs from pinned node"));}
+        Ok(receipt)
     }
     pub fn commit_entry(&self,node:NodeId,proof:&[u8],timeout:Duration)->Result<CommitReceipt>{
         CommitCertificate::verify(&self.membership,proof)?;
@@ -204,6 +218,27 @@ impl ElectionControl{
     fn confirm_commit(&self,proof:&[u8])->Result<Vec<u8>>{
         let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;
         let receipt=inner.node.commit_entry_receipt(proof)?;inner.persist()?;Ok(receipt)
+    }
+    fn install_historical(&self,election:&[u8],artifact:&[u8],proof:&[u8])->Result<Vec<u8>>{
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;
+        let receipt=inner.node.install_committed_entry_receipt(election,artifact,proof)?;inner.persist()?;Ok(receipt)
+    }
+    /// Trusted operator pushes exact committed sequential artifacts to one
+    /// pinned peer. Only a strictly older uncommitted conflicting suffix
+    /// can be repaired by an exact majority proof; no leadership claim.
+    /// Count returned is verified durable peer receipts; retry from first
+    /// unconfirmed index is safe. Missing exact old proof stops the operation.
+    pub fn catchup_peer(&self,peer:NodeId,start:u64,limit:usize)->Result<usize>{
+        if start==0||!(1..=64).contains(&limit)||peer==self.state()?.checkpoint.node{return Err(bad("historical catch-up target/range bound"));}
+        self.peers.peer(peer)?;let mut confirmed=0;
+        for offset in 0..limit{
+            let index=start.checked_add(offset as u64).ok_or(bad("historical catch-up index overflow"))?;
+            let (cert,artifact,proof)={let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
+                if index>s.committed.index{break;}inner.node.committed_artifact(index)?};
+            if self.peers.install_committed_entry(peer,&cert,&artifact,&proof,self.timeout).is_err(){break;}
+            confirmed+=1;
+        }
+        Ok(confirmed)
     }
     pub fn replicate(&self,election:&[u8],payload:&[u8])->Result<ReplicationReport>{
         let (artifact,ack)={
@@ -351,6 +386,13 @@ fn serve_one(socket:TcpStream,tls:Arc<TlsConfig>,control:Arc<ElectionControl>,ti
                 control.accept_entry(&frame[5..5+n],&frame[5+n..]).map(Some)
             }
             COMMIT if frame.len()<=1+e::MAX_COMMIT_CERTIFICATE_BYTES=>control.confirm_commit(&frame[1..]).map(Some),
+            HISTORICAL if frame.len()>=13=>{
+                let nc=u32::from_be_bytes(frame[1..5].try_into().unwrap())as usize;
+                let ne=u32::from_be_bytes(frame[5..9].try_into().unwrap())as usize;
+                let np=u32::from_be_bytes(frame[9..13].try_into().unwrap())as usize;
+                if nc>e::MAX_CERTIFICATE_BYTES||ne>e::MAX_ENTRY_BYTES||np>e::MAX_COMMIT_CERTIFICATE_BYTES||frame.len()!=13+nc+ne+np{return Err(bad("historical network frame lengths"));}
+                control.install_historical(&frame[13..13+nc],&frame[13+nc..13+nc+ne],&frame[13+nc+ne..]).map(Some)
+            },
             _=>return Err(bad("replicated network command/frame")),
         }
     };

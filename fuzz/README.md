@@ -45,3 +45,7 @@ The current scope does not include authenticated-encrypted-file fuzz loops
 (each hostile open may invoke Argon2id), actual remote TLS connections, or
 all internal decoders; existing targeted encrypted tamper, TLS and seeded
 decoder tests remain separate. Do not run against user data.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Malformed input/file/frame များကို စမ်း၍ panic၊ hang၊ မမှန်သော commit ဖြစ်မဖြစ် စစ်သည်။ Test data ကို user data နှင့် သီးခြားထားပါ။

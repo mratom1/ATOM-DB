@@ -65,3 +65,7 @@ Actual smoke from sdk/dart:
     /tmp/atomdb-dart-smoke /absolute/path/to/libatomdb.so
 
 See TEST_REPORT_SDK.md for validated platforms.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Flutter/Dart တွင် sdk/dart ကို path dependency ထည့်၍ target OS native library load လုပ်ပါ။ AtomDbLibrary ဖြင့် database handle ဖွင့်ပြီး SQL/record API သုံးနိုင်သည်။

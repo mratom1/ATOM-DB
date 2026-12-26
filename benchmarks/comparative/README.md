@@ -8,3 +8,7 @@ cc -O3 -Wall -Wextra sqlite_compare.c /usr/lib/x86_64-linux-gnu/libsqlite3.so.0 
 ./sqlite_compare test.sqlite3 100000 10000
 ```
 Run each size on same hardware separately. No PostgreSQL or MongoDB benchmark yet: their servers are not installed on this environment. No estimates presented as measured results.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+တူညီသော hardware၊ record size၊ durability နှင့် indexing အောက်တွင် database များကို နှိုင်းယှဉ်ပါ။ Command/config ကို ပြန်စမ်းနိုင်အောင် ထိန်းပါ။

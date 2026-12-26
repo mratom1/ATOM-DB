@@ -106,3 +106,7 @@ make the library a sandbox. Untrusted native code or process memory can access
 decrypted data. Never use hardcoded real credentials or send callback data to
 untrusted consumers. No new storage format, no plaintext staging, no downgrade
 path introduced by the ABI.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+C-compatible ABI သည် Rust engine ကို အခြား language များမှ ခေါ်သုံးရန် interface ဖြစ်သည်။ မိမိ OS/CPU ကိုက်ညီသော native library ကိုသာ load လုပ်ပါ။ Handle၊ pointer၊ length၊ error code၊ result buffer ပိုင်ဆိုင်မှုနှင့် memory လွှတ်ပေးရမည့် စည်းမျဉ်းများကို လိုက်နာပြီး ABI version မကိုက်ညီသော library မရောသုံးပါနှင့်။

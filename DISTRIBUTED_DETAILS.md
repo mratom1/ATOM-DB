@@ -1620,3 +1620,48 @@ complete committed log into a new replica file, retaining the damaged source.
 No arbitrary historical-log transfer, online automatic native application,
 SQL write protocol, general leader lease, native mode-3 rotation/backup/
 compaction/PITR, or hardware power-loss certification yet.
+
+## Exact committed historical catch-up and older accepted suffix repair
+
+A node that retained a majority proof for a particular committed index can
+retrieve its exact original signed election/entry and proof from the
+authenticated encrypted journal using `ElectionNode::committed_artifact`.
+Another node can install that one verified exact committed successor via
+`install_committed_entry`, atomically publishing the entry, proof and
+updated committed position as one encrypted immutable historical event.
+A previously accepted matching entry keeps its identity. A newer local term
+and durable vote are preserved when installing older *committed* history;
+a current-term write lease is not created.
+
+If the local accepted suffix is divergent, replacement is permitted only
+for the exact successor to the identical local committed prefix, with a
+distinct majority commit proof in a term strictly higher than **every**
+discarded accepted entry, and no committed proof in that suffix. Logical
+entry lookup changes; all original authenticated journal records and old
+external floor history remain immutable. Same/newer-term conflicts and
+committed-prefix conflicts fail closed. No arbitrary truncation or
+unproved replacement is available.
+
+Trusted operator push via existing strict-PQ listener:
+
+```text
+catchup<TAB>PEER_NODE_HEX<TAB>START_INDEX<TAB>MAX_COUNT
+```
+
+Maximum 64 sequential exact historical entries per command. Independent
+peer leaf pin before payload, bounded encrypted TLS frame, exact
+node-specific signed commit receipt only after native journal and separate
+floor persistence. The source can be a committed follower; no current
+leader or write authorization is necessary to transfer proven data.
+Report confirmed receipts and next index, retry first unconfirmed index.
+Missing predecessor or missing exact retained per-index proof fails closed.
+An older API may commit a prefix using only a later exact proof; this
+exact-index catch-up does not fill that proof gap. Native raw mode 3 can
+apply the recovered committed prefix through its existing quorum-only API.
+Automatic peer discovery, background catch-up, inherited prior-term
+uncommitted leader-tail resolution, heartbeat, online native apply,
+distributed SQL writable promotion and general failover remain separate.
+
+## မြန်မာလို အနှစ်ချုပ်
+
+Node များအကြား data ကို pinned strict-PQ TLS၊ signed membership၊ durable term/vote နှင့် encrypted log/majority proof ဖြင့် စီမံသည်။ Quorum မပြည့်လျှင် accepted ဖြစ်နိုင်သော်လည်း committed မဖြစ်ပါ။ Dedicated encrypted mode3 တွင် အတည်ပြုပြီးသော raw data သာ native database ထဲ ရေးနိုင်သည်။ Exact historical proof ဖြင့် commit history ကို ပြန်ပို့နိုင်ပြီး ပိုဟောင်းသည့် အတည်မပြုရသေးသော conflicting suffix ကိုသာ ပြင်ခွင့်ရှိသည်။ အတည်ပြုပြီးသား history ကို မဖျက်ပါ။ အလိုအလျောက် failover၊ heartbeat နှင့် distributed SQL အပြည့်အစုံကို မကြေညာသေးပါ။
