@@ -148,7 +148,7 @@ def migrate(source,destination,library,*,password=None,key=None,progress=print):
                 if reopened.check()!=(len(specs),total):raise RuntimeError("reopen integrity totals differ")
             # Publish only a closed, fully verified file. Hard link is atomic
             # no-clobber on supported filesystems; never fall back to overwrite.
-            with stage.open("rb") as f:os.fsync(f.fileno())
+            with stage.open("r+b") as f:os.fsync(f.fileno())
             os.link(stage,destination)
             if os.name=="posix":
                 fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY)

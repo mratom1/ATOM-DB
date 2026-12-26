@@ -299,7 +299,7 @@ def _credentials(password, key, plaintext):
         raise ValueError("key file must contain exactly 32 bytes")
 
 def _publish(stage, destination):
-    with stage.open("rb") as f:
+    with stage.open("r+b") as f:
         os.fsync(f.fileno())
     # Atomic no-clobber publication; no fallback to a destructive replace.
     os.link(stage, destination)

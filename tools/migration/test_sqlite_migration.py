@@ -1,5 +1,6 @@
 """Execute real migration against compiled C ABI; no mocked engine."""
 import hashlib, os, sqlite3, tempfile, time, unittest
+from contextlib import closing
 from pathlib import Path
 from sqlite_to_atomdb import migrate,inspect_source
 from atomdb import Database,AtomError,Unsigned
@@ -13,7 +14,7 @@ def sha(p):
         for block in iter(lambda:f.read(65536),b""):h.update(block)
     return h.hexdigest()
 def make(path,n):
-    with sqlite3.connect(path) as c:
+    with closing(sqlite3.connect(path)) as c,c:
         c.execute("CREATE TABLE words(id INTEGER PRIMARY KEY, word TEXT NOT NULL, n INTEGER, value REAL, payload BLOB)")
         c.execute("CREATE TABLE category(id INTEGER PRIMARY KEY, name TEXT)")
         c.executemany("INSERT INTO category VALUES(?,?)",[(0,"မြန်မာ"),(1,None)])
@@ -37,24 +38,24 @@ class Tests(unittest.TestCase):
         with self.assertRaises(AtomError):Database(LIB,self.out,password=b"wrong",key=KEY)
         with self.assertRaises(FileExistsError):migrate(self.s,self.out,LIB,password=PW,key=KEY)
     def test_schema_plan_does_not_touch_source_and_includes_similarly_named_table(self):
-        with sqlite3.connect(self.s) as c:
+        with closing(sqlite3.connect(self.s)) as c,c:
             c.execute("CREATE TABLE sqlitex_words(id INTEGER PRIMARY KEY, v TEXT)")
         before=sha(self.s)
         plan=inspect_source(self.s)
         self.assertEqual(plan[0]["table"],"sqlitex_words")
         self.assertEqual(sha(self.s),before);self.assertFalse(self.out.exists())
     def test_unsupported_schema_and_source_unchanged(self):
-        with sqlite3.connect(self.s) as c:c.execute("CREATE TABLE unsupported(id INTEGER PRIMARY KEY, v TEXT DEFAULT 'x')")
+        with closing(sqlite3.connect(self.s)) as c,c:c.execute("CREATE TABLE unsupported(id INTEGER PRIMARY KEY, v TEXT DEFAULT 'x')")
         before=sha(self.s)
         with self.assertRaises(ValueError):migrate(self.s,self.out,LIB,password=PW)
         self.assertFalse(self.out.exists());self.assertEqual(sha(self.s),before)
     def test_negative_key_denial(self):
-        with sqlite3.connect(self.s) as c:
+        with closing(sqlite3.connect(self.s)) as c,c:
             c.execute("CREATE TABLE words(id INTEGER PRIMARY KEY,v TEXT)");c.execute("INSERT INTO words VALUES(-1,'x')")
         with self.assertRaises(ValueError):migrate(self.s,self.out,LIB,password=PW)
         self.assertFalse(self.out.exists())
     def test_dynamic_type_denial(self):
-        with sqlite3.connect(self.s) as c:
+        with closing(sqlite3.connect(self.s)) as c,c:
             c.execute("CREATE TABLE words(id INTEGER PRIMARY KEY,v INTEGER)");c.execute("INSERT INTO words VALUES(1,'bad')")
         with self.assertRaises(ValueError):migrate(self.s,self.out,LIB,password=PW)
         self.assertFalse(self.out.exists())
