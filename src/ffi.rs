@@ -215,6 +215,32 @@ pub unsafe extern "C" fn atomdb_open(
         Ok(())
     })
 }
+/// Write a consistent authenticated archive to a new destination. The
+/// archive password/key are independent of live database credentials.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_rel_backup(handle:u64,path:*const u8,path_len:usize,password:*const u8,password_len:usize,key:*const u8,key_len:usize)->i32{
+    boundary(||{
+        let path=unsafe{read_utf8(path,path_len,MAX_PATH)?};
+        if path.is_empty()||path.contains('\0'){return Err(failure(INVALID,"invalid archive path"));}
+        let pw=unsafe{read_bytes(password,password_len,1024)?};
+        let key_bytes=unsafe{read_bytes(key,key_len,32)?};
+        let secret:Option<&[u8;32]>=if key_bytes.is_empty(){None}else{Some(key_bytes.try_into().map_err(|_|failure(INVALID,"key must contain exactly 32 bytes"))?)};
+        with_rel(handle,|db|{crate::backup::relational(db,path,pw,secret)?;Ok(())})
+    })
+}
+/// Verify archive and create a new encrypted database; never overwrite.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_restore_encrypted(source:*const u8,source_len:usize,dest:*const u8,dest_len:usize,archive_password:*const u8,archive_password_len:usize,archive_key:*const u8,archive_key_len:usize,db_password:*const u8,db_password_len:usize,db_key:*const u8,db_key_len:usize)->i32{
+    boundary(||{
+        let source=unsafe{read_utf8(source,source_len,MAX_PATH)?};let dest=unsafe{read_utf8(dest,dest_len,MAX_PATH)?};
+        if source.is_empty()||dest.is_empty()||source.contains('\0')||dest.contains('\0'){return Err(failure(INVALID,"invalid restoration path"));}
+        let a=unsafe{read_bytes(archive_password,archive_password_len,1024)?};let b=unsafe{read_bytes(db_password,db_password_len,1024)?};
+        let ak=unsafe{read_bytes(archive_key,archive_key_len,32)?};let bk=unsafe{read_bytes(db_key,db_key_len,32)?};
+        let ak=if ak.is_empty(){None}else{Some(ak.try_into().map_err(|_|failure(INVALID,"archive key must contain 32 bytes"))?)};
+        let bk=if bk.is_empty(){None}else{Some(bk.try_into().map_err(|_|failure(INVALID,"database key must contain 32 bytes"))?)};
+        crate::backup::restore_encrypted(source,dest,a,ak,b,bk)?;Ok(())
+    })
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn atomdb_close(handle:u64)->i32{
     boundary(||{
@@ -325,23 +351,30 @@ fn deliver_sql(callback:SqlCallback,user:*mut c_void,event:Event,cancelled:&mut 
 pub unsafe extern "C" fn atomdb_sql(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     callback:SqlCallback,user:*mut c_void
-)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,BASE_TYPES)}}
+)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,BASE_TYPES,false)}}
 /// Same struct layout as ABI v1, with explicitly opted-in extended typed values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn atomdb_sql_v2(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     callback:SqlCallback,user:*mut c_void
-)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,UUID_TYPES)}}
+)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,UUID_TYPES,false)}}
 /// Explicit type capability negotiation: bit N accepts tag N. Old entry
 /// points remain fixed to their historical supported type masks.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn atomdb_sql_with_types(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     accepted_type_mask:u64,callback:SqlCallback,user:*mut c_void
-)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,accepted_type_mask)}}
+)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,accepted_type_mask,false)}}
+/// Exactly one parsed read-only query; DDL/DML and multi-statement scripts
+/// are denied before any write is attempted.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_sql_read_only(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    accepted_type_mask:u64,callback:SqlCallback,user:*mut c_void
+)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,accepted_type_mask,true)}}
 unsafe fn sql_impl(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
-    callback:SqlCallback,user:*mut c_void,mask:u64
+    callback:SqlCallback,user:*mut c_void,mask:u64,read_only:bool
 )->i32{
     boundary(||{
         let sql_text=unsafe{read_utf8(sql_text,sql_len,MAX_SQL)?};
@@ -350,7 +383,7 @@ unsafe fn sql_impl(
         with_rel(handle,|db|{
             let mut cancelled=false;
             let out=|event|deliver_sql(callback,user,event,&mut cancelled,mask);
-            let result=if param_count==0{sql::execute_script(db,sql_text,out)}else{sql::execute_prepared(db,sql_text,&values,out)};
+            let result=if read_only{sql::PreparedStatement::prepare(sql_text)?.execute_read_only(db,&values,&mut sql::QueryControl::default(),out)}else if param_count==0{sql::execute_script(db,sql_text,out)}else{sql::execute_prepared(db,sql_text,&values,out)};
             if cancelled{return Err(failure(CANCELLED,"SQL callback cancelled; provisional transaction rolled back"));}
             result?;Ok(())
         })

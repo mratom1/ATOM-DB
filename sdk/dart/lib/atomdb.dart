@@ -199,7 +199,8 @@ final class AtomEvent {
 
 final class AtomDbLibrary {
   AtomDbLibrary(DynamicLibrary lib)
-    : _version = lib.lookupFunction<Uint32 Function(), int Function()>(
+    : _native = lib,
+      _version = lib.lookupFunction<Uint32 Function(), int Function()>(
         'atomdb_abi_version',
       ),
       _error = lib.lookupFunction<
@@ -310,6 +311,7 @@ final class AtomDbLibrary {
     return AtomDbLibrary(DynamicLibrary.open(name));
   }
 
+  final DynamicLibrary _native;
   final int Function() _version;
   final int Function(Pointer<Uint8>, int) _error;
   final int Function(
@@ -372,6 +374,23 @@ final class AtomDbLibrary {
 
   void _ok(int status) {
     if (status != atomdbOk) _fail(status);
+  }
+
+  /// Restores an authenticated archive to a new encrypted file.
+  /// The native engine rejects existing destinations and verifies integrity.
+  void restoreEncrypted(String source,String destination,{
+      required Uint8List archivePassword,required Uint8List databasePassword,
+      Uint8List? archiveKey,Uint8List? databaseKey}) {
+    final restore=_native.lookupFunction<
+      Int32 Function(Pointer<Uint8>,Size,Pointer<Uint8>,Size,Pointer<Uint8>,Size,Pointer<Uint8>,Size,Pointer<Uint8>,Size,Pointer<Uint8>,Size),
+      int Function(Pointer<Uint8>,int,Pointer<Uint8>,int,Pointer<Uint8>,int,Pointer<Uint8>,int,Pointer<Uint8>,int,Pointer<Uint8>,int)
+    >('atomdb_restore_encrypted');
+    final bytes=<List<int>>[utf8.encode(source),utf8.encode(destination),archivePassword,archiveKey??const [],databasePassword,databaseKey??const []];
+    final pointers=<Pointer<Uint8>>[];
+    try{
+      for(final b in bytes){pointers.add(_copy(b));}
+      _ok(restore(pointers[0],bytes[0].length,pointers[1],bytes[1].length,pointers[2],bytes[2].length,pointers[3],bytes[3].length,pointers[4],bytes[4].length,pointers[5],bytes[5].length));
+    }finally{for(var i=0;i<pointers.length;i++){_wipeFree(pointers[i],bytes[i].length);}}
   }
 
   AtomDatabase open(
@@ -466,6 +485,21 @@ final class AtomDatabase {
       _handle = 0;
     });
   }
+
+  /// Consistent authenticated archive from this relational database.
+  void backup(String destination,{required Uint8List password,Uint8List? key}) => _call((){
+    if(!relational)throw StateError('Relational database required');
+    final backup=_lib._native.lookupFunction<
+      Int32 Function(Uint64,Pointer<Uint8>,Size,Pointer<Uint8>,Size,Pointer<Uint8>,Size),
+      int Function(int,Pointer<Uint8>,int,Pointer<Uint8>,int,Pointer<Uint8>,int)
+    >('atomdb_rel_backup');
+    final bytes=<List<int>>[utf8.encode(destination),password,key??const []];
+    final pointers=<Pointer<Uint8>>[];
+    try{
+      for(final b in bytes){pointers.add(_copy(b));}
+      _lib._ok(backup(_handle,pointers[0],bytes[0].length,pointers[1],bytes[1].length,pointers[2],bytes[2].length));
+    }finally{for(var i=0;i<pointers.length;i++){_wipeFree(pointers[i],bytes[i].length);}}
+  });
 
   void put(BigInt key, Uint8List bytes) => _call(() {
     if (bytes.length > 16 * 1024 * 1024)
@@ -574,6 +608,7 @@ final class AtomDatabase {
     String sql, {
     List<Object?> params = const [],
     bool Function(AtomEvent)? visit,
+    bool readOnly = false,
   }) => _call(() {
     final text = utf8.encode(sql);
     if (text.length > 1024 * 1024 || params.length > 100000)
@@ -682,7 +717,13 @@ final class AtomDatabase {
           }
         }, exceptionalReturn: 1);
       }
-      final status = _lib._sql(
+      final execute = readOnly
+          ? _lib._native.lookupFunction<
+              Int32 Function(Uint64,Pointer<Uint8>,Size,Pointer<_Value>,Size,Uint64,Pointer<NativeFunction<_SqlCb>>,Pointer<Void>),
+              int Function(int,Pointer<Uint8>,int,Pointer<_Value>,int,int,Pointer<NativeFunction<_SqlCb>>,Pointer<Void>)
+            >('atomdb_sql_read_only')
+          : _lib._sql;
+      final status = execute(
         _handle,
         p,
         text.length,

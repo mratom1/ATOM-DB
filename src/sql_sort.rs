@@ -15,7 +15,7 @@ const FRAME_OVERHEAD:u64=21;
 #[derive(Debug)]
 pub(super) struct SortQuery{
     pub table:String,pub projection:Vec<String>,pub filter:Option<Filter>,pub distinct:bool,
-    pub order:Option<(String,bool)>,pub limit:Option<u64>,
+    pub order:Option<(String,bool)>,pub limit:Option<u64>,pub offset:u64,
 }
 struct Checked{indices:Vec<Option<usize>>,names:Vec<String>,order:Order}
 #[derive(Clone,Copy)]
@@ -239,9 +239,13 @@ impl Sorter{
         for row in self.rows.drain(..){writer.row(spill,&row)?;}
         self.runs.push(writer.finish(spill)?);self.bytes=0;Ok(())
     }
-    fn finish(mut self,mut visit:impl FnMut(SortRow)->Result<()>)->Result<()>{
+    fn finish(self,mut visit:impl FnMut(SortRow)->Result<()>)->Result<()>{
+        self.finish_controlled(&mut QueryControl::default(),|row,_|visit(row))
+    }
+    fn finish_controlled(mut self,control:&mut QueryControl,mut visit:impl FnMut(SortRow,&mut QueryControl)->Result<()>)->Result<()>{
+        control.check()?;
         if self.runs.is_empty(){
-            self.rows.sort_unstable_by(|a,b|self.order.compare(a,b));if self.distinct{self.rows.dedup_by(|a,b|compare_values(&a.values,&b.values)==Ordering::Equal);}for row in self.rows{visit(row)?;}return Ok(());
+            self.rows.sort_unstable_by(|a,b|self.order.compare(a,b));if self.distinct{self.rows.dedup_by(|a,b|compare_values(&a.values,&b.values)==Ordering::Equal);}for row in self.rows{control.charge()?;visit(row,control)?;}return Ok(());
         }
         self.flush()?;
         let spill=self.spill.as_mut().unwrap();
@@ -257,6 +261,7 @@ impl Sorter{
                 let key=Zeroizing::new(*spill.key);
                 let mut previous:Option<Vec<Value>>=None;
                 merge(&group,&key,self.order,|row|{
+                    control.charge()?;
                     if self.distinct{
                         if previous.as_ref().is_some_and(|p|compare_values(p,&row.values)==Ordering::Equal){return Ok(());}
                         previous=Some(row.values.clone());
@@ -267,7 +272,7 @@ impl Sorter{
                 for run in group{spill.remove(run)?;}
             }
         }
-        merge(&self.runs,&spill.key,self.order,&mut visit)?;
+        merge(&self.runs,&spill.key,self.order,|row|{control.charge()?;visit(row,control)})?;
         for run in self.runs{spill.remove(run)?;}
         Ok(())
     }
@@ -287,23 +292,25 @@ impl IndexPairSorter{
         })
     }
 }
-pub(super) fn explain(tx:&mut RelTx<'_>,q:SortQuery,out:&mut impl FnMut(Event)->Result<()>)->Result<()>{
+pub(super) fn explain(tx:&mut RelTx<'_>,q:&SortQuery,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
     let t=tx.table(&q.table)?;check(&q,&t.schema)?;
     let plan=choose_plan(&t,&q.filter,false,false)?;
     out(Event::Columns(vec!["plan".into()]))?;
     out(Event::Row(vec![Value::Text(format!("BOUNDED EXTERNAL{} SORT (ENCRYPTED SPILL) -> {}",if q.distinct{" DISTINCT"}else{""},plan_label(&plan)))]))
 }
-pub(super) fn execute(tx:&mut RelTx<'_>,q:SortQuery,out:&mut impl FnMut(Event)->Result<()>)->Result<()>{
+pub(super) fn execute(tx:&mut RelTx<'_>,q:SortQuery,control:&mut QueryControl,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
     let t=tx.table(&q.table)?;let checked=check(&q,&t.schema)?;
     let plan=choose_plan(&t,&q.filter,false,false)?;
     out(Event::Columns(checked.names))?;
     if q.limit==Some(0){return Ok(());}
     let mut sorter=Sorter::new(checked.order,RUN_BYTES,DISK_BYTES).with_distinct(q.distinct);
     let mut visit=|row:Row|->Result<bool>{
+        control.charge()?;
         if predicate(&t.schema,&row,&q.filter)?{sorter.push(project(row,&checked.indices)?)?;}Ok(true)
     };
     match plan{
         Plan::Primary(id)=>{if let Some(r)=tx.get(&q.table,id)?{visit(r)?;}},
+        Plan::PrimaryRange(range)=>{if let Some((lo,hi))=range{tx.scan(&q.table,lo,hi,&mut visit)?;}},
         Plan::UniqueEq(_,column,value)=>{if let Some(r)=tx.lookup_unique(&q.table,&column,&value)?{visit(r)?;}},
         Plan::UniqueRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_unique_encoded(&q.table,&column,lo,hi,&mut visit)?;}},
         Plan::PostingEq(_,column,key)=>{if let Some(k)=key{tx.scan_posting_encoded(&q.table,&column,k,k,&mut visit)?;}},
@@ -315,12 +322,13 @@ pub(super) fn execute(tx:&mut RelTx<'_>,q:SortQuery,out:&mut impl FnMut(Event)->
         Plan::Scan=>tx.scan(&q.table,0,u64::MAX,&mut visit)?,
         Plan::MetadataCount=>return Err(Error::Corrupt("unexpected sort metadata plan")),
     }
-    let mut previous:Option<Vec<Value>>=None;let mut emitted=0u64;
-    sorter.finish(|row|{
+    let mut previous:Option<Vec<Value>>=None;let mut emitted=0u64;let mut skip=q.offset;
+    sorter.finish_controlled(control,|row,_|{
         // Continue authenticating every run even after LIMIT, without outputting extra rows.
         if q.limit.is_some_and(|n|emitted>=n){return Ok(());}
         if q.distinct&&previous.as_ref().is_some_and(|p|compare_values(p,&row.values)==Ordering::Equal){return Ok(());}
         if q.distinct{previous=Some(row.values.clone());}
+        if skip>0{skip-=1;return Ok(());}
         out(Event::Row(row.values))?;
         emitted=emitted.checked_add(1).ok_or(Error::Invalid("sort result count overflow"))?;Ok(())
     })

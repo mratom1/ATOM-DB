@@ -41,6 +41,13 @@ size_t atomdb_last_error(uint8_t *out,size_t capacity);
  * optional exact 32-byte key; plaintext requires empty password/key. */
 int32_t atomdb_open(const uint8_t *path,size_t path_len,uint32_t flags,uint32_t page_size,
  const uint8_t *password,size_t password_len,const uint8_t *key,size_t key_len,atomdb_handle *out);
+/* Consistent authenticated archive; restore verifies before publishing a new
+ * encrypted database. Existing destinations never overwritten. */
+int32_t atomdb_rel_backup(atomdb_handle handle,const uint8_t *path,size_t path_len,
+ const uint8_t *password,size_t password_len,const uint8_t *key,size_t key_len);
+int32_t atomdb_restore_encrypted(const uint8_t *source,size_t source_len,const uint8_t *dest,size_t dest_len,
+ const uint8_t *archive_password,size_t archive_password_len,const uint8_t *archive_key,size_t archive_key_len,
+ const uint8_t *db_password,size_t db_password_len,const uint8_t *db_key,size_t db_key_len);
 int32_t atomdb_close(atomdb_handle handle);
 int32_t atomdb_raw_put(atomdb_handle handle,uint64_t key,const uint8_t *bytes,size_t len);
 int32_t atomdb_raw_get(atomdb_handle handle,uint64_t key,atomdb_raw_callback callback,void *user);
@@ -73,6 +80,12 @@ int32_t atomdb_sql_v2(atomdb_handle handle,const uint8_t *sql_text,size_t sql_le
 int32_t atomdb_sql_with_types(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
  const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,
  atomdb_sql_callback callback,void *user);
+/* Single parsed read-only query; rejects writes and scripts before execution.
+ * API restriction only; plaintext files themselves do not have owner proof. */
+int32_t atomdb_sql_read_only(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
+ const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,
+ atomdb_sql_callback callback,void *user);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,4 +1,5 @@
 use atomdb::ffi::*;
+use atomdb::relational::Value;
 use std::{ffi::c_void, ptr, slice};
 fn open(p:&str,flags:u32,pw:&[u8],key:&[u8])->(i32,u64){
  let mut h=0;
@@ -191,4 +192,31 @@ fn json_type_mask_exact_utf8_and_malformed_binding(){
  let q="INSERT INTO t VALUES(2,?)";
  for raw in [b"[1,]".as_slice(),b"\xff",b"01"]{v.bytes=raw.as_ptr();v.len=raw.len();assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),&v,1,SUPPORTED_TYPES,None,ptr::null_mut())},INVALID);}
  let(mut tables,mut rows)=(0,0);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut rows)},OK);assert_eq!((tables,rows),(1,1));assert_eq!(atomdb_close(h),OK);
+}
+
+#[test]
+fn studio_native_backup_restore_new_destination_and_exact_rows(){
+ let d=tempfile::tempdir().unwrap();let source=d.path().join("source.atomdb");let archive=d.path().join("archive.atomenc");let dest=d.path().join("restore.atomdb");
+ let (rc,h)=open(source.to_str().unwrap(),CREATE|RELATIONAL|ENCRYPTED,b"source",b"");assert_eq!(rc,OK);
+ assert_eq!(sql(h,"CREATE TABLE t(id UNSIGNED PRIMARY KEY AUTOINCREMENT,v TEXT); INSERT INTO t(v) VALUES('one'),('two'); DELETE FROM t WHERE id=2",&[],None,ptr::null_mut()),OK);
+ let a=archive.to_str().unwrap();let b=dest.to_str().unwrap();
+ assert_eq!(unsafe{atomdb_rel_backup(h,a.as_ptr(),a.len(),b"archive".as_ptr(),7,ptr::null(),0)},OK);
+ assert_ne!(unsafe{atomdb_rel_backup(h,a.as_ptr(),a.len(),b"archive".as_ptr(),7,ptr::null(),0)},OK);
+ assert_ne!(unsafe{atomdb_restore_encrypted(a.as_ptr(),a.len(),b.as_ptr(),b.len(),b"wrong".as_ptr(),5,ptr::null(),0,b"restored".as_ptr(),8,ptr::null(),0)},OK);assert!(!dest.exists());
+ assert_eq!(unsafe{atomdb_restore_encrypted(a.as_ptr(),a.len(),b.as_ptr(),b.len(),b"archive".as_ptr(),7,ptr::null(),0,b"restored".as_ptr(),8,ptr::null(),0)},OK);
+ assert_ne!(unsafe{atomdb_restore_encrypted(a.as_ptr(),a.len(),b.as_ptr(),b.len(),b"archive".as_ptr(),7,ptr::null(),0,b"restored".as_ptr(),8,ptr::null(),0)},OK);
+ assert_eq!(atomdb_close(h),OK);let mut restored=atomdb::relational::RelDb::open_encrypted(dest,b"restored",None).unwrap();
+ assert_eq!(restored.check().unwrap(),(1,1));assert_eq!(restored.table("t").unwrap().auto_high_water,Some(2));
+ let mut tx=restored.transaction().unwrap();assert_eq!(tx.insert_auto("t",vec![Some(Value::Text("three".into()))]).unwrap(),3);tx.commit().unwrap();
+}
+
+#[test]
+fn native_read_only_gate_rejects_writes_scripts_and_owner_plaintext_bypass(){
+ let d=tempfile::tempdir().unwrap();let p=d.path().join("plain.atomdb");
+ let(rc,h)=open(p.to_str().unwrap(),CREATE|RELATIONAL,b"",b"");assert_eq!(rc,OK);
+ assert_eq!(sql(h,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,v TEXT); INSERT INTO t VALUES(1,'first')",&[],None,ptr::null_mut()),OK);
+ let ro=|q:&str|unsafe{atomdb_sql_read_only(h,q.as_ptr(),q.len(),ptr::null(),0,SUPPORTED_TYPES,None,ptr::null_mut())};
+ for q in ["SHOW TABLES","DESCRIBE t","SELECT v FROM t","EXPLAIN ANALYZE SELECT id FROM t"]{assert_eq!(ro(q),OK,"{q}");}
+ for q in ["INSERT INTO t VALUES(2,'no')","UPDATE t SET v='no' WHERE id=1","DELETE FROM t WHERE id=1","DROP TABLE t","ALTER TABLE t ADD COLUMN n INTEGER","SELECT id FROM t; DELETE FROM t WHERE id=1"]{assert_eq!(ro(q),INVALID,"{q}");}
+ let(mut tables,mut records)=(0,0);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!((tables,records),(1,1));assert_eq!(atomdb_close(h),OK);
 }

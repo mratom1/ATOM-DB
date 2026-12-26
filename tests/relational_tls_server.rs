@@ -24,7 +24,8 @@ struct Fixture{_dir:tempfile::TempDir,ca:PathBuf,audit:PathBuf,db:SharedRelDb,ad
 impl Fixture{
     fn new()->Self{Self::setup(false)}
     fn setup(fk:bool)->Self{Self::setup_with_auto(fk,false)}
-    fn setup_with_auto(fk:bool,auto:bool)->Self{
+    fn setup_with_auto(fk:bool,auto:bool)->Self{Self::setup_with_work(fk,auto,None)}
+    fn setup_with_work(fk:bool,auto:bool,work:Option<u64>)->Self{
         let d=tempfile::tempdir().unwrap();let (ca,crt,key)=certs(d.path());
         let mut local=RelDb::create_encrypted(d.path().join("data.atomdb"),4096,b"fixture storage",None).unwrap();
         sql::execute_script(&mut local,"CREATE TABLE public_data (id UNSIGNED PRIMARY KEY, word TEXT, n INTEGER DEFAULT 0 CHECK(n>=-100), raw BLOB); CREATE TABLE private_data (id UNSIGNED PRIMARY KEY, word TEXT); INSERT INTO public_data VALUES(0,'မြန်မာ',-4,x'00ff'),(18446744073709551615,'😀',7,x'01'); INSERT INTO private_data VALUES(1,'private fixture'); CREATE INDEX ix_word ON public_data(word); CREATE INDEX ix_n_one ON public_data(n) WHERE n=1;",|_|Ok(())).unwrap();
@@ -50,7 +51,7 @@ impl Fixture{
         let text=fs::read_to_string(&store).unwrap();assert!(text.starts_with("ATOMDB-AUTH2"));assert!(text.contains(if auto{"\tids_source,public_data\n"}else{"\tpublic_data\n"}));
         assert!(!text.contains(std::str::from_utf8(READ).unwrap()));
         let audit=d.path().join("audit");let mut opts=Options::default();
-        opts.attempts_per_window=100;opts.max_connections=8;opts.max_value_bytes=4096;opts.max_query_rows=100;opts.max_query_bytes=8192;
+        opts.attempts_per_window=100;opts.max_connections=8;opts.max_value_bytes=4096;opts.max_query_rows=100;opts.max_query_bytes=8192;if let Some(n)=work{opts.max_query_work=n;}
         let mut invalid=Users::new().unwrap();invalid.add_relational("missing",Role::ReadOnly,READ,&["absent".into()]).unwrap();
         assert!(Server::bind_relational("127.0.0.1:0".parse().unwrap(),db.clone(),invalid,server::tls_config_relational(&crt,&key).unwrap(),d.path().join("bad-audit"),opts.clone()).is_err());
         let s=Server::bind_relational("127.0.0.1:0".parse().unwrap(),db.clone(),Users::load(&store).unwrap(),server::tls_config_relational(&crt,&key).unwrap(),&audit,opts).unwrap();
@@ -356,4 +357,32 @@ fn actual_remote_auto_ids_preserve_atomicity_and_acl(){
  denied(&mut writer,"CREATE TABLE extra(id UNSIGNED PRIMARY KEY AUTOINCREMENT,v TEXT)",&[]);
  invalid(&mut writer,"INSERT INTO public_data(word) VALUES('no explicit id')",&[]);
  drop(reader);drop(writer);drop(other);f.shutdown();
+}
+
+#[test]
+fn actual_tls_primary_keyset_offset_and_analyze_denial(){
+ let mut f=Fixture::new();let mut reader=f.client("reader",READ);
+ let(s,e)=execute(&mut reader,"SELECT id FROM public_data WHERE id>=? ORDER BY id LIMIT ? OFFSET ?",&[Value::Unsigned(9),Value::Unsigned(2),Value::Unsigned(1)]);
+ assert_eq!(s,server::OK);assert_eq!(e.iter().filter(|x|x.kind==remote_sql::ROW).map(|x|x.values[0].clone()).collect::<Vec<_>>(),vec![Value::Unsigned(10),Value::Unsigned(11)]);
+ denied(&mut reader,"SELECT id FROM private_data WHERE id>0 LIMIT 1 OFFSET 1",&[]);
+ denied(&mut reader,"EXPLAIN ANALYZE SELECT id FROM public_data WHERE id>0 LIMIT 1",&[]);
+ drop(reader);f.shutdown();
+}
+
+#[test]
+fn actual_tls_work_budget_before_first_row_and_atomic_dml(){
+ let mut f=Fixture::setup_with_work(false,true,Some(2));
+ let mut reader=f.client("reader",READ);let mut writer=f.client("writer",WRITE);
+ let(status,events)=execute(&mut reader,"SELECT id FROM public_data WHERE n=-99",&[]);
+ assert_eq!(status,remote_sql::LIMIT_REPLY);assert!(events.iter().all(|e|e.kind!=remote_sql::ROW));
+ let(status,events)=execute(&mut writer,"INSERT INTO ids_source(v) VALUES('two'),('three'),('four')",&[]);
+ assert_eq!(status,remote_sql::LIMIT_REPLY);assert!(events.is_empty());
+ assert_eq!(execute(&mut writer,"INSERT INTO ids_source(v) VALUES('after rollback')",&[]).0,server::OK);
+ let(status,events)=execute(&mut reader,"SELECT id FROM ids_source WHERE v='after rollback'",&[]);
+ assert_eq!(status,server::OK);assert_eq!(events.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Unsigned(2)]);
+ let(status,events)=execute(&mut reader,"SELECT id FROM public_data ORDER BY id LIMIT 1 OFFSET 10",&[]);
+ assert_eq!(status,remote_sql::LIMIT_REPLY);assert!(events.iter().all(|e|e.kind!=remote_sql::ROW));
+ let(status,events)=execute(&mut reader,"SELECT id FROM public_data WHERE id>=100 ORDER BY id LIMIT 1",&[]);
+ assert_eq!(status,server::OK);assert_eq!(events.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Unsigned(100)]);
+ drop(reader);drop(writer);f.shutdown();
 }

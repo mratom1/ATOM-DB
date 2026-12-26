@@ -10,7 +10,7 @@ pub(super) struct Qualified{pub table:String,pub column:String}
 #[derive(Debug)]
 pub(super) struct Join{
     pub left:String,pub right:String,pub left_key:String,pub names:Vec<String>,
-    pub filter:Option<(String,Filter)>,pub limit:Option<u64>,
+    pub filter:Option<(String,Filter)>,pub limit:Option<u64>,pub offset:u64,
 }
 #[derive(Clone,Copy)]
 struct Col{index:Option<usize>,ty:Type}
@@ -66,17 +66,17 @@ fn row_bytes(row:&Row)->Result<usize>{
         n.checked_add(payload).ok_or(Error::Invalid("JOIN row size overflow"))
     })
 }
-pub(super) fn explain(tx:&mut RelTx<'_>,j:Join,out:&mut impl FnMut(Event)->Result<()>)->Result<()>{
+pub(super) fn explain(tx:&mut RelTx<'_>,j:&Join,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
     let l=tx.table(&j.left)?;let r=tx.table(&j.right)?;check(&j,&l.schema,&r.schema)?;
     out(Event::Columns(vec!["plan".into()]))?;
     out(Event::Row(vec![Value::Text(format!("BOUNDED INNER NESTED LOOP: LEFT B+ RANGE SCAN {} -> RIGHT PRIMARY B+ TREE LOOKUP {} (BOUNDED QUERY CACHE)",j.left,j.right))]))
 }
-pub(super) fn execute(tx:&mut RelTx<'_>,j:Join,out:&mut impl FnMut(Event)->Result<()>)->Result<()>{
+pub(super) fn execute(tx:&mut RelTx<'_>,j:Join,control:&mut QueryControl,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
     let l=tx.table(&j.left)?;let r=tx.table(&j.right)?;
     let checked=check(&j,&l.schema,&r.schema)?;
     out(Event::Columns(checked.names.clone()))?;
     if j.limit==Some(0){return Ok(());}
-    let mut start=Some(0u64);let mut emitted=0u64;
+    let mut start=Some(0u64);let mut emitted=0u64;let mut skip=j.offset;
     // Right table is immutable during this single query/transaction.
     // Cache only exact fetched rows/misses, never across statements.
     let mut right_cache:std::collections::BTreeMap<u64,Option<Row>>=std::collections::BTreeMap::new();
@@ -84,6 +84,7 @@ pub(super) fn execute(tx:&mut RelTx<'_>,j:Join,out:&mut impl FnMut(Event)->Resul
     while let Some(lo)=start{
         let mut next=None;let mut batch=Vec::with_capacity(MAX_BATCH_ROWS);let mut bytes=0usize;
         tx.scan(&j.left,lo,u64::MAX,|row|{
+            control.charge()?;
             if !predicate(&l.schema,&row,&checked.left_filter)?||checked.key.key(&row)?.is_none(){return Ok(true);}
             let n=row_bytes(&row)?;
             if n>MAX_BATCH_BYTES{return Err(Error::Invalid("JOIN left row exceeds batch memory limit"));}
@@ -96,6 +97,7 @@ pub(super) fn execute(tx:&mut RelTx<'_>,j:Join,out:&mut impl FnMut(Event)->Resul
             Ok(true)
         })?;
         for row in batch{
+            control.charge()?;
             let key=checked.key.key(&row)?.ok_or(Error::Corrupt("JOIN batch key missing"))?;
             let fetched;
             let right=if right_cache.contains_key(&key){
@@ -110,6 +112,7 @@ pub(super) fn execute(tx:&mut RelTx<'_>,j:Join,out:&mut impl FnMut(Event)->Resul
             };
             let Some(right)=right else{continue;};
             if !predicate(&r.schema,right,&checked.right_filter)?{continue;}
+            if skip>0{skip-=1;continue;}
             let projected_bytes=checked.projections.iter().try_fold(64usize,|n,(left,c)|{
                 n.checked_add(64).and_then(|n|n.checked_add(c.payload(if *left{&row}else{right}))).ok_or(Error::Invalid("JOIN result size overflow"))
             })?;

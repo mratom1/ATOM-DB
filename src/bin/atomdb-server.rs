@@ -51,6 +51,8 @@ fn main_run(a:&[String])->Result<()>{
             let mut options=Options::default();let mut db_key=None;let mut flags=a.iter().skip(9);
             while let Some(flag)=flags.next(){match flag.as_str(){
                 "--allow-remote"=>options.allow_remote=true,
+                "--query-timeout-ms"=>options.query_timeout=Duration::from_millis(flags.next().ok_or(Error::Invalid("missing query timeout"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query timeout"))?),
+                "--max-query-work"=>options.max_query_work=flags.next().ok_or(Error::Invalid("missing query work budget"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query work budget"))?,
                 "--db-key-file"=>db_key=Some(key_file(flags.next().ok_or(Error::Invalid("missing database key file"))?)?),
                 _=>return Err(Error::Invalid("unknown server option")),
             }}

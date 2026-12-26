@@ -1104,6 +1104,16 @@ impl RelTx<'_> {
     pub fn table(&mut self, name: &str) -> Result<TableInfo> {
         self.find(name)
     }
+    /// Stream descriptors in persistent table-ID order from this transaction.
+    pub fn list_tables(&mut self,mut f:impl FnMut(&TableInfo)->Result<bool>)->Result<()>{
+        self.ensure()?;self.tx.flush_staged()?;let m=self.tx.m;
+        if m.root!=0{self.tx.db.walk(m.root,m.pages,0,1,u64::MAX,&mut |id,raw|f(&cat_decode(id,raw,m.root,m.pages)?))?;}Ok(())
+    }
+    /// Committed physical statistics; intentionally not an estimate of uncommitted writes.
+    pub fn committed_stats(&self)->Result<crate::Stats>{
+        self.ensure()?;let mut stats=self.tx.db.stats()?;
+        stats.record_count=stats.record_count.checked_sub(u64::from(*self.history_present)).ok_or(Error::Corrupt("catalog count"))?;Ok(stats)
+    }
     pub fn scan(
         &mut self,
         name: &str,

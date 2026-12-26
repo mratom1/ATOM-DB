@@ -14,7 +14,7 @@ pub(super) struct Having{pub expression:Projection,pub cmp:Option<Comparison>,pu
 #[derive(Debug)]
 pub(super) struct Analytics{
     pub table:String,pub projections:Vec<Projection>,pub filter:Option<Filter>,pub group:Option<String>,
-    pub having:Option<Having>,pub order:Option<(String,bool)>,pub limit:Option<u64>,
+    pub having:Option<Having>,pub order:Option<(String,bool)>,pub limit:Option<u64>,pub offset:u64,
 }
 #[derive(Clone,Copy)]
 struct ColumnRef{index:Option<usize>,ty:Type}
@@ -168,21 +168,22 @@ fn have(row:&[Value],c:&Checked)->bool{
 fn output_row(key:&Value,states:&[State],c:&Checked)->Result<Vec<Value>>{
     c.outputs.iter().map(|p|match p{Output::Group=>Ok(key.clone()),Output::Agg(i)=>states[*i].finish(c.specs[*i])}).collect()
 }
-pub(super) fn explain(tx:&mut RelTx<'_>,a:Analytics,out:&mut impl FnMut(Event)->Result<()>)->Result<()>{
+pub(super) fn explain(tx:&mut RelTx<'_>,a:&Analytics,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
     let t=tx.table(&a.table)?;check(&a,&t.schema)?;
     let plan=choose_plan(&t,&a.filter,false,false)?;
     out(Event::Columns(vec!["plan".into()]))?;
     let stage=if a.group.is_some(){"BOUNDED B-TREE GROUP AGGREGATE"}else{"STREAMING AGGREGATE"};
     out(Event::Row(vec![Value::Text(format!("{stage} -> {}",plan_label(&plan)))]))
 }
-pub(super) fn execute(tx:&mut RelTx<'_>,a:Analytics,out:&mut impl FnMut(Event)->Result<()>)->Result<()>{
+pub(super) fn execute(tx:&mut RelTx<'_>,a:Analytics,control:&mut QueryControl,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
     let t=tx.table(&a.table)?;let schema=&t.schema;
     let c=check(&a,schema)?;let plan=choose_plan(&t,&a.filter,false,false)?;
     let mut groups:BTreeMap<Key,Vec<State>>=BTreeMap::new();let mut bytes=0;
     let mut sole=if c.group.is_none(){state_new(c.specs.len(),&mut bytes,0)?}else{vec![]};
     out(Event::Columns(c.names.clone()))?;
-    if a.limit==Some(0){return Ok(());}
+    if a.limit==Some(0)||c.group.is_none()&&a.offset>0{return Ok(());}
     let mut visit=|row:Row|->Result<bool>{
+        control.charge()?;
         if !predicate(schema,&row,&a.filter)?{return Ok(true);}
         let id=Value::Unsigned(row.id);
         let states=if let Some(col)=c.group{
@@ -201,6 +202,7 @@ pub(super) fn execute(tx:&mut RelTx<'_>,a:Analytics,out:&mut impl FnMut(Event)->
     };
     match plan{
         Plan::Primary(id)=>{if let Some(r)=tx.get(&a.table,id)?{visit(r)?;}},
+        Plan::PrimaryRange(range)=>{if let Some((lo,hi))=range{tx.scan(&a.table,lo,hi,&mut visit)?;}},
         Plan::UniqueEq(_,column,value)=>{if let Some(r)=tx.lookup_unique(&a.table,&column,&value)?{visit(r)?;}},
         Plan::UniqueRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_unique_encoded(&a.table,&column,lo,hi,&mut visit)?;}},
         Plan::PostingEq(_,column,key)=>{if let Some(k)=key{tx.scan_posting_encoded(&a.table,&column,k,k,&mut visit)?;}},
@@ -213,12 +215,14 @@ pub(super) fn execute(tx:&mut RelTx<'_>,a:Analytics,out:&mut impl FnMut(Event)->
         Plan::MetadataCount=>return Err(Error::Corrupt("unexpected metadata aggregate plan")),
     }
     if c.group.is_none(){
+        control.check()?;
         let row=output_row(&Value::Null,&sole,&c)?;if have(&row,&c){out(Event::Row(row))?;}return Ok(());
     }
-    let mut emitted=0u64;
+    let mut emitted=0u64;let mut skip=a.offset;
     let mut emit=|key:Key,states:Vec<State>|->Result<bool>{
+        control.check()?;
         let row=output_row(&key.0,&states,&c)?;
-        if have(&row,&c){out(Event::Row(row))?;emitted+=1;}
+        if have(&row,&c){if skip>0{skip-=1;}else{out(Event::Row(row))?;emitted=emitted.checked_add(1).ok_or(Error::Invalid("aggregate output count overflow"))?;}}
         Ok(a.limit.is_none_or(|n|emitted<n))
     };
     if c.descending{for (key,states) in groups.into_iter().rev(){if !emit(key,states)?{break;}}}

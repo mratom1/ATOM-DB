@@ -154,12 +154,12 @@ impl SharedRelDb{
         }))
     }
     #[cfg(feature="server")]
-    pub(crate) fn prepared_authorized(&self,text:&str,params:&[Value],
+    pub(crate) fn prepared_authorized(&self,text:&str,params:&[Value],control:&mut crate::sql::QueryControl,
         authorize:impl FnMut(&str,u64,bool)->Result<()>,
         visit:impl FnMut(crate::sql::Event)->Result<()>,
     )->Result<()>{
         let statement=crate::sql::PreparedStatement::prepare(text)?;
-        locked(&self.owner,|db|statement.execute_authorized(db,params,authorize,visit))
+        locked(&self.owner,|db|statement.execute_authorized(db,params,control,authorize,visit))
     }
     pub fn get(&self,table:&str,key:u64)->Result<Option<Row>>{self.snapshot()?.get(table,key)}
     pub fn stats(&self)->Result<Stats>{locked(&self.owner,|db|db.stats())}

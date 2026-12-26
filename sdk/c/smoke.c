@@ -86,6 +86,16 @@ int main(int argc,char **argv){
  ok(atomdb_check(h,&t,&r)); assert(t==1&&r==1);
  ok(atomdb_sql(h,B("CREATE TABLE auto_rows(id UNSIGNED PRIMARY KEY AUTOINCREMENT,v TEXT); INSERT INTO auto_rows(v) VALUES('one'),('two'); DELETE FROM auto_rows WHERE id=2; INSERT INTO auto_rows(v) VALUES('three')"),NULL,0,NULL,NULL));
  ok(atomdb_sql(h,B("SELECT id FROM auto_rows WHERE v='three'"),NULL,0,auto_cb,NULL));assert(auto_rows==1);
+ ok(atomdb_sql_read_only(h,B("SHOW TABLES"),NULL,0,ATOMDB_JSON_TYPES,NULL,NULL));
+ assert(atomdb_sql_read_only(h,B("DELETE FROM auto_rows WHERE id=3"),NULL,0,ATOMDB_JSON_TYPES,NULL,NULL)==ATOMDB_INVALID);
+ char archive[4096],restored[4096];
+ int an=snprintf(archive,sizeof archive,"%s.backup",argv[2]),rn=snprintf(restored,sizeof restored,"%s.restore",argv[2]);
+ assert(an>0&&rn>0&&(size_t)an<sizeof archive&&(size_t)rn<sizeof restored);
+ ok(atomdb_rel_backup(h,(const uint8_t*)archive,(size_t)an,B("archive-fixture"),NULL,0));
+ assert(atomdb_restore_encrypted((const uint8_t*)archive,(size_t)an,(const uint8_t*)restored,(size_t)rn,B("wrong"),NULL,0,B("restore-fixture"),NULL,0)!=ATOMDB_OK);
+ ok(atomdb_restore_encrypted((const uint8_t*)archive,(size_t)an,(const uint8_t*)restored,(size_t)rn,B("archive-fixture"),NULL,0,B("restore-fixture"),NULL,0));
+ ok(atomdb_check(h,&t,&r));assert(t==2&&r==3);ok(atomdb_close(h));
+ ok(atomdb_open((const uint8_t*)restored,(size_t)rn,ATOMDB_RELATIONAL|ATOMDB_ENCRYPTED,0,B("restore-fixture"),NULL,0,&h));
  ok(atomdb_check(h,&t,&r));assert(t==2&&r==3);ok(atomdb_close(h));
  puts("C ABI smoke passed");return 0;
 }

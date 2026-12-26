@@ -225,12 +225,14 @@ pub struct Options{
     pub max_audit_bytes:u64,
     pub max_query_rows:u32,
     pub max_query_bytes:u32,
+    pub query_timeout:Duration,
+    pub max_query_work:u64,
     pub allow_remote:bool,
 }
 impl Default for Options{fn default()->Self{Self{
     max_connections:8,max_auth_inflight:2,max_value_bytes:1024*1024,
     attempts_per_window:5,auth_window:Duration::from_secs(60),io_timeout:Duration::from_secs(5),
-    max_audit_bytes:16*1024*1024,max_query_rows:1000,max_query_bytes:4*1024*1024,allow_remote:false,
+    max_audit_bytes:16*1024*1024,max_query_rows:1000,max_query_bytes:4*1024*1024,query_timeout:Duration::from_secs(30),max_query_work:10_000_000,allow_remote:false,
 }}}
 impl Options{
     fn validate(&self)->Result<()>{
@@ -239,7 +241,7 @@ impl Options{
             !(1..=1000).contains(&self.attempts_per_window)||self.auth_window<Duration::from_secs(1)||self.auth_window>Duration::from_secs(3600)||
             self.io_timeout<Duration::from_millis(100)||self.io_timeout>Duration::from_secs(60)||
             !(1024..=1024*1024*1024).contains(&self.max_audit_bytes)||
-            !(1..=10000).contains(&self.max_query_rows)||!(128..=16*1024*1024).contains(&self.max_query_bytes){
+            !(1..=10000).contains(&self.max_query_rows)||!(128..=16*1024*1024).contains(&self.max_query_bytes)||self.query_timeout.is_zero()||self.query_timeout>Duration::from_secs(86400)||self.max_query_work==0{
             return Err(Error::Invalid("server resource options outside bounds"));
         }
         Ok(())
@@ -476,9 +478,10 @@ impl State{
             Ok(q) if q.rows<=self.options.max_query_rows&&q.bytes<=self.options.max_query_bytes=>q,
             _=>{self.audit.log(peer,name,"sql","invalid")?;stream.sock.reset();reply(stream,INVALID,&[])?;return Ok(());}
         };
-        let deadline=Instant::now()+self.options.io_timeout;
+        let deadline=Instant::now()+self.options.query_timeout;
+        let mut control=crate::sql::QueryControl::new(Some(self.options.query_timeout),Some(self.options.max_query_work),None)?;
         let mut rows=0u32;let mut total=0u32;
-        let result=db.prepared_authorized(&query.sql,&query.params,|_,id,write|{
+        let result=db.prepared_authorized(&query.sql,&query.params,&mut control,|_,id,write|{
             if principal.role!=Role::Admin&&(!principal.ids.contains(&id)||write&&principal.role!=Role::Writer){
                 return Err(Error::Invalid("remote table access denied"));
             }
@@ -502,7 +505,7 @@ impl State{
         let status=match result{
             Ok(())=>OK,
             Err(Error::Invalid("remote table access denied"|"remote SQL statement denied"))=>DENIED,
-            Err(Error::Invalid("remote result budget exceeded"))=>remote_sql::LIMIT_REPLY,
+            Err(Error::Invalid("remote result budget exceeded"|"query work budget exceeded"|"query deadline exceeded"|"query cancelled"))=>remote_sql::LIMIT_REPLY,
             Err(Error::Invalid(_))=>INVALID,
             Err(Error::Io(e))=>{let _=self.audit.log(peer,name,"sql","connection_or_io_error");return Err(e.into());},
             Err(_)=>SERVER_ERROR,

@@ -179,6 +179,13 @@ enum Stmt {
     DropTable(String),
     RebuildIndex(String),
     Explain(Box<Stmt>),
+    ExplainAnalyze(Box<Stmt>),
+    ShowTables(Option<u64>,u64),
+    Describe(String),
+    ShowIndexes(String),
+    ShowChecks(String),
+    ShowForeignKeys(String),
+    ShowStatus,
     Insert(String, Option<Vec<String>>, Vec<Vec<Literal>>),
     Select {
         table: String,
@@ -186,6 +193,7 @@ enum Stmt {
         count: bool,
         filter: Option<Filter>,
         limit: Option<u64>,
+        offset: u64,
         order_by_id:bool,
     },
     Analytics(Analytics),
@@ -347,9 +355,14 @@ impl Parser {
             if q.table!=left||q.column!="id"||self.kw("desc"){return Err(Error::Invalid("JOIN ORDER BY only left.id ASC"));}
             self.kw("asc");
         }
-        let limit=if self.kw("limit"){Some(self.literal()?.id()?)}else{None};
+        let (limit,offset)=self.pagination()?;
         let names=projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("JOIN aggregate projection not supported"))}).collect::<Result<Vec<_>>>()?;
-        Ok(Stmt::Join(Join{left,right,left_key,names,filter,limit}))
+        Ok(Stmt::Join(Join{left,right,left_key,names,filter,limit,offset}))
+    }
+    fn pagination(&mut self)->Result<(Option<u64>,u64)>{
+        let limit=if self.kw("limit"){Some(self.literal()?.id()?)}else{None};
+        let offset=if self.kw("offset"){self.literal()?.id()?}else{0};
+        Ok((limit,offset))
     }
     fn statement(&mut self) -> Result<Stmt> {
         if self.kw("begin") {
@@ -362,9 +375,19 @@ impl Parser {
         if self.kw("rollback") {
             return Ok(Stmt::Rollback);
         }
+        if self.kw("show"){
+            if self.kw("tables"){let(l,o)=self.pagination()?;return Ok(Stmt::ShowTables(l,o));}
+            if self.kw("indexes"){self.need("from")?;return Ok(Stmt::ShowIndexes(self.ident()?));}
+            if self.kw("checks"){self.need("from")?;return Ok(Stmt::ShowChecks(self.ident()?));}
+            if self.kw("foreign"){self.need("keys")?;self.need("from")?;return Ok(Stmt::ShowForeignKeys(self.ident()?));}
+            if self.kw("status"){return Ok(Stmt::ShowStatus);}
+            return Err(Error::Invalid("unsupported SHOW descriptor"));
+        }
+        if self.kw("describe"){return Ok(Stmt::Describe(self.ident()?));}
         if self.kw("explain"){
+            let analyze=self.kw("analyze");
             if !matches!(self.peek(),Some(Tok::Word(w)) if w=="select"){return Err(Error::Invalid("EXPLAIN requires SELECT"));}
-            return Ok(Stmt::Explain(Box::new(self.statement()?)));
+            let query=Box::new(self.statement()?);return Ok(if analyze{Stmt::ExplainAnalyze(query)}else{Stmt::Explain(query)});
         }
         if self.kw("alter"){
             self.need("table")?;let table=self.ident()?;
@@ -554,22 +577,22 @@ impl Parser {
             let order=if self.kw("order"){
                 self.need("by")?;let col=self.ident()?;let descending=self.kw("desc");if !descending{self.kw("asc");}Some((col,descending))
             }else{None};
-            let limit=if self.kw("limit"){Some(self.literal()?.id()?)}else{None};
+            let (limit,offset)=self.pagination()?;
             let count=projections==[Projection::Aggregate(Aggregate::Count,None)];
             let analytical=group.is_some()||having.is_some()||!count&&projections.iter().any(|p|matches!(p,Projection::Aggregate(..)));
             if analytical{
                 if distinct{return Err(Error::Invalid("DISTINCT aggregate not supported"));}
-                return Ok(Stmt::Analytics(Analytics{table,projections,filter,group,having,order,limit}));
+                return Ok(Stmt::Analytics(Analytics{table,projections,filter,group,having,order,limit,offset}));
             }
             let needs_sort=distinct||order.as_ref().is_some_and(|(col,desc)|col!="id"||*desc);
             if needs_sort{
                 if count{return Err(Error::Invalid("DISTINCT/ORDER BY aggregate not supported"));}
                 let projection=projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("unsupported sort projection"))}).collect::<Result<Vec<_>>>()?;
-                return Ok(Stmt::Sort(SortQuery{table,projection,filter,distinct,order,limit}));
+                return Ok(Stmt::Sort(SortQuery{table,projection,filter,distinct,order,limit,offset}));
             }
             let order_by_id=order.is_some();
             let projection=if count{vec![]}else{projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("unsupported projection"))}).collect::<Result<Vec<_>>>()?};
-            return Ok(Stmt::Select{table,projection,count,filter,limit,order_by_id});
+            return Ok(Stmt::Select{table,projection,count,filter,limit,offset,order_by_id});
         }
         if self.kw("update") {
             let table = self.ident()?;
@@ -694,7 +717,7 @@ fn validate_filter_ref(schema:&Schema,f:Option<&Filter>)->Result<()>{
     }
 }
 #[derive(Debug)]
-enum Plan{Scan,MetadataCount,Primary(u64),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>),PostingEq(String,String,Option<u64>),PostingRange(String,String,Option<(u64,u64)>),TextEq(String,String,Value),CompositeEq(String,Vec<Value>),PartialEq(String,Value,bool),FullTextEq(String,String,String)}
+enum Plan{Scan,MetadataCount,Primary(u64),PrimaryRange(Option<(u64,u64)>),UniqueEq(String,String,Value),UniqueRange(String,String,Option<(u64,u64)>),PostingEq(String,String,Option<u64>),PostingRange(String,String,Option<(u64,u64)>),TextEq(String,String,Value),CompositeEq(String,Vec<Value>),PartialEq(String,Value,bool),FullTextEq(String,String,String)}
 fn choose_covering(t:&crate::relational::TableInfo,filter:&Option<Filter>,names:&[String])->Result<Option<(String,Value)>>{
     let Some(Filter::Eq(col,literal))=filter else{return Ok(None);};
     if col=="id"{return Ok(None);}
@@ -724,6 +747,12 @@ fn choose_partial(t:&crate::relational::TableInfo,filters:&[Filter])->Result<Opt
     }
     Ok(None)
 }
+fn primary_bound(k:u64,op:&Comparison)->Option<(u64,u64)>{
+    match op{
+        Comparison::Lt=>k.checked_sub(1).map(|hi|(0,hi)),Comparison::Le=>Some((0,k)),
+        Comparison::Gt=>k.checked_add(1).map(|lo|(lo,u64::MAX)),Comparison::Ge=>Some((k,u64::MAX)),
+    }
+}
 fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool,order_by_id:bool)->Result<Plan>{
     if count&&filter.is_none(){return Ok(Plan::MetadataCount);}
     if let Some(f@Filter::Eq(_, _))=filter{
@@ -732,6 +761,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
     match filter{
         Some(Filter::And(filters))=>{
             validate_filter(&t.schema,filter)?;
+            if let Some(Filter::Eq(_,v))=filters.iter().find(|f|matches!(f,Filter::Eq(c,_)if c=="id")){return Ok(Plan::Primary(v.id()?));}
             // A composite hash route is usable only for equality of every ordered component.
             // Prefer the longest matching descriptor. Residual predicates are always evaluated.
             let mut best:Option<(usize,String,Vec<Value>)>=None;
@@ -747,6 +777,13 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
             }
             if let Some((_,name,values))=best{return Ok(Plan::CompositeEq(name,values));}
             if let Some(p)=choose_partial(t,filters)?{return Ok(p);}
+            let mut primary_bounds=Some((0u64,u64::MAX));let mut primary_found=false;
+            for f in filters{
+                if let Filter::Range(c,v,op)=f{
+                    if c=="id"{primary_found=true;primary_bounds=primary_bounds.zip(primary_bound(v.id()?,op)).and_then(|((a,b),(c,d))|{let lo=a.max(c);let hi=b.min(d);(lo<=hi).then_some((lo,hi))});}
+                }
+            }
+            if primary_found{return Ok(Plan::PrimaryRange(primary_bounds));}
             // Intersect multiple predicates on the same ordered index instead
             // of traversing an unnecessarily wide range; residuals still apply.
             if !order_by_id||count{
@@ -776,6 +813,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
             if let Some(i)=t.indexes.iter().find(|i|i.key_kind==crate::relational::IndexKeyKind::FullTextHash&&i.column as usize==idx){Ok(Plan::FullTextEq(i.name.clone(),c.clone(),q.clone()))}else{Ok(Plan::Scan)}
         },
         Some(Filter::Eq(c,l)) if c=="id"=>Ok(Plan::Primary(l.id()?)),
+        Some(Filter::Range(c,l,op)) if c=="id"=>Ok(Plan::PrimaryRange(primary_bound(l.id()?,op))),
         Some(Filter::Eq(c,l))=>{
             let idx=t.schema.column_index(c)?;
             if let Some(i)=t.indexes.iter().find(|i|i.key_kind!=crate::relational::IndexKeyKind::FullTextHash&&i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1&&i.column as usize==idx){
@@ -802,14 +840,113 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
     }
 }
 fn plan_label(p:&Plan)->String{
-    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,values)=>if values.len()==1{match &values[0]{Value::Uuid(_)=>format!("UUID HASH B+ EQUALITY LOOKUP {n}"),Value::Decimal(_)=>format!("DECIMAL HASH B+ EQUALITY LOOKUP {n}"),Value::Json(_)=>format!("JSON EXACT BYTES HASH B+ EQUALITY LOOKUP {n}"),_=>format!("TYPED HASH B+ EQUALITY LOOKUP {n}")}}else{format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}")},Plan::PartialEq(n,_,unique)=>format!("PARTIAL {} B+ EQUALITY LOOKUP {n}",if *unique{"UNIQUE"}else{"POSTING"}),Plan::FullTextEq(n,_,_)=>format!("FULLTEXT TOKEN HASH B+ POSTING LOOKUP {n}")}
+    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::PrimaryRange(_)=>"PRIMARY B+ TREE RANGE".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,values)=>if values.len()==1{match &values[0]{Value::Uuid(_)=>format!("UUID HASH B+ EQUALITY LOOKUP {n}"),Value::Decimal(_)=>format!("DECIMAL HASH B+ EQUALITY LOOKUP {n}"),Value::Json(_)=>format!("JSON EXACT BYTES HASH B+ EQUALITY LOOKUP {n}"),_=>format!("TYPED HASH B+ EQUALITY LOOKUP {n}")}}else{format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}")},Plan::PartialEq(n,_,unique)=>format!("PARTIAL {} B+ EQUALITY LOOKUP {n}",if *unique{"UNIQUE"}else{"POSTING"}),Plan::FullTextEq(n,_,_)=>format!("FULLTEXT TOKEN HASH B+ POSTING LOOKUP {n}")}
+}
+fn explain_query(tx:&mut RelTx<'_>,stmt:&Stmt,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
+    match stmt{
+        Stmt::Analytics(a)=>analytics::explain(tx,a,out),
+        Stmt::Join(j)=>join::explain(tx,j,out),
+        Stmt::Sort(q)=>sorting::explain(tx,q,out),
+        Stmt::Select{table,projection,filter,count,order_by_id,..}=>{
+            let t=tx.table(table)?;validate_filter(&t.schema,filter)?;
+            if !*count&&projection!=&["*"]{for col in projection{if col!="id"{t.schema.column_index(col)?;}}}
+            let names=if projection==&["*"]{std::iter::once("id".into()).chain(t.schema.columns.iter().map(|c|c.name.clone())).collect::<Vec<_>>()}else{projection.clone()};
+            let covering=if *count{None}else{choose_covering(&t,filter,&names)?};
+            let label=if let Some((index,_))=covering{format!("COVERING UNIQUE B+ INDEX-ONLY EQUALITY LOOKUP {index}")}else{plan_label(&choose_plan(&t,filter,*count,*order_by_id)?)};
+            out(Event::Columns(vec!["plan".into()]))?;out(Event::Row(vec![Value::Text(label)]))
+        }
+        _=>Err(Error::Invalid("EXPLAIN requires SELECT")),
+    }
+}
+/// Cooperative per-query work and deadline control. Counts SQL operator
+/// work units (examined input rows, logical join probes, sort merge rows,
+/// and DML rows), not bytes/pages or CPU cycles. Cancellation never reverses
+/// an already acknowledged durable commit.
+#[derive(Debug,Default)]
+pub struct QueryControl{
+    deadline:Option<std::time::Instant>,
+    max_work:Option<u64>,
+    cancelled:Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    work:u64,
+}
+impl QueryControl{
+    pub fn new(timeout:Option<std::time::Duration>,max_work:Option<u64>,cancelled:Option<std::sync::Arc<std::sync::atomic::AtomicBool>>)->Result<Self>{
+        let deadline=match timeout{Some(t)=>Some(std::time::Instant::now().checked_add(t).ok_or(Error::Invalid("query deadline overflow"))?),None=>None};
+        Ok(Self{deadline,max_work,cancelled,work:0})
+    }
+    pub fn work(&self)->u64{self.work}
+    pub fn check(&self)->Result<()>{
+        if self.cancelled.as_ref().is_some_and(|v|v.load(std::sync::atomic::Ordering::Acquire)){return Err(Error::Invalid("query cancelled"));}
+        if self.deadline.is_some_and(|d|std::time::Instant::now()>=d){return Err(Error::Invalid("query deadline exceeded"));}
+        Ok(())
+    }
+    pub(super) fn charge(&mut self)->Result<()>{
+        self.check()?;
+        let next=self.work.checked_add(1).ok_or(Error::Invalid("query work budget exceeded"))?;
+        if self.max_work.is_some_and(|max|next>max){return Err(Error::Invalid("query work budget exceeded"));}
+        self.work=next;Ok(())
+    }
+}
+fn sql_type_name(ty:Type)->&'static str{
+    match ty{Type::Integer=>"INTEGER",Type::Unsigned=>"UNSIGNED",Type::Real=>"REAL",Type::Boolean=>"BOOLEAN",Type::Text=>"TEXT",Type::Blob=>"BLOB",Type::Uuid=>"UUID",Type::Decimal=>"DECIMAL",Type::Date=>"DATE",Type::Time=>"TIME",Type::Timestamp=>"TIMESTAMP",Type::Json=>"JSON"}
+}
+fn metadata_columns(out:&mut dyn FnMut(Event)->Result<()>,names:&[&str])->Result<()>{
+    out(Event::Columns(names.iter().map(|n|(*n).into()).collect()))
+}
+fn index_column_names(t:&crate::relational::TableInfo,cols:&[u16])->Result<String>{
+    cols.iter().map(|i|t.schema.columns.get(*i as usize).map(|c|c.name.as_str()).ok_or(Error::Corrupt("catalog column ordinal"))).collect::<Result<Vec<_>>>().map(|v|v.join(","))
 }
 fn execute(
     tx: &mut RelTx<'_>,
     stmt: Stmt,
-    out: &mut impl FnMut(Event) -> Result<()>,
+    control:&mut QueryControl,
+    out: &mut dyn FnMut(Event) -> Result<()>,
 ) -> Result<()> {
+    control.check()?;
     match stmt {
+        Stmt::ShowTables(limit,mut skip)=>{
+            metadata_columns(out,&["table_id","table_name","rows","auto_increment","high_water"])?;
+            if limit==Some(0){return Ok(());}
+            let mut emitted=0u64;
+            tx.list_tables(|t|{
+                control.charge()?;
+                if skip>0{skip-=1;return Ok(true);}
+                out(Event::Row(vec![Value::Unsigned(t.id),Value::Text(t.name.clone()),Value::Unsigned(t.rows),Value::Boolean(t.auto_high_water.is_some()),t.auto_high_water.map_or(Value::Null,Value::Unsigned)]))?;
+                emitted=emitted.checked_add(1).ok_or(Error::Invalid("metadata row count overflow"))?;
+                Ok(limit.is_none_or(|l|emitted<l))
+            })
+        }
+        Stmt::Describe(name)=>{
+            let t=tx.table(&name)?;
+            metadata_columns(out,&["column_name","data_type","nullable","primary_key","has_default","default_value","auto_increment"])?;
+            control.charge()?;
+            out(Event::Row(vec![Value::Text("id".into()),Value::Text("UNSIGNED".into()),Value::Boolean(false),Value::Boolean(true),Value::Boolean(false),Value::Null,Value::Boolean(t.auto_high_water.is_some())]))?;
+            for(i,c)in t.schema.columns.iter().enumerate(){control.charge()?;let default=t.constraints.default_value(i);
+                out(Event::Row(vec![Value::Text(c.name.clone()),Value::Text(sql_type_name(c.data_type).into()),Value::Boolean(c.nullable),Value::Boolean(false),Value::Boolean(default.is_some()),default.cloned().unwrap_or(Value::Null),Value::Boolean(false)]))?;
+            }Ok(())
+        }
+        Stmt::ShowIndexes(name)=>{
+            let t=tx.table(&name)?;
+            metadata_columns(out,&["index_name","key_kind","columns","unique","include","predicate_column","predicate_value","entries","distinct_values"])?;
+            for i in &t.indexes{
+                control.charge()?;
+                let kind=match i.key_kind{crate::relational::IndexKeyKind::Numeric=>"ORDERED B+ TREE",crate::relational::IndexKeyKind::TextHash=>"TEXT HASH B+ TREE",crate::relational::IndexKeyKind::CompositeHash=>"TYPED HASH B+ TREE",crate::relational::IndexKeyKind::FullTextHash=>"FULL TEXT INVERTED INDEX"};
+                let (p,v)=if let Some(p)=&i.predicate{(Value::Text(index_column_names(&t,&[p.column])?),p.value().clone())}else{(Value::Null,Value::Null)};
+                out(Event::Row(vec![Value::Text(i.name.clone()),Value::Text(kind.into()),Value::Text(index_column_names(&t,&i.columns)?),Value::Boolean(i.unique),Value::Text(index_column_names(&t,&i.included)?),p,v,Value::Unsigned(i.entries),Value::Unsigned(i.distinct_values)]))?;
+            }Ok(())
+        }
+        Stmt::ShowChecks(name)=>{
+            let t=tx.table(&name)?;metadata_columns(out,&["column_name","operator","value"])?;
+            for(c,op,v)in t.constraints.checks(){control.charge()?;let symbol=match op{CheckOp::Eq=>"=",CheckOp::Lt=>"<",CheckOp::Le=>"<=",CheckOp::Gt=>">",CheckOp::Ge=>">="};out(Event::Row(vec![Value::Text(index_column_names(&t,&[*c])?),Value::Text(symbol.into()),v.clone()]))?;}Ok(())
+        }
+        Stmt::ShowForeignKeys(name)=>{
+            let t=tx.table(&name)?;metadata_columns(out,&["column_name","parent_table_id","parent_column","on_delete","on_update"])?;
+            for fk in &t.foreign_keys{control.charge()?;out(Event::Row(vec![Value::Text(index_column_names(&t,&[fk.column])?),Value::Unsigned(fk.parent_table),Value::Text("id".into()),Value::Text("RESTRICT".into()),Value::Text("RESTRICT".into())]))?;}Ok(())
+        }
+        Stmt::ShowStatus=>{
+            let s=tx.committed_stats()?;metadata_columns(out,&["metric","value"])?;
+            for (name,v)in [("format_version",Value::Unsigned(s.format_version.into())),("generation",Value::Unsigned(s.generation)),("page_size",Value::Unsigned(s.page_size.into())),("page_count",Value::Unsigned(s.page_count)),("tables",Value::Unsigned(s.record_count)),("physical_file_bytes",Value::Unsigned(s.physical_file_bytes)),("encrypted",Value::Boolean(s.encrypted)),("header_degraded",Value::Boolean(s.header_degraded)),("cache_hits",Value::Unsigned(s.cache_hits)),("cache_misses",Value::Unsigned(s.cache_misses))]{control.charge()?;out(Event::Row(vec![Value::Text(name.into()),v]))?;}Ok(())
+        }
         Stmt::CreateFullText(name,table,column)=>{tx.create_fulltext_index(&name,&table,&column)?;out(Event::Affected(0))}
         Stmt::CreateCovering(name,table,column,included)=>{tx.create_covering_index(&name,&table,&column,&included)?;out(Event::Affected(0))}
         Stmt::CreatePartial(name,table,column,predicate,value,unique)=>{
@@ -825,20 +962,27 @@ fn execute(
         Stmt::DropIndex(name)=>{tx.drop_index(&name)?;out(Event::Affected(0))}
         Stmt::DropTable(name)=>{tx.drop_table(&name)?;out(Event::Affected(0))}
         Stmt::RebuildIndex(name)=>{tx.rebuild_index(&name)?;out(Event::Affected(0))}
-        Stmt::Analytics(a)=>analytics::execute(tx,a,out),
-        Stmt::Join(j)=>join::execute(tx,j,out),
-        Stmt::Sort(q)=>sorting::execute(tx,q,out),
-        Stmt::Explain(stmt)=>{
-            if let Stmt::Analytics(a)=*stmt{return analytics::explain(tx,a,out);}
-            if let Stmt::Join(j)=*stmt{return join::explain(tx,j,out);}
-            if let Stmt::Sort(q)=*stmt{return sorting::explain(tx,q,out);}
-            let Stmt::Select{table,projection,filter,count,order_by_id,..}=*stmt else{return Err(Error::Invalid("EXPLAIN requires SELECT"));};
-            let t=tx.table(&table)?;validate_filter(&t.schema,&filter)?;
-            if !count&&projection!=vec!["*"]{for col in &projection{if col!="id"{t.schema.column_index(col)?;}}}
-            let names=if projection==["*"]{std::iter::once("id".into()).chain(t.schema.columns.iter().map(|c|c.name.clone())).collect::<Vec<_>>()}else{projection};
-            let covering=if count{None}else{choose_covering(&t,&filter,&names)?};
-            let label=if let Some((index,_))=covering{format!("COVERING UNIQUE B+ INDEX-ONLY EQUALITY LOOKUP {index}")}else{plan_label(&choose_plan(&t,&filter,count,order_by_id)?)};
-            out(Event::Columns(vec!["plan".into()]))?;out(Event::Row(vec![Value::Text(label)]))
+        Stmt::Analytics(a)=>analytics::execute(tx,a,control,out),
+        Stmt::Join(j)=>join::execute(tx,j,control,out),
+        Stmt::Sort(q)=>sorting::execute(tx,q,control,out),
+        Stmt::Explain(stmt)=>explain_query(tx,&stmt,out),
+        Stmt::ExplainAnalyze(stmt)=>{
+            // Parser admits SELECT only; recheck here as a defense in depth.
+            if !matches!(*stmt,Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Join(_)|Stmt::Sort(_)){return Err(Error::Invalid("EXPLAIN ANALYZE requires SELECT"));}
+            let mut label=None;
+            explain_query(tx,&stmt,&mut |event|{
+                if let Event::Row(mut values)=event{if values.len()!=1||label.is_some(){return Err(Error::Corrupt("EXPLAIN plan output"));}label=values.pop();}
+                Ok(())
+            })?;
+            let label=label.ok_or(Error::Corrupt("EXPLAIN plan missing"))?;
+            let mut rows=0u64;let start=std::time::Instant::now();
+            execute(tx,*stmt,control,&mut |event|{
+                if matches!(event,Event::Row(_)){rows=rows.checked_add(1).ok_or(Error::Invalid("ANALYZE row count overflow"))?;}
+                Ok(())
+            })?;
+            let elapsed=u64::try_from(start.elapsed().as_micros()).map_err(|_|Error::Invalid("ANALYZE time overflow"))?;
+            out(Event::Columns(vec!["plan".into(),"returned_rows".into(),"elapsed_us".into()]))?;
+            out(Event::Row(vec![label,Value::Unsigned(rows),Value::Unsigned(elapsed)]))
         }
         Stmt::Create(n,s,constraints,refs,auto_increment)=>{
             tx.create_table_with_options(&n,s,constraints,refs,auto_increment)?;
@@ -858,6 +1002,7 @@ fn execute(
             }else{(0..schema.columns.len()+1).collect()};
             let mut high=t.auto_high_water;
             let iter=rows.into_iter().map(|r|{
+                control.charge()?;
                 if r.len()!=positions.len(){return Err(Error::Invalid("INSERT value/column count mismatch"));}
                 let mut values=vec![None;schema.columns.len()];let mut id=None;
                 for (literal,pos) in r.iter().zip(&positions){
@@ -875,6 +1020,7 @@ fn execute(
             let n=tx.insert_many(&n,iter)?;out(Event::Affected(n))
         }
         Stmt::Update(n, assign, id) => {
+            control.charge()?;
             let t = tx.table(&n)?;
             let mut row = tx.get(&n, id)?.ok_or(Error::NotFound)?;
             for (c, v) in assign {
@@ -885,6 +1031,7 @@ fn execute(
             out(Event::Affected(1))
         }
         Stmt::Delete(n, id) => {
+            control.charge()?;
             let removed = tx.delete(&n, id)?;
             out(Event::Affected(u64::from(removed)))
         }
@@ -894,6 +1041,7 @@ fn execute(
             count,
             filter,
             limit,
+            offset,
             order_by_id,
         } => {
             let t = tx.table(&table)?;
@@ -912,7 +1060,8 @@ fn execute(
             if !count{
                 if let Some((index,key))=choose_covering(&t,&filter,&names)?{
                     out(Event::Columns(names.clone()))?;
-                    if limit!=Some(0){
+                    if limit!=Some(0)&&offset==0{
+                        control.charge()?;
                         if let Some(values)=tx.lookup_covering(&table,&index,&key,&names)?{out(Event::Row(values))?;}
                     }
                     return Ok(());
@@ -933,12 +1082,14 @@ fn execute(
                     .collect::<Result<Vec<_>>>()?
             };
             out(Event::Columns(names))?;
-            if limit == Some(0) {
+            if limit == Some(0)||count&&offset>0 {
                 return Ok(());
             }
-            let mut n = 0u64;
+            let mut n = 0u64;let mut skip=offset;
             let mut visit = |row: Row| -> Result<bool> {
+                control.charge()?;
                 if predicate(&schema, &row, &filter)? {
+                    if !count&&skip>0{skip-=1;return Ok(true);}
                     n = n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
                     if !count {
                         out(Event::Row(
@@ -956,6 +1107,7 @@ fn execute(
             match plan{
                 Plan::MetadataCount=>n=t.rows,
                 Plan::Primary(id)=>{if let Some(r)=tx.get(&table,id)?{visit(r)?;}},
+                Plan::PrimaryRange(range)=>{if let Some((lo,hi))=range{tx.scan(&table,lo,hi,&mut visit)?;}},
                 Plan::UniqueEq(_,column,value)=>{if let Some(r)=tx.lookup_unique(&table,&column,&value)?{visit(r)?;}},
                 Plan::UniqueRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_unique_encoded(&table,&column,lo,hi,&mut visit)?;}},
                 Plan::PostingEq(_,column,key)=>{if let Some(k)=key{tx.scan_posting_encoded(&table,&column,k,k,&mut visit)?;}},
@@ -981,8 +1133,14 @@ fn execute(
 pub fn execute_script(
     db: &mut RelDb,
     sql: &str,
-    mut out: impl FnMut(Event) -> Result<()>,
+    out: impl FnMut(Event) -> Result<()>,
 ) -> Result<()> {
+    execute_script_controlled(db,sql,&mut QueryControl::default(),out)
+}
+pub fn execute_script_controlled(
+    db:&mut RelDb,sql:&str,control:&mut QueryControl,mut out:impl FnMut(Event)->Result<()>,
+)->Result<()>{
+    control.check()?;
     let mut p = Parser {
         tokens: tokenize(sql)?,
         i: 0,
@@ -1023,7 +1181,8 @@ pub fn execute_script(
     }
     let mut tx = db.transaction()?;
     for s in stmts {
-        execute(&mut tx, s, &mut out)?;
+        execute(&mut tx,s,control,&mut out)?;
+        control.check()?;
     }
     if rollback {
         tx.rollback();
@@ -1102,10 +1261,31 @@ impl PreparedStatement {
 
     /// Value binding is typed at tokenizer boundary and bounded by native
     /// value budget. Data is never interpreted as SQL source.
-    pub fn execute(&self,db:&mut RelDb,parameters:&[Value],mut out:impl FnMut(Event)->Result<()>)->Result<()>{
+    pub fn execute(&self,db:&mut RelDb,parameters:&[Value],out:impl FnMut(Event)->Result<()>)->Result<()>{
+        self.execute_controlled(db,parameters,&mut QueryControl::default(),out)
+    }
+    pub fn execute_controlled(&self,db:&mut RelDb,parameters:&[Value],control:&mut QueryControl,mut out:impl FnMut(Event)->Result<()>)->Result<()>{
+        control.check()?;
         let stmt=self.bound_statement(parameters)?;
         let mut tx=db.transaction()?;
-        execute(&mut tx,stmt,&mut out)?;
+        execute(&mut tx,stmt,control,&mut out)?;
+        control.check()?;
+        tx.commit()?;
+        out(Event::Transaction("commit"))
+    }
+
+    /// One parsed read-only statement, never a mutating script. Used by
+    /// Studio when a plaintext database has no cryptographic owner proof.
+    /// This is an API restriction, not OS permissions on plaintext files.
+    pub fn execute_read_only(&self,db:&mut RelDb,parameters:&[Value],control:&mut QueryControl,mut out:impl FnMut(Event)->Result<()>)->Result<()>{
+        control.check()?;
+        let stmt=self.bound_statement(parameters)?;
+        if !matches!(&stmt,Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Join(_)|Stmt::Sort(_)|Stmt::Explain(_)|Stmt::ExplainAnalyze(_)|Stmt::ShowTables(..)|Stmt::Describe(_)|Stmt::ShowIndexes(_)|Stmt::ShowChecks(_)|Stmt::ShowForeignKeys(_)|Stmt::ShowStatus){
+            return Err(Error::Invalid("read-only SQL operation required"));
+        }
+        let mut tx=db.transaction()?;
+        execute(&mut tx,stmt,control,&mut out)?;
+        control.check()?;
         tx.commit()?;
         out(Event::Transaction("commit"))
     }
@@ -1115,7 +1295,7 @@ impl PreparedStatement {
     /// authorize its persistent ID before accessing any row or index.
     #[cfg(feature="server")]
     pub(crate) fn execute_authorized(
-        &self,db:&mut RelDb,parameters:&[Value],
+        &self,db:&mut RelDb,parameters:&[Value],control:&mut QueryControl,
         mut authorize:impl FnMut(&str,u64,bool)->Result<()>,
         mut out:impl FnMut(Event)->Result<()>
     )->Result<()>{
@@ -1136,7 +1316,8 @@ impl PreparedStatement {
         let t=tx.find(table).map_err(|e|match e{Error::NotFound=>Error::Invalid("remote table access denied"),other=>other})?;
         authorize(&t.name,t.id,write)?;
         if write{tx.authorize_fk_dependencies(&t,matches!(&stmt,Stmt::Delete(..)),&mut authorize)?;}
-        execute(&mut tx,stmt,&mut out)?;
+        execute(&mut tx,stmt,control,&mut out)?;
+        control.check()?;
         tx.commit()?;
         // Final outcome cannot retroactively cancel committed mutation.
         let _=out(Event::Transaction("commit"));

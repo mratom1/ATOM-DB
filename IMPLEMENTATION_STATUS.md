@@ -130,3 +130,7 @@ See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTR
 See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
 
 See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+
+## Current checkpoint (2026-12-26)
+
+See CURRENT_FEATURE_MATRIX.md and STUDIO_TEST_REPORT.md. Primary keyset pagination, OFFSET, cooperative query control, local metadata and native owner-aware Studio are implemented. Linux 217 tests passed; Windows branded Studio analyzed, four tests passed, native DLL and x64 release built and launched. No version change or production certification.
