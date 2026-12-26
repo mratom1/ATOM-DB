@@ -120,10 +120,10 @@ fn selected(source:&Path,mode:DatabaseMode,password:&[u8],key:Option<&[u8;32]>,g
 pub fn raw(source:impl AsRef<Path>,destination:impl AsRef<Path>,generation:u64,
            source_password:&[u8],source_key:Option<&[u8;32]>,dest_password:&[u8],dest_key:Option<&[u8;32]>)
     ->Result<RecoveryReport>{
-    crate::journal::ensure_no_pitr_association(source.as_ref())?;
+    crate::journal::ensure_no_association(source.as_ref())?;
     crate::backup::require_new(destination.as_ref())?;
     let (mut db,inspection,possible_later_commit_loss)=selected(source.as_ref(),DatabaseMode::Raw,source_password,source_key,generation)?;
-    crate::journal::ensure_no_pitr_association(source.as_ref())?;
+    crate::journal::ensure_no_association(source.as_ref())?;
     let copy=crate::compact::recover_raw_snapshot(&mut db,destination.as_ref(),dest_password,dest_key)?;
     Ok(RecoveryReport{selected_generation:generation,inspection,possible_later_commit_loss,copy})
 }
@@ -131,10 +131,10 @@ pub fn raw(source:impl AsRef<Path>,destination:impl AsRef<Path>,generation:u64,
 pub fn relational(source:impl AsRef<Path>,destination:impl AsRef<Path>,generation:u64,
            source_password:&[u8],source_key:Option<&[u8;32]>,dest_password:&[u8],dest_key:Option<&[u8;32]>)
     ->Result<RecoveryReport>{
-    crate::journal::ensure_no_pitr_association(source.as_ref())?;
+    crate::journal::ensure_no_association(source.as_ref())?;
     crate::backup::require_new(destination.as_ref())?;
     let (db,inspection,possible_later_commit_loss)=selected(source.as_ref(),DatabaseMode::Relational,source_password,source_key,generation)?;
-    crate::journal::ensure_no_pitr_association(source.as_ref())?;
+    crate::journal::ensure_no_association(source.as_ref())?;
     let mut rel=crate::relational::RelDb::from_db(db)?;
     let copy=crate::compact::recover_relational_snapshot(&mut rel,destination.as_ref(),dest_password,dest_key)?;
     Ok(RecoveryReport{selected_generation:generation,inspection,possible_later_commit_loss,copy})

@@ -21,6 +21,7 @@ pub enum DistributedError{
     ConnectionUnverified{shard:ShardId},
     CertificatePinMismatch{shard:ShardId},
     AuthenticationUnverified{shard:ShardId},
+    TopologyBindingMismatch{shard:ShardId},
     Rejected{shard:ShardId,status:u8},
     ReadFailed{shard:ShardId},
     /// A mutating request might have committed before transport/protocol or
@@ -38,6 +39,7 @@ impl fmt::Display for DistributedError{
             Self::ConnectionUnverified{shard}=>write!(f,"cannot reach or verify shard {}",shard_name(shard)),
             Self::CertificatePinMismatch{shard}=>write!(f,"verified TLS leaf certificate does not match independent pin for shard {}",shard_name(shard)),
             Self::AuthenticationUnverified{shard}=>write!(f,"cannot establish pinned database identity and account proof for shard {}",shard_name(shard)),
+            Self::TopologyBindingMismatch{shard}=>write!(f,"authenticated shard {} does not report the exact expected topology binding",shard_name(shard)),
             Self::Rejected{shard,status}=>write!(f,"shard {} rejected request, status {status}",shard_name(shard)),
             Self::ReadFailed{shard}=>write!(f,"read failed on shard {}",shard_name(shard)),
             Self::MutationOutcomeUnknown{shard}=>write!(f,"mutation outcome unknown on shard {}; do not retry blindly",shard_name(shard)),
@@ -179,7 +181,7 @@ mod pinned{
     pub struct Router{
         map:ShardMap,credentials:BTreeMap<ShardId,ShardCredentials>,
         clients:BTreeMap<ShardId,Client>,lru:VecDeque<ShardId>,
-        capacity:usize,timeout:Duration,
+        capacity:usize,timeout:Duration,expected_topology:Option<crate::topology::VerifiedTopology>,
     }
     enum Op<'a>{Get,Put(&'a[u8]),Delete}
     impl Op<'_>{
@@ -209,7 +211,16 @@ mod pinned{
                 }
             }
             // Configuration is complete but no socket is opened until routed.
-            Ok(Self{map,credentials:stored,clients:BTreeMap::new(),lru:VecDeque::new(),capacity,timeout})
+            Ok(Self{map,credentials:stored,clients:BTreeMap::new(),lru:VecDeque::new(),capacity,timeout,expected_topology:None})
+        }
+        /// Verify exact route-map agreement with an independently pinned
+        /// authenticated static ownership topology before any authentication.
+        pub fn new_with_topology(map:ShardMap,topology:&crate::topology::VerifiedTopology,
+            credentials:Vec<ShardCredentials>,capacity:usize,timeout:Duration)->Result<Self>{
+            topology.validate_route_map(&map).map_err(|_|DistributedError::InvalidMap("router differs from verified signed topology"))?;
+            let mut router=Self::new(map,credentials,capacity,timeout)?;
+            router.expected_topology=Some(topology.clone());
+            Ok(router)
         }
         pub fn map(&self)->&ShardMap{&self.map}
         pub fn cached_connections(&self)->usize{self.clients.len()}
@@ -247,6 +258,11 @@ mod pinned{
                     .map_err(|_|DistributedError::AuthenticationUnverified{shard:id})?;
                 if reply.status!=server::OK||!reply.data.is_empty(){
                     return Err(DistributedError::AuthenticationUnverified{shard:id});
+                }
+                if let Some(topology)=&self.expected_topology{
+                    let expected=topology.binding_bytes(id).map_err(|_|DistributedError::TopologyBindingMismatch{shard:id})?;
+                    let binding=client.topology_binding().map_err(|_|DistributedError::TopologyBindingMismatch{shard:id})?;
+                    if binding.status!=server::OK||binding.data!=expected{return Err(DistributedError::TopologyBindingMismatch{shard:id});}
                 }
                 self.clients.insert(id,client);
             }

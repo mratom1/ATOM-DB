@@ -1,0 +1,19 @@
+    Checking atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.98s
+   Compiling cc v1.16.0
+   Compiling rustls v0.23.49
+   Compiling ring v0.17.14
+    Checking rustls-webpki v0.103.17
+    Checking atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+warning: variable does not need to be mutable
+   --> src/bin/atomdb-server.rs:563:17
+    |
+563 |             let mut manager=if let Some(key)=managed_key{
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` on by default
+
+warning: `atomdb` (bin "atomdb-server") generated 1 warning (run `cargo fix --bin "atomdb-server"` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 35.66s

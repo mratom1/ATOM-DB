@@ -29,6 +29,8 @@ pub const PUT:u8=3;
 pub const DELETE:u8=4;
 pub const CHECK:u8=5;
 pub const QUIT:u8=6;
+/// Authenticated, read-only static ownership binding; unsupported on ordinary raw servers.
+pub const TOPOLOGY_BINDING:u8=7;
 pub const OK:u8=0;
 pub const NOT_FOUND:u8=1;
 pub const INVALID:u8=2;
@@ -76,7 +78,7 @@ impl Role{
     pub fn parse(s:&str)->Result<Self>{match s{"readonly"=>Ok(Self::ReadOnly),"writer"=>Ok(Self::Writer),"admin"=>Ok(Self::Admin),_=>Err(Error::Invalid("unknown role"))}}
     pub fn name(self)->&'static str{match self{Self::ReadOnly=>"readonly",Self::Writer=>"writer",Self::Admin=>"admin"}}
     fn permits(self,command:u8)->bool{
-        match command{GET|QUIT=>true,PUT|DELETE=>matches!(self,Self::Writer|Self::Admin),CHECK=>self==Self::Admin,_=>false}
+        match command{GET|QUIT|TOPOLOGY_BINDING=>true,PUT|DELETE=>matches!(self,Self::Writer|Self::Admin),CHECK=>self==Self::Admin,_=>false}
     }
 }
 struct User{role:Role,phc:String,tables:BTreeSet<String>,ids:BTreeSet<u64>,signing_key:Option<Vec<u8>>}
@@ -291,25 +293,31 @@ fn pq_connection_ok(group:Option<&'static dyn rustls::crypto::SupportedKxGroup>,
          suite.map(|c|c.suite())==Some(rustls::CipherSuite::TLS13_AES_256_GCM_SHA384))
 }
 pub fn tls_config(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
-    tls_config_for(cert.as_ref(),key.as_ref(),ALPN,false)
+    tls_config_for(cert.as_ref(),key.as_ref(),ALPN,false,None)
 }
 pub fn tls_config_relational(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
-    tls_config_for(cert.as_ref(),key.as_ref(),REL_ALPN,false)
+    tls_config_for(cert.as_ref(),key.as_ref(),REL_ALPN,false,None)
 }
 /// Strict post-quantum TLS endpoint: hybrid key exchange, AES-256-GCM,
 /// ML-DSA-65 public keys and certificate signatures, no fallback.
 #[cfg(feature="server-pq")]
 pub fn tls_config_strict_pq(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
-    tls_config_for(cert.as_ref(),key.as_ref(),ALPN,true)
+    tls_config_for(cert.as_ref(),key.as_ref(),ALPN,true,None)
 }
 #[cfg(feature="server-pq")]
 pub fn tls_config_relational_strict_pq(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
-    tls_config_for(cert.as_ref(),key.as_ref(),REL_ALPN,true)
+    tls_config_for(cert.as_ref(),key.as_ref(),REL_ALPN,true,None)
 }
 #[allow(deprecated)]
-fn tls_config_for(cert:&Path,key:&Path,protocol:&[u8],strict_pq_cert:bool)->Result<Arc<TlsConfig>>{
+fn tls_config_for(cert:&Path,key:&Path,protocol:&[u8],strict_pq_cert:bool,expected_leaf:Option<[u8;64]>)->Result<Arc<TlsConfig>>{
     let mut cert_file=bounded_file(cert)?;
     let certs=rustls_pemfile::certs(&mut cert_file).collect::<std::result::Result<Vec<_>,_>>()?;
+    if let Some(pin)=expected_leaf{
+        use blake2::{Blake2b512,Digest};
+        let first=certs.first().ok_or(Error::Invalid("missing topology TLS leaf"))?;
+        let digest:[u8;64]=Blake2b512::digest(first.as_ref()).into();
+        if digest!=pin{return Err(Error::Invalid("server TLS leaf differs from independently signed topology"));}
+    }
     private_permissions(&fs::metadata(key)?)?;
     let mut key_file=bounded_file(key)?;
     let key=rustls_pemfile::private_key(&mut key_file)?.ok_or(Error::Invalid("missing TLS private key"))?;
@@ -473,23 +481,43 @@ impl AuthState{
     }
 }
 
+struct RawPartition{first:u64,last:u64,binding:Vec<u8>}
 struct State{
     db:Backend,protocol:&'static [u8],auth:AuthState,tls:Arc<TlsConfig>,audit:Audit,
     rate:Mutex<Rate>,auth_active:Arc<AtomicUsize>,options:Options,
+    raw_partition:Option<RawPartition>,
 }
 pub struct Server{listener:TcpListener,state:Arc<State>,monitor:Monitor}
 impl Server{
     pub fn bind(addr:SocketAddr,db:SharedDb,users:Users,tls:Arc<TlsConfig>,audit_path:impl AsRef<Path>,options:Options)->Result<Self>{
         if !db.stats()?.encrypted{return Err(Error::Invalid("server requires encrypted raw database"));}
         if users.users.values().any(|u|!u.tables.is_empty()){return Err(Error::Invalid("relational ACL store not valid for raw server"));}
-        Self::bind_backend(addr,Backend::Raw(db),ALPN,users,tls,audit_path.as_ref(),options)
+        Self::bind_backend(addr,Backend::Raw(db),ALPN,users,tls,audit_path.as_ref(),options,None)
     }
     pub fn bind_relational(addr:SocketAddr,db:SharedRelDb,mut users:Users,tls:Arc<TlsConfig>,audit_path:impl AsRef<Path>,options:Options)->Result<Self>{
         if !db.stats()?.encrypted{return Err(Error::Invalid("server requires encrypted relational database"));}
         users.resolve_tables(&db)?;
-        Self::bind_backend(addr,Backend::Relational(db),REL_ALPN,users,tls,audit_path.as_ref(),options)
+        Self::bind_backend(addr,Backend::Relational(db),REL_ALPN,users,tls,audit_path.as_ref(),options,None)
     }
-    fn bind_backend(addr:SocketAddr,db:Backend,protocol:&'static [u8],users:Users,tls:Arc<TlsConfig>,audit_path:&Path,options:Options)->Result<Self>{
+    /// Open one durable, immutable, signed raw partition; the server owns the
+    /// exclusive source handle, and every network key is checked before
+    /// lookup or mutation. Strict PQ cert config uses the exact authenticated
+    /// leaf from this same read, not a separately inspected earlier file.
+    #[cfg(all(unix,feature="server-pq"))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_partition(addr:SocketAddr,source:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>,
+        topology:&crate::topology::VerifiedTopology,users:Users,cert:impl AsRef<Path>,tls_key:impl AsRef<Path>,
+        audit_path:impl AsRef<Path>,options:Options)->Result<Self>{
+        if !options.require_owner_keys{return Err(Error::Invalid("signed partition server requires owner key authentication"));}
+        if users.users.values().any(|u|!u.tables.is_empty()){return Err(Error::Invalid("relational ACL store not valid for raw server"));}
+        let (native,ownership)=crate::topology::open_associated(source.as_ref(),password,key,topology)?;
+        if users.db_identity!=Some(ownership.partition.database_identity){return Err(Error::Invalid("AUTH3 users store differs from partition identity"));}
+        let tls=tls_config_for(cert.as_ref(),tls_key.as_ref(),ALPN,true,Some(ownership.partition.leaf_der_blake2b512))?;
+        let raw_partition=RawPartition{first:ownership.partition.first,last:ownership.partition.last,binding:topology.binding_bytes(ownership.partition.database_identity)?};
+        let db=SharedDb::new(native)?;
+        Self::bind_backend(addr,Backend::Raw(db),ALPN,users,tls,audit_path.as_ref(),options,Some(raw_partition))
+    }
+    fn bind_backend(addr:SocketAddr,db:Backend,protocol:&'static [u8],users:Users,tls:Arc<TlsConfig>,audit_path:&Path,options:Options,raw_partition:Option<RawPartition>)->Result<Self>{
         options.validate()?;
         if !addr.ip().is_loopback()&&!options.allow_remote{return Err(Error::Invalid("explicit remote bind opt-in required"));}
         if users.users.is_empty(){return Err(Error::Invalid("no configured users"));}
@@ -501,7 +529,7 @@ impl Server{
         let listener=TcpListener::bind(addr)?;listener.set_nonblocking(true)?;
         let audit=Audit::open(audit_path,options.max_audit_bytes)?;
         let rate=Rate{peers:BTreeMap::new(),window:options.auth_window,limit:options.attempts_per_window};
-        let state=Arc::new(State{db,protocol,auth:AuthState::new(users),tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options});
+        let state=Arc::new(State{db,protocol,auth:AuthState::new(users),tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options,raw_partition});
         Ok(Self{listener,state,monitor:Monitor{active:Arc::new(AtomicUsize::new(0)),rejected:Arc::new(AtomicUsize::new(0))}})
     }
     pub fn local_addr(&self)->Result<SocketAddr>{Ok(self.listener.local_addr()?)}
@@ -605,7 +633,7 @@ fn parse_auth(b:&[u8])->Option<(&str,&[u8])>{
     Some((name,pw))
 }
 fn key(b:&[u8])->u64{u64::from_le_bytes(b[1..9].try_into().unwrap())}
-fn op_name(cmd:u8)->&'static str{match cmd{GET=>"get",PUT=>"put",DELETE=>"delete",CHECK=>"check",QUIT=>"quit",_=>"invalid"}}
+fn op_name(cmd:u8)->&'static str{match cmd{GET=>"get",PUT=>"put",DELETE=>"delete",CHECK=>"check",QUIT=>"quit",TOPOLOGY_BINDING=>"topology_binding",_=>"invalid"}}
 impl State{
     fn session(&self,socket:TcpStream,peer:IpAddr,stop:&AtomicBool)->Result<()>{
         let mut socket=DeadlineSocket::new(socket,self.options.io_timeout)?;
@@ -697,9 +725,15 @@ impl State{
             }
             let Backend::Raw(db)=&self.db else{unreachable!()};
             let op=op_name(cmd);
-            let shape=match cmd{GET|DELETE=>b.len()==9,PUT=>b.len()>=9&&b.len()-9<=self.options.max_value_bytes,CHECK|QUIT=>b.len()==1,_=>false};
+            let shape=match cmd{GET|DELETE=>b.len()==9,PUT=>b.len()>=9&&b.len()-9<=self.options.max_value_bytes,CHECK|QUIT|TOPOLOGY_BINDING=>b.len()==1,_=>false};
             if !shape{self.audit.log(peer,&name,op,"invalid")?;stream.sock.reset();reply(&mut stream,INVALID,&[])?;continue;}
             if !role.role.permits(cmd){self.audit.log(peer,&name,op,"denied")?;stream.sock.reset();reply(&mut stream,DENIED,&[])?;continue;}
+            if matches!(cmd,GET|PUT|DELETE)&&self.raw_partition.as_ref().is_some_and(|p|key(&b)<p.first||key(&b)>p.last){
+                // Do not reveal whether an out-of-range key exists; no intent
+                // audit or storage operation occurs for a denied key.
+                self.audit.log(peer,&name,op,"partition_denied")?;
+                stream.sock.reset();reply(&mut stream,DENIED,&[])?;continue;
+            }
             if cmd==QUIT{self.audit.log(peer,&name,op,"ok")?;stream.sock.reset();reply(&mut stream,OK,&[])?;break;}
             if matches!(cmd,PUT|DELETE){self.audit.log(peer,&name,op,"intent")?;}
             let (status,data)=match cmd{
@@ -709,6 +743,7 @@ impl State{
                 PUT=>match db.put(key(&b),&b[9..]){Ok(())=>(OK,Zeroizing::new(vec![])),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
                 DELETE=>match db.delete(key(&b)){Ok(true)=>(OK,Zeroizing::new(vec![])),Ok(false)=>(NOT_FOUND,Zeroizing::new(vec![])),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
                 CHECK=>match db.check(){Ok(n)=>(OK,Zeroizing::new(n.to_le_bytes().to_vec())),Err(_)=>(SERVER_ERROR,Zeroizing::new(vec![]))},
+                TOPOLOGY_BINDING=>match &self.raw_partition{Some(p)=>(OK,Zeroizing::new(p.binding.clone())),None=>(INVALID,Zeroizing::new(vec![]))},
                 _=>unreachable!()
             };
             let label=match status{OK=>"ok",NOT_FOUND=>"not_found",INVALID=>"invalid",_=>"error"};
@@ -869,6 +904,7 @@ impl Client{
     }
     pub fn delete(&mut self,key:u64)->Result<Reply>{let mut b=vec![DELETE];b.extend_from_slice(&key.to_le_bytes());self.request(&b)}
     pub fn check(&mut self)->Result<Reply>{self.request(&[CHECK])}
+    pub fn topology_binding(&mut self)->Result<Reply>{self.request(&[TOPOLOGY_BINDING])}
     pub fn quit(&mut self)->Result<Reply>{self.request(&[QUIT])}
 }
 

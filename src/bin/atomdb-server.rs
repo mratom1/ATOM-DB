@@ -23,6 +23,20 @@ fn read_bounded(path:&str,max:usize)->Result<Vec<u8>>{
     Ok(b)
 }
 #[cfg(feature="server-pq")]
+fn topology_hex<const N:usize>(s:&str)->Result<[u8;N]>{
+    if s.len()!=N*2||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err(Error::Invalid("invalid topology hex length"));}
+    let mut out=[0u8;N];for(i,x)in out.iter_mut().enumerate(){*x=u8::from_str_radix(&s[2*i..2*i+2],16).map_err(|_|Error::Invalid("invalid topology hex"))?;}Ok(out)
+}
+#[cfg(feature="server-pq")]
+fn topology_hex_text(b:&[u8])->String{b.iter().map(|v|format!("{v:02x}")).collect()}
+#[cfg(feature="server-pq")]
+fn load_topology(file:&str,public:&str,cluster:&str,epoch:&str,digest:&str)->Result<atomdb::topology::VerifiedTopology>{
+    let body=read_bounded(file,atomdb::topology::MAX_TOPOLOGY_BYTES)?;
+    let public=read_bounded(public,atomdb::pq_identity::PUBLIC_KEY_BYTES)?;
+    let epoch=epoch.parse::<u64>().map_err(|_|Error::Invalid("invalid topology epoch"))?;
+    atomdb::topology::VerifiedTopology::verify(&body,&public,topology_hex(cluster)?,epoch,topology_hex(digest)?)
+}
+#[cfg(feature="server-pq")]
 fn parse_identity(s:&str)->Result<[u8;16]>{
     if s.len()!=32||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err(Error::Invalid("expected database identity (32 hex digits)"));}
     let mut out=[0u8;16];for (i,x) in out.iter_mut().enumerate(){*x=u8::from_str_radix(&s[2*i..2*i+2],16).map_err(|_|Error::Invalid("invalid identity"))?;}Ok(out)
@@ -257,6 +271,38 @@ fn main_run(a:&[String])->Result<()>{
             f.write_all(&public)?;f.sync_all()?;println!("public key exported");
         }
         #[cfg(feature="server-pq")]
+        "topology-sign"=>{
+            if a.len()!=7{return Err(Error::Invalid("topology-sign PRIVATE_DER CLUSTER_HEX EPOCH ASSIGNMENTS_TEXT NEW_SIGNED_FILE"));}
+            let signer=load_signer(arg(a,2)?)?;
+            let cluster=topology_hex(arg(a,3)?)?;
+            let epoch=arg(a,4)?.parse::<u64>().map_err(|_|Error::Invalid("invalid topology epoch"))?;
+            let input=String::from_utf8(read_bounded(arg(a,5)?,256*1024)?).map_err(|_|Error::Invalid("topology text UTF8"))?;
+            let mut partitions=Vec::new();
+            for line in input.lines(){
+                if line.trim().is_empty(){continue;}
+                let f:Vec<_>=line.split_ascii_whitespace().collect();
+                if f.len()!=4||partitions.len()>=atomdb::topology::MAX_PARTITIONS{return Err(Error::Invalid("topology lines: first last database_id leaf_digest"));}
+                partitions.push(atomdb::topology::Partition{first:f[0].parse().map_err(|_|Error::Invalid("topology first"))?,last:f[1].parse().map_err(|_|Error::Invalid("topology last"))?,
+                    database_identity:topology_hex(f[2])?,leaf_der_blake2b512:topology_hex(f[3])?});
+            }
+            let topology=atomdb::topology::Topology::new(cluster,epoch,partitions)?;
+            let signed=topology.sign(&signer)?;
+            write_new_public(arg(a,6)?,&signed)?;
+            println!("topology_cluster={} epoch={} exact_digest={} partitions={}",topology_hex_text(&cluster),epoch,topology_hex_text(&atomdb::topology::Topology::artifact_digest(&signed)),topology.partitions().len());
+            println!("Retain exact digest, epoch, cluster and topology authority public key independently.");
+        }
+        #[cfg(all(unix,feature="server-pq"))]
+        "topology-enroll"|"topology-inspect"=>{
+            if !(9..=10).contains(&a.len()){return Err(Error::Invalid("topology-enroll/topology-inspect DB PASSWORD_FILE SIGNED_TOPOLOGY PUBLIC_KEY CLUSTER EPOCH DIGEST [DB_KEY_FILE]"));}
+            let password=password(arg(a,3)?)?;
+            let key=a.get(9).map(|p|key_file(p)).transpose()?;
+            let topology=load_topology(arg(a,4)?,arg(a,5)?,arg(a,6)?,arg(a,7)?,arg(a,8)?)?;
+            let binding=if arg(a,1)?=="topology-enroll"{
+                atomdb::topology::enroll(arg(a,2)?,&password,key.as_ref().map(|k|&**k),&topology)?
+            }else{atomdb::topology::inspect_associated(arg(a,2)?,&password,key.as_ref().map(|k|&**k),&topology)?};
+            println!("cluster={} epoch={} database={} first={} last={} digest={}",topology_hex_text(&binding.cluster),binding.epoch,topology_hex_text(&binding.partition.database_identity),binding.partition.first,binding.partition.last,topology_hex_text(&binding.digest));
+        }
+        #[cfg(feature="server-pq")]
         "identity-raw"|"identity-rel"=>{
             let pw=password(arg(a,3)?)?;let k=a.get(4).map(|s|key_file(s)).transpose()?;
             let id=if arg(a,1)?=="identity-raw"{
@@ -404,8 +450,18 @@ fn main_run(a:&[String])->Result<()>{
             let(mut pitr_dir,mut pitr_key,mut pitr_minimum,mut pitr_control)=(None,None,None,false);
             #[cfg(all(unix,feature="server-pq"))]
             let mut pitr_shared=None;
+            #[cfg(all(unix,feature="server-pq"))]
+            let mut partition_topology=None;
             while let Some(flag)=flags.next(){match flag.as_str(){
                 "--allow-remote"=>options.allow_remote=true,
+                #[cfg(all(unix,feature="server-pq"))]
+                "--partition-topology"=>{
+                    if partition_topology.is_some(){return Err(Error::Invalid("duplicate partition topology option"));}
+                    let mut next=||flags.next().ok_or(Error::Invalid("partition topology requires file, public key, cluster hex, epoch, digest"));
+                    let file=next()?;let public=next()?;let cluster=next()?;let epoch=next()?;let digest=next()?;
+                    partition_topology=Some(load_topology(file,public,cluster,epoch,digest)?);
+                },
+
                 "--require-owner-keys"=>options.require_owner_keys=true,
                 #[cfg(feature="server-pq")]
                 "--strict-pq-certs"=>strict_server=true,
@@ -451,6 +507,10 @@ fn main_run(a:&[String])->Result<()>{
                 _=>return Err(Error::Invalid("unknown server option")),
             }}
             if rel_journal&&!relational{return Err(Error::Invalid("--rel-journal requires serve-rel"));}
+            #[cfg(all(unix,feature="server-pq"))]
+            if partition_topology.is_some()&&(relational||!strict_server||!options.require_owner_keys){
+                return Err(Error::Invalid("signed topology requires raw serve, strict PQ certificates and owner-key authentication"));
+            }
             #[cfg(unix)]
             if managed_key.is_some()&&!relational||managed_minimum.is_some()&&managed_key.is_none(){return Err(Error::Invalid("managed database requires serve-rel and management key"));}
             #[cfg(all(unix,feature="server-pq"))]
@@ -526,8 +586,18 @@ fn main_run(a:&[String])->Result<()>{
                 };
                 Server::bind_relational(addr,db,users,tls,audit,options)?
             }else{
-                let db=SharedDb::new(Db::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;
-                Server::bind(addr,db,users,tls,audit,options)?
+                #[cfg(all(unix,feature="server-pq"))]
+                if let Some(topology)=partition_topology{
+                    Server::bind_partition(addr,Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k),&topology,users,arg(a,5)?,arg(a,6)?,audit,options)?
+                }else{
+                    let db=SharedDb::new(Db::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;
+                    Server::bind(addr,db,users,tls,audit,options)?
+                }
+                #[cfg(not(all(unix,feature="server-pq")))]
+                {
+                    let db=SharedDb::new(Db::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;
+                    Server::bind(addr,db,users,tls,audit,options)?
+                }
             };drop(pw);drop(db_key);
             #[cfg(all(unix,feature="server-pq"))]
             let activation=if let (Some(dir),Some(key))=(activation_dir,activation_key){
@@ -647,7 +717,7 @@ fn main_run(a:&[String])->Result<()>{
             }
             require_reply(client.quit()?)?;
         }
-        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in] [--managed-key-file MANAGEMENT_KEY_FILE] [--managed-minimum-checkpoint-file TRUSTED_CHECKPOINT] (DIR instead of DB.atomdb; managed mode always journaled). Strict PQ managed operator: --data-key-rotation-stdin --require-owner-keys --strict-pq-certs (Unix only).\nUnix strict PQ relational PITR: --rel-journal --pitr-archive-dir DIR --pitr-key-file KEY --pitr-minimum-file TRUSTED_CHECKPOINT --require-owner-keys --strict-pq-certs [--pitr-checkpoint-stdin]; local pitr-status or pitr-checkpoint<TAB>NEW_FILE; managed DEK combination unavailable.\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command. Unix durable account activation: account-activation-init NEW_DIR USERS_FILE MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; account-activation-inspect DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE [TRUSTED_MINIMUM]; serve flags --account-activation-dir DIR --account-activation-key-file FILE [--account-activation-minimum-file CHECKPOINT] --require-owner-keys. Trusted stdin checkpoint<TAB>NEW_FILE. Strict PQ certificate policy: serve/serve-rel [LISTEN_ADDR] --strict-pq-certs; client prefix --strict-pq-certs before optional --key-login."),
+        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in] [--managed-key-file MANAGEMENT_KEY_FILE] [--managed-minimum-checkpoint-file TRUSTED_CHECKPOINT] (DIR instead of DB.atomdb; managed mode always journaled). Strict PQ managed operator: --data-key-rotation-stdin --require-owner-keys --strict-pq-certs (Unix only).\nUnix strict PQ signed raw topology: topology-sign PRIVATE_DER CLUSTER_HEX EPOCH ASSIGNMENTS_TEXT NEW_SIGNED_FILE; topology-enroll/topology-inspect DB PASSWORD_FILE SIGNED_TOPOLOGY PUBLIC_KEY CLUSTER EPOCH DIGEST [DB_KEY_FILE]; serve --partition-topology SIGNED_FILE PUBLIC_KEY CLUSTER EPOCH DIGEST --require-owner-keys --strict-pq-certs.\nUnix strict PQ relational PITR: --rel-journal --pitr-archive-dir DIR --pitr-key-file KEY --pitr-minimum-file TRUSTED_CHECKPOINT --require-owner-keys --strict-pq-certs [--pitr-checkpoint-stdin]; local pitr-status or pitr-checkpoint<TAB>NEW_FILE; managed DEK combination unavailable.\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command. Unix durable account activation: account-activation-init NEW_DIR USERS_FILE MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; account-activation-inspect DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE [TRUSTED_MINIMUM]; serve flags --account-activation-dir DIR --account-activation-key-file FILE [--account-activation-minimum-file CHECKPOINT] --require-owner-keys. Trusted stdin checkpoint<TAB>NEW_FILE. Strict PQ certificate policy: serve/serve-rel [LISTEN_ADDR] --strict-pq-certs; client prefix --strict-pq-certs before optional --key-login."),
         _=>return Err(Error::Invalid("unknown server command")),
     }
     Ok(())

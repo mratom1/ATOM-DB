@@ -1,0 +1,1 @@
+PASS: signed exact manifest CLI; native durable enrollment; ordinary open refused; signed Rust router; real strict-PQ TLS processes; direct cross-shard GET/PUT/DELETE denied; restart preserves ownership and records; unavailable shard no fallback.

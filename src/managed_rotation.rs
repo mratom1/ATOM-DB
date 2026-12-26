@@ -232,7 +232,7 @@ impl ManagedRelDb{
         if old.checkpoint()!=expected{return Err(Error::Invalid("managed recovery identity/epoch changed"));}
         let p=old.file(&dir);private_regular(&p)?;
         let (mut db,intent)=crate::journal::selected_relational(&p,password,db_key)?;
-        crate::journal::ensure_no_pitr_association(&p)?;
+        crate::journal::ensure_no_association(&p)?;
         validate_recovery_source(&db,old)?;
         if intent.intended_generation!=intended_generation{return Err(Error::Invalid("managed recovery intended generation mismatch"));}
         let data_floor=intended_generation.checked_add(1).ok_or(Error::Invalid("recovery data generation exhausted"))?;
@@ -270,7 +270,7 @@ impl ManagedRelDb{
         let file_id=fresh_file_id()?;
         let dir=&self.dir;let key=&self.key;
         let result=self.shared.managed_access(|db|{
-            crate::journal::ensure_no_pitr_association(&old.file(dir))?;
+            crate::journal::ensure_no_association(&old.file(dir))?;
             verify_manifest_db(db,old)?;
             db.guard_managed_journal()?;
             if read_current(dir,key)?!=old{return Err(Error::Corrupt("managed manifest changed outside locked owner"));}

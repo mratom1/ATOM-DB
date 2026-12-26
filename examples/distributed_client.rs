@@ -3,7 +3,7 @@
 //! from independently protected files, never embedded in source or args.
 #[cfg(feature="server-pq")]
 mod example{
-    use atomdb::{distributed::{Router,ShardCredentials,ShardMap,ShardSpec,Health},pq_identity::OwnerSigningKey};
+    use atomdb::{distributed::{Router,ShardCredentials,ShardMap,ShardSpec,Health},pq_identity::OwnerSigningKey,topology::{VerifiedTopology,MAX_TOPOLOGY_BYTES}};
     use std::{error::Error,fs::File,io::{self,Read,Write},path::{Path,PathBuf},time::Duration};
     use zeroize::Zeroizing;
     type Result<T>=std::result::Result<T,Box<dyn Error>>;
@@ -50,7 +50,16 @@ mod example{
     }
     pub fn run()->Result<()>{
         // SPLIT is inclusive last key for A. B covers SPLIT+1 through MAX.
-        let args=std::env::args_os().skip(1).collect::<Vec<_>>();
+        let raw_args=std::env::args_os().skip(1).collect::<Vec<_>>();
+        let (args,verified)=if raw_args.first().is_some_and(|x|x=="--signed-topology"){
+            if raw_args.len()<11{return Err(err("signed topology requires SIGNED_FILE PUBLIC_KEY CLUSTER EPOCH DIGEST before normal arguments"));}
+            let signed=read(Path::new(&raw_args[1]),MAX_TOPOLOGY_BYTES,false)?;
+            let public=read(Path::new(&raw_args[2]),16384,false)?;
+            let cluster=fixed_hex::<32>(raw_args[3].to_str().ok_or_else(||err("invalid cluster"))?)?;
+            let epoch=raw_args[4].to_str().ok_or_else(||err("invalid epoch"))?.parse()?;
+            let digest=fixed_hex::<64>(raw_args[5].to_str().ok_or_else(||err("invalid digest"))?)?;
+            (&raw_args[6..],Some(VerifiedTopology::verify(&signed,&public,cluster,epoch,digest)?))
+        }else{(&raw_args[..],None)};
         if args.len()<5||args.len()>6{return Err(err("usage: distributed_client SPLIT A.conf B.conf get|put|delete|probe KEY [VALUE_FILE]"));}
         let split:u64=args[0].to_str().ok_or_else(||err("invalid split"))?.parse()?;
         let next=split.checked_add(1).ok_or_else(||err("split must be below u64::MAX"))?;
@@ -58,7 +67,9 @@ mod example{
         let (a,ac)=load(Path::new(&args[1]),0,split)?;
         let (b,bc)=load(Path::new(&args[2]),next,u64::MAX)?;
         let map=ShardMap::new(vec![a,b],1)?;
-        let mut router=Router::new(map,vec![ac,bc],2,Duration::from_secs(8))?;
+        let mut router=if let Some(topology)=verified{
+            Router::new_with_topology(map,&topology,vec![ac,bc],2,Duration::from_secs(8))?
+        }else{Router::new(map,vec![ac,bc],2,Duration::from_secs(8))?};
         match (args[3].to_str().ok_or_else(||err("invalid operation"))?,args.len()){
             ("get",5)=>{
                 let data=router.get(k)?.ok_or_else(||err("record not found"))?;

@@ -1,0 +1,11 @@
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+    Finished `release` profile [optimized] target(s) in 2.75s
+     Running tests/topology.rs (target/release/deps/topology-71ad1f02a795d1bd)
+
+running 4 tests
+test signed_topology_canonical_exact_independent_pins ... ok
+test unix::direct_clients_cannot_bypass_signed_partition_router_and_restart ... ok
+test unix::durable_enrollment_refuses_outside_rows_wrong_source_and_tamper ... ok
+test unix::strict_router_rejects_correct_identity_and_leaf_without_enrollment ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.30s

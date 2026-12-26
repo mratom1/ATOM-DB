@@ -164,6 +164,8 @@ pub fn verify(source: impl AsRef<Path>, password: &[u8], key_file: Option<&[u8;3
 pub fn restore(source: impl AsRef<Path>, dest: impl AsRef<Path>, password: &[u8], key_file: Option<&[u8; 32]>) -> Result<BackupReport> {
     let dest = dest.as_ref();
     require_new(dest)?;
+    crate::journal::ensure_no_pending(dest)?;
+    crate::journal::ensure_no_association(dest)?;
     let mut file = File::open(source)?;
     let h = parse_header(&mut file)?;
     let cipher = derive(&h, password, key_file)?;
@@ -193,6 +195,7 @@ pub fn restore_encrypted(source:impl AsRef<Path>,dest:impl AsRef<Path>,archive_p
     let dest=dest.as_ref();
     require_new(dest)?;
     crate::journal::ensure_no_pending(dest)?;
+    crate::journal::ensure_no_association(dest)?;
     let mut file=File::open(source)?;
     let h=parse_header(&mut file)?;
     let cipher=derive(&h,archive_password,archive_key)?;

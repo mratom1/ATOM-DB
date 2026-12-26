@@ -131,6 +131,7 @@ fn new_staging(dest:&Path,stats:crate::Stats,password:&[u8],key:Option<&[u8;32]>
     ->Result<(tempfile::TempPath,Db)>{
     crate::backup::require_new(dest)?;
     crate::journal::ensure_no_pending(dest)?;
+    crate::journal::ensure_no_association(dest)?;
     // NamedTempFile supplies exclusive creation and restrictive defaults; only
     // encrypted bytes ever enter staging, even when the process aborts.
     let (file,path)=tempfile::NamedTempFile::new_in(crate::backup::parent_of(dest))?.into_parts();

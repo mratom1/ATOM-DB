@@ -245,7 +245,9 @@ See DISTRIBUTED_RANGE_ROUTING_TEST_REPORT.md for the actual result.
 The Rust integration tests use multiple socket listeners and independent stores inside
 one local test process; the executable smoke runs separate server processes.
 Neither is a multi-host resilience certification.
-Remaining: server-enforced partition bounds, authenticated versioned map
+The optional Unix signed static topology now provides server-enforced raw
+partition bounds and independently pinned authenticated static maps (see
+SIGNED_STATIC_TOPOLOGY.md). Remaining: cross-platform enforcement, dynamic map
 distribution, safe repartitioning, shard-wide query/transaction protocols,
 replica consistency, leader election, failover/recovery, network partition
 handling, cross-shard transactions, distributed backup, global quotas and

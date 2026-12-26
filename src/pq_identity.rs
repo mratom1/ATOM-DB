@@ -45,6 +45,14 @@ impl OwnerSigningKey{
         if n!=SIGNATURE_BYTES{return Err(Error::Invalid("unexpected login signature size"));}
         Ok(sig)
     }
+    /// Sign a canonical bounded topology body under a separate domain.
+    pub(crate) fn sign_topology_body(&self,body:&[u8])->Result<[u8;SIGNATURE_BYTES]>{
+        let msg=topology_message(body)?;
+        let mut sig=[0;SIGNATURE_BYTES];
+        let n=self.0.sign(&msg,&mut sig).map_err(|_|Error::Invalid("topology signing failed"))?;
+        if n!=SIGNATURE_BYTES{return Err(Error::Invalid("unexpected topology signature size"));}
+        Ok(sig)
+    }
     /// Sign bytes of an immutable, already consistent export. The caller is
     /// responsible for snapshot consistency and independently trusted database
     /// identifier and sequence. No database file is mutated.
@@ -133,4 +141,15 @@ pub(crate) fn verify_account_key_request(public:&[u8],request:&[u8],proof:&[u8])
     if proof.len()!=SIGNATURE_BYTES{return Err(Error::Invalid("invalid account key proof length"));}
     UnparsedPublicKey::new(&ML_DSA_65,public).verify(&account_key_request_message(public,request)?,proof)
         .map_err(|_|Error::Invalid("account key proof not authenticated"))
+}
+
+fn topology_message(body:&[u8])->Result<Vec<u8>>{
+    if body.is_empty()||body.len()>256*1024{return Err(Error::Invalid("topology body length"));}
+    let mut msg=b"ATOMDB-MLDSA65-STATIC-TOPOLOGY-V1\0".to_vec();
+    msg.extend_from_slice(body);Ok(msg)
+}
+pub(crate) fn verify_topology_body(public:&[u8],body:&[u8],signature:&[u8])->Result<()>{
+    if public.len()!=PUBLIC_KEY_BYTES||signature.len()!=SIGNATURE_BYTES{return Err(Error::Invalid("topology key/signature length"));}
+    UnparsedPublicKey::new(&ML_DSA_65,public).verify(&topology_message(body)?,signature)
+        .map_err(|_|Error::Invalid("topology signature not authenticated"))
 }

@@ -465,7 +465,7 @@ pub fn recover(dir:impl AsRef<Path>,destination:impl AsRef<Path>,generation:u64,
     key_check(key)?;
     if destination_key.is_some_and(|k|k==key){return Err(Error::Invalid("PITR archive/destination keys must be independent"));}
     if destination_password.is_empty()||destination_password.len()>1024{return Err(Error::Invalid("destination password length must be 1..1024 bytes"));}
-    let dest=destination.as_ref();crate::backup::require_new(dest)?;crate::journal::ensure_no_pending(dest)?;crate::journal::ensure_no_pitr_association(dest)?;
+    let dest=destination.as_ref();crate::backup::require_new(dest)?;crate::journal::ensure_no_pending(dest)?;crate::journal::ensure_no_association(dest)?;
     let archive=ArchiveLock::open(dir.as_ref())?;
     if fs::canonicalize(crate::backup::parent_of(dest))?.starts_with(&archive.dir){return Err(Error::Invalid("PITR recovery destination must be outside archive"));}
     let checked=scan(&archive.dir,key,minimum,Some(generation),None,|_,_,_|Ok(()))?;

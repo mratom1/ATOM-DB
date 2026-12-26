@@ -13,7 +13,7 @@ Tracking the user's 21-section ATOM DB master specification. Mark features only 
 | 6 | Audited AEAD, KDF, keys/password/key files, encrypted logs and backup; RBAC/rate limits/TLS/audit; malformed-file fuzzing | AEAD live/backup, encrypted intents, KEK rewrap and verified fresh-DEK copy; TLS/RBAC, ML-DSA account keys, staged key lifecycle, strict ML-DSA TLS certificate profile, managed quiesced DEK cutover and authenticated journal recovery, durable live account activation, coverage fuzz; nonblocking live DEK rotation, HSM, independent audit pending |
 | 7 | C ABI + Dart FFI/JNI/other SDKs (Rust, Kotlin/Java, C/C++, Python, JS/TS, .NET, Go, optional WASM) | Rust/C, Dart/JNI, Python/Go/Node/.NET scoped wrappers and Linux installables; broader typed/async, all-platform packages pending |
 | 8 | Independent multiclient server, authenticated bounded protocol, cursor/cancel, pool, resource profiles, backup/restore/monitoring | Opt-in Rust raw/relational TLS, table-ID ACL, prepared single/batch, bounded requests; trusted local live AUTH3 reload and durable activation verified; pooling, remote role/account administration and operational admin pending |
-| 9 | Partition/shard/replica, leader election, rebalancing, failure recovery, explicit consistency, distributed transactions when verified | Static client-side range partition routing over independent strict-PQ raw servers and authenticated health probe verified; replication, server enforced ownership, leader election/consensus, rebalancing, failure recovery and distributed transactions pending |
+| 9 | Partition/shard/replica, leader election, rebalancing, failure recovery, explicit consistency, distributed transactions when verified | Static client-side range partition routing over independent strict-PQ raw servers, authenticated health probe and Unix signed static raw ownership verified; replication, portable ownership, leader election/consensus, rebalancing, failure recovery and distributed transactions pending |
 | 10 | Flutter Studio Windows/Android/Linux/macOS, SQL editor, explorer/grid, virtualized cursor pagination, designer, permissions, analytics, import/export, backup; English/Myanmar | Windows Studio scoped actual UI test; multi-platform runtime, remote admin and full features pending |
 | 11 | 100k, 1M, 10M, 100M, 1B and multi-billion partition tests; equivalent durable peer comparisons; cold/warm P50/P95/P99/max, memory/CPU/storage, mixed workload, crash/compaction | Initial sorted and incremental benchmark; see results |
 | 12 | Production hardening, unit/integration/e2e/fuzz/long stress, CI each target, SDK docs and bilingual guides, installers/APK/macOS/Linux/Docker, release notes | Real regression/loopback SDK and bounded coverage fuzz, Linux developer packages; Docker recipe unexecuted; other packages, sustained stress and certification pending |
@@ -91,3 +91,11 @@ See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTR
 See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
 
 See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+
+## Signed static topology continuation
+
+Native raw RF=1 signed static ownership is now implemented in `src/topology.rs`,
+`src/server.rs`, and `src/distributed.rs`; see [SIGNED_STATIC_TOPOLOGY.md](SIGNED_STATIC_TOPOLOGY.md)
+for its exact trust model, actual CLI and Rust integration, evidence and
+remaining gates. Unix ownership only; not replication, quorum consensus,
+failover, dynamic rebalancing, distributed SQL or transactions.

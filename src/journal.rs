@@ -44,6 +44,22 @@ pub(crate) fn ensure_no_pitr_association(source:&Path)->Result<()>{
         Ok(_)=>Err(Error::Invalid("PITR-associated database requires dedicated archive open; native recovery disabled")),
     }
 }
+/// A shard-associated source is owned by a dedicated signed-topology server.
+pub(crate) fn shard_association_path(path:impl AsRef<Path>)->Result<PathBuf>{
+    let mut name=sidecar_path(path)?.into_os_string();name.push(".shard-association");
+    Ok(PathBuf::from(name))
+}
+pub(crate) fn ensure_no_shard_association(source:&Path)->Result<()>{
+    match fs::symlink_metadata(shard_association_path(source)?){
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),
+        Err(e)=>Err(e.into()),
+        Ok(_)=>Err(Error::Invalid("shard-associated database requires dedicated topology server; ordinary open/recovery disabled")),
+    }
+}
+pub(crate) fn ensure_no_association(source:&Path)->Result<()>{
+    ensure_no_pitr_association(source)?;
+    ensure_no_shard_association(source)
+}
 fn absent(path:&Path)->Result<()>{
     match fs::symlink_metadata(path){
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),
@@ -241,10 +257,10 @@ pub fn inspect(source:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Res
 /// credentials, full verification and byte comparison. Never modifies source
 /// or sidecar, never automatically selects a stale generation.
 pub fn recover_raw(source:impl AsRef<Path>,destination:impl AsRef<Path>,generation:u64,password:&[u8],key:Option<&[u8;32]>,dest_password:&[u8],dest_key:Option<&[u8;32]>)->Result<JournalRecoveryReport>{
-    ensure_no_pitr_association(source.as_ref())?;
+    ensure_no_association(source.as_ref())?;
     crate::backup::require_new(destination.as_ref())?;
     let (mut db,inspection)=selected(source.as_ref(),password,key,crate::recovery::DatabaseMode::Raw)?;
-    ensure_no_pitr_association(source.as_ref())?;
+    ensure_no_association(source.as_ref())?;
     if generation!=inspection.intended_generation{return Err(Error::Invalid("explicit journal intended generation mismatch"));}
     let copy=crate::compact::recover_raw_snapshot(&mut db,destination.as_ref(),dest_password,dest_key)?;
     Ok(JournalRecoveryReport{inspection,copy})
@@ -276,10 +292,10 @@ pub fn inspect_relational(source:impl AsRef<Path>,password:&[u8],key:Option<&[u8
     let (_,report)=selected_relational(source.as_ref(),password,key)?;Ok(report)
 }
 pub fn recover_relational(source:impl AsRef<Path>,destination:impl AsRef<Path>,generation:u64,password:&[u8],key:Option<&[u8;32]>,dest_password:&[u8],dest_key:Option<&[u8;32]>)->Result<RelJournalRecoveryReport>{
-    ensure_no_pitr_association(source.as_ref())?;
+    ensure_no_association(source.as_ref())?;
     crate::backup::require_new(destination.as_ref())?;
     let (mut db,inspection)=selected_relational(source.as_ref(),password,key)?;
-    ensure_no_pitr_association(source.as_ref())?;
+    ensure_no_association(source.as_ref())?;
     if generation!=inspection.intended_generation{return Err(Error::Invalid("explicit journal intended generation mismatch"));}
     let copy=crate::compact::recover_relational_snapshot(&mut db,destination.as_ref(),dest_password,dest_key)?;
     if (copy.tables,copy.records)!=(inspection.tables,inspection.records){return Err(Error::Corrupt("journal relational recovery totals mismatch"));}

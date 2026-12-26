@@ -457,7 +457,7 @@ impl Db {
                 "page size must be 4096, 8192, 16384, 32768 or 65536",
             ));
         }
-        journal::ensure_no_pitr_association(path.as_ref())?;
+        journal::ensure_no_association(path.as_ref())?;
         let file = Backing::create_plain(path.as_ref())?;
         Self::create_on(file,page_size,version)
     }
@@ -472,7 +472,7 @@ impl Db {
     fn create_rotatable_mode(path:impl AsRef<Path>,page_size:u32,version:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         if !valid_page_size(page_size)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid page size or password length"));}
         journal::ensure_no_pending(path.as_ref())?;
-        journal::ensure_no_pitr_association(path.as_ref())?;
+        journal::ensure_no_association(path.as_ref())?;
         let file=Backing::create_rotatable(path.as_ref(),version,page_size,password,key)?;
         Self::create_on(file,page_size,version)
     }
@@ -493,7 +493,7 @@ impl Db {
     fn create_encrypted_mode(path:impl AsRef<Path>,page_size:u32,version:u32,password:&[u8],key_file:Option<&[u8;32]>) ->Result<Self>{
         if !valid_page_size(page_size)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid page size or password length"));}
         journal::ensure_no_pending(path.as_ref())?;
-        journal::ensure_no_pitr_association(path.as_ref())?;
+        journal::ensure_no_association(path.as_ref())?;
         let file=Backing::create_encrypted(path.as_ref(),version,page_size,password,key_file)?;
         Self::create_on(file,page_size,version)
     }
@@ -531,7 +531,7 @@ impl Db {
     }
     fn open_mode(path: impl AsRef<Path>, version: u32) -> Result<Self> {
         let backing=Backing::open_plain(path.as_ref())?;
-        journal::ensure_no_pitr_association(path.as_ref())?;
+        journal::ensure_no_association(path.as_ref())?;
         Self::open_on(backing,version)
     }
     pub fn open_encrypted(path:impl AsRef<Path>,password:&[u8],key_file:Option<&[u8;32]>)->Result<Self>{
@@ -562,13 +562,14 @@ impl Db {
         let path=path.as_ref();
         let backing=Backing::open_encrypted(path,version,password,key_file)?;
         journal::ensure_no_pending(path)?;
-        journal::ensure_no_pitr_association(path)?;
+        journal::ensure_no_association(path)?;
         Self::open_on(backing,version)
     }
     #[cfg(unix)]
     fn open_encrypted_for_pitr(path:&Path,version:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         let backing=Backing::open_encrypted(path,version,password,key)?;
         journal::ensure_no_pending(path)?;
+        journal::ensure_no_shard_association(path)?;
         // The archive entrypoint authenticates the marker while retaining this exclusive lock.
         std::fs::symlink_metadata(journal::pitr_association_path(path)?)?;
         Self::open_on(backing,version)
@@ -1644,6 +1645,8 @@ pub mod rotation;
 pub mod server;
 #[cfg(feature="server")]
 pub mod distributed;
+#[cfg(feature="server-pq")]
+pub mod topology;
 #[cfg(feature="server")]
 pub mod remote_sql;
 #[cfg(test)]

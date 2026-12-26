@@ -77,3 +77,11 @@ See ACCOUNT_LIVE_RELOAD.md and ACCOUNT_DURABLE_ACTIVATION.md: trusted-local live
 
 ## Physical generation archive and sharded client checkpoint
 Source-authenticated PITR association sidecar protects modern ordinary open paths against accidentally continuing without the archive. Its base checkpoint is authenticated under the source native DEK; separately encrypted physical redo archive has exact authenticated generation chain and independent trusted minimum checkpoint. A malicious/legacy writer that can ignore or delete the sidecar, copy/rename file without marker, or manipulate hard-link aliases is outside this guard; no hostile filesystem proof without externally advanced anchors. Explicit recovery to a new verified encrypted identity only, never source overwrite. See PHYSICAL_PITR_ARCHIVE.md. Static distributed client now checks independently pinned BLAKE2b-512 exact server leaf DER **before** any AUTH3 password and verifies strict PQ CA/name and source DB identity; this binds endpoint trust, not malicious-server attestation. No replication/consensus or account key reuse across unrelated endpoints implied. See DISTRIBUTED_RANGE_ROUTING.md.
+
+## Signed static topology continuation
+
+Native raw RF=1 signed static ownership is now implemented in `src/topology.rs`,
+`src/server.rs`, and `src/distributed.rs`; see [SIGNED_STATIC_TOPOLOGY.md](SIGNED_STATIC_TOPOLOGY.md)
+for its exact trust model, actual CLI and Rust integration, evidence and
+remaining gates. Unix ownership only; not replication, quorum consensus,
+failover, dynamic rebalancing, distributed SQL or transactions.
