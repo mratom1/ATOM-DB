@@ -1,0 +1,351 @@
+//! Strict-PQ election-only transport and bounded operator-triggered campaign.
+//! The certificate is historical election evidence, not a leadership lease,
+//! native write capability, replicated log, or failover protocol.
+use super::*;
+use crate::consensus_election::{self as e,Checkpoint,ElectionNode,NodeId,NodeState,Request,VerifiedMembership,Vote};
+use blake2::{Blake2b512,Digest};
+use std::{path::PathBuf,os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt}};
+
+pub const ELECTION_ALPN:&[u8]=b"atomdb-election-v1";
+const MAX_MAP:usize=32768;
+const MAX_FLOORS:u64=65536;
+const MAX_STAGE:usize=64;
+const FLOOR_LOCK:&str="FLOOR.LOCK";
+const STAGE:&str=".atom-election-floor-stage-";
+fn bad(s:&'static str)->Error{Error::Invalid(s)}
+fn hash(b:&[u8])->[u8;64]{Blake2b512::digest(b).into()}
+fn hex<const N:usize>(s:&str)->Result<[u8;N]>{
+    if s.len()!=N*2||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err(bad("election endpoint map hex field"));}
+    let mut b=[0;N];for(i,x)in b.iter_mut().enumerate(){*x=u8::from_str_radix(&s[i*2..i*2+2],16).map_err(|_|bad("election endpoint map hex"))?;}Ok(b)
+}
+#[derive(Clone,Debug)]
+struct Endpoint{node:NodeId,address:SocketAddr,hostname:String,ca:PathBuf,leaf:[u8;64]}
+/// Exact, independently pinned local endpoint map. No network-supplied
+/// endpoint or CA path is accepted. Format: ATOMDB-ELECTION-ENDPOINTS-V1
+/// TAB membership digest, newline then one tab-separated row per member:
+/// node hex, literal socket address, TLS name, absolute local CA path, leaf pin.
+#[derive(Clone,Debug)]
+pub struct ElectionPeerMap{membership:VerifiedMembership,pin:[u8;64],endpoints:BTreeMap<NodeId,Endpoint>}
+impl ElectionPeerMap{
+    pub fn artifact_digest(b:&[u8])->[u8;64]{hash(b)}
+    pub fn verify(membership:VerifiedMembership,bytes:&[u8],pin:[u8;64])->Result<Self>{
+        if bytes.is_empty()||bytes.len()>MAX_MAP||pin==[0;64]||hash(bytes)!=pin{return Err(bad("election endpoint map exact independent pin/size mismatch"));}
+        let text=std::str::from_utf8(bytes).map_err(|_|bad("election endpoint map UTF8"))?;
+        let mut lines=text.lines();
+        let header=lines.next().ok_or(bad("election endpoint map header missing"))?;
+        let (magic,mp)=header.split_once('\t').ok_or(bad("election endpoint map header"))?;
+        if magic!="ATOMDB-ELECTION-ENDPOINTS-V1"||hex::<64>(mp)?!=membership.pin(){return Err(bad("election endpoint map membership mismatch"));}
+        let mut endpoints=BTreeMap::new();let mut addresses=BTreeSet::new();let mut leaves=BTreeSet::new();
+        for line in lines{
+            if endpoints.len()>=e::MAX_MEMBERS{return Err(bad("election endpoint count bound"));}
+            let f:Vec<_>=line.split('\t').collect();
+            if f.len()!=5{return Err(bad("election endpoint row fields"));}
+            let node=hex::<16>(f[0])?;membership.key(node)?;
+            let address=f[1].parse::<SocketAddr>().map_err(|_|bad("election endpoint literal address"))?;
+            if address.port()==0||address.ip().is_unspecified()||address.ip().is_multicast()||!addresses.insert(address){return Err(bad("election endpoint duplicate or invalid address"));}
+            let hostname=f[2];
+            if hostname.len()>253||hostname.is_empty()||!hostname.is_ascii()||ServerName::try_from(hostname.to_owned()).is_err(){return Err(bad("election endpoint TLS name"));}
+            let ca=PathBuf::from(f[3]);if f[3].len()>2048||!ca.is_absolute(){return Err(bad("election endpoint CA path must be absolute local file"));}
+            let leaf=hex::<64>(f[4])?;
+            if leaf==[0;64]||!leaves.insert(leaf){return Err(bad("election endpoint missing or duplicate leaf pin"));}
+            if endpoints.insert(node,Endpoint{node,address,hostname:hostname.into(),ca,leaf}).is_some(){return Err(bad("election endpoint duplicate node"));}
+        }
+        if endpoints.len()!=membership.members().len(){return Err(bad("election endpoint map must contain exact fixed membership"));}
+        Ok(Self{membership,pin,endpoints})
+    }
+    pub fn pin(&self)->[u8;64]{self.pin}
+    fn peer(&self,node:NodeId)->Result<&Endpoint>{self.endpoints.get(&node).ok_or(bad("unknown election endpoint"))}
+    /// Strict TLS chain, hostname, PQ profile and exact independently pinned
+    /// leaf BEFORE sending the candidate request. Authenticate and bind the
+    /// returned signed vote to the expected peer and exact request.
+    pub fn request_vote(&self,node:NodeId,artifact:&[u8],timeout:Duration)->Result<Option<Vec<u8>>>{
+        let request=Request::verify(artifact,&self.membership)?;
+        let peer=self.peer(node)?;
+        let mut c=Client::connect_for(peer.address,&peer.hostname,&peer.ca,timeout,ELECTION_ALPN,true)?;
+        if c.verified_peer_leaf_blake2b512()?!=peer.leaf{
+            c.close_before_authentication();return Err(bad("election TLS leaf differs from independent endpoint pin"));
+        }
+        let r=c.request_bounded(artifact,e::VOTE_BYTES+1)?;
+        match r.status{
+            OK=>{let v=Vote::verify(&r.data,&self.membership,request)?;
+                if v.voter!=peer.node{return Err(bad("election grant signer differs from pinned endpoint node"));}Ok(Some(r.data))}
+            DENIED if r.data.is_empty()=>Ok(None),
+            _=>Err(bad("election peer rejected request or returned malformed response"))
+        }
+    }
+}
+
+fn private_dir(p:&Path)->Result<PathBuf>{
+    let m=fs::symlink_metadata(p)?;
+    if !m.is_dir()||m.permissions().mode()&0o077!=0{return Err(bad("election floor directory must be private real directory"));}
+    let c=fs::canonicalize(p)?;let n=fs::symlink_metadata(&c)?;
+    if !n.is_dir()||n.permissions().mode()&0o077!=0||(m.dev(),m.ino())!=(n.dev(),n.ino()){return Err(bad("election floor directory changed"));}
+    Ok(c)
+}
+fn floor_file(path:&Path,max:u64,lock:bool)->Result<File>{
+    let m=fs::symlink_metadata(path)?;
+    if !m.is_file()||m.permissions().mode()&0o077!=0||m.len()>max||lock&&m.nlink()!=1{return Err(bad("election floor file must be private regular bounded"));}
+    let f=OpenOptions::new().read(true).write(lock).open(path)?;let n=f.metadata()?;
+    if !n.is_file()||n.permissions().mode()&0o077!=0||n.len()>max||(m.dev(),m.ino())!=(n.dev(),n.ino())||lock&&n.nlink()!=1{
+        return Err(bad("election floor file changed"));
+    }
+    Ok(f)
+}
+fn floor_path(dir:&Path,seq:u64)->PathBuf{dir.join(format!("floor-{seq:020}.pin"))}
+fn read_floor(p:&Path)->Result<Checkpoint>{
+    let mut b=Vec::new();floor_file(p,e::CHECKPOINT_BYTES as u64,false)?.take(e::CHECKPOINT_BYTES as u64+1).read_to_end(&mut b)?;
+    Checkpoint::from_bytes(&b)
+}
+/// Local durable no-clobber floor output sink, separate from the node state
+/// directory. This is NOT a remote/hardware monotonic trust service: retain
+/// these exact checkpoints independently of the node for malicious rollback.
+struct FloorSink{dir:PathBuf,_lock:File,last:Option<Checkpoint>}
+impl FloorSink{
+    fn open(dir:&Path,node:&ElectionNode)->Result<Self>{
+        let dir=private_dir(dir)?;
+        if dir.starts_with(node.state_directory())||node.state_directory().starts_with(&dir){return Err(bad("node and floor directories must be disjoint"));}
+        let lockpath=dir.join(FLOOR_LOCK);
+        let lock=match OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&lockpath){
+            Ok(f)=>f,Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>floor_file(&lockpath,0,true)?,Err(e)=>return Err(e.into())};
+        crate::lock_file(&lock)?;
+        let state=node.state()?.checkpoint;
+        let mut last:Option<Checkpoint>=None;let mut count=0u64;let mut stages=0usize;
+        for entry in fs::read_dir(&dir)?{
+            let e=entry?;let name=e.file_name();let name=name.to_str().ok_or(bad("election floor filename UTF8"))?;
+            if name==FLOOR_LOCK{continue;}
+            if name.starts_with(STAGE){
+                stages+=1;if stages>MAX_STAGE{return Err(bad("election floor staging bound"));}
+                floor_file(&e.path(),e::CHECKPOINT_BYTES as u64,false)?;continue;
+            }
+            count+=1;if count>MAX_FLOORS{return Err(bad("election floor count bound"));}
+            let digits=name.strip_prefix("floor-").and_then(|s|s.strip_suffix(".pin")).filter(|s|s.len()==20&&s.bytes().all(|x|x.is_ascii_digit())).ok_or(bad("unexpected election floor entry"))?;
+            let seq=digits.parse::<u64>().map_err(|_|bad("election floor sequence"))?;
+            let c=read_floor(&e.path())?;
+            if c.sequence!=seq||c.membership!=state.membership||c.node!=state.node||c.sequence>state.sequence{return Err(bad("election floor identity, future floor or filename mismatch"));}
+            if last.is_none_or(|p|p.sequence<c.sequence){last=Some(c);}
+        }
+        if let Some(c)=last{node.verify_external_floor(c)?;}
+        let mut sink=Self{dir,_lock:lock,last};sink.store(state)?;Ok(sink)
+    }
+    fn store(&mut self,c:Checkpoint)->Result<()>{
+        if let Some(last)=self.last{
+            if read_floor(&floor_path(&self.dir,last.sequence))?!=last||c.sequence<last.sequence||
+                c.membership!=last.membership||c.node!=last.node||c.sequence==last.sequence&&c!=last{
+                return Err(bad("election floor removed, fork or rollback"));
+            }
+            if c==last{File::open(&self.dir)?.sync_all()?;return Ok(());}
+        }
+        let p=floor_path(&self.dir,c.sequence);
+        let mut stage=tempfile::Builder::new().prefix(STAGE).tempfile_in(&self.dir)?;
+        stage.write_all(&c.to_bytes())?;stage.as_file().sync_all()?;
+        stage.persist_noclobber(&p).map_err(|e|Error::Io(e.error))?;
+        File::open(&self.dir)?.sync_all()?;self.last=Some(c);Ok(())
+    }
+}
+struct Inner{node:ElectionNode,floor:FloorSink,failed:bool}
+impl Inner{
+    fn state(&self)->Result<NodeState>{if self.failed{Err(Error::Poisoned)}else{self.node.state()}}
+    fn persist(&mut self)->Result<()>{
+        let c=self.state()?.checkpoint;
+        if let Err(e)=self.floor.store(c){self.failed=true;return Err(e);}
+        Ok(())
+    }
+}
+pub struct CampaignReport{pub term:u64,pub votes:usize,pub unavailable:usize,pub denied:usize,pub superseded:bool,pub certificate:Option<Vec<u8>>}
+/// Shared owner of the exclusive native ElectionNode. Campaign network I/O
+/// never holds the node mutex; an inbound newer-term grant can supersede it.
+pub struct ElectionControl{inner:Mutex<Inner>,peers:ElectionPeerMap,timeout:Duration}
+impl ElectionControl{
+    pub fn state(&self)->Result<NodeState>{self.inner.lock().map_err(|_|Error::Poisoned)?.state()}
+    fn grant(&self,artifact:&[u8])->Result<Option<Vec<u8>>>{
+        // Reject malformed/signature failures before contending on node state.
+        Request::verify(artifact,&self.peers.membership)?;
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
+        inner.state()?;
+        let vote=inner.node.grant(artifact)?;
+        // Even a valid denial may advance the durable term. Do not emit
+        // response (vote or denial) until local floor output is durable.
+        inner.persist()?;Ok(vote)
+    }
+    pub fn campaign(&self,resume:bool)->Result<CampaignReport>{
+        let (artifact,self_vote,requested)={
+            let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
+            inner.state()?;
+            let (artifact,vote)=if resume{inner.node.resume_election()?}else{inner.node.start_election()?};
+            inner.persist()?;
+            let r=Request::verify(&artifact,&self.peers.membership)?;
+            (artifact,vote,r)
+        };
+        let mut votes=vec![self_vote];let mut unavailable=0;let mut denied=0;
+        let quorum=self.peers.membership.quorum();
+        for peer in self.peers.endpoints.keys().copied().filter(|p|*p!=requested.candidate){
+            if votes.len()>=quorum{break;}
+            // A higher-term inbound vote can end the campaign early.
+            let current=self.state()?;
+            if current.term!=requested.term||current.voted_for!=Some(requested.candidate)||current.request_digest!=requested.request_digest(){
+                return Ok(CampaignReport{term:requested.term,votes:votes.len(),unavailable,denied,superseded:true,certificate:None});
+            }
+            match self.peers.request_vote(peer,&artifact,self.timeout){
+                Ok(Some(v))=>votes.push(v),Ok(None)=>denied+=1,Err(_)=>unavailable+=1,
+            }
+        }
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
+        let state=inner.state()?;
+        inner.persist()?;
+        let superseded=state.term!=requested.term||state.voted_for!=Some(requested.candidate)||state.request_digest!=requested.request_digest();
+        // No live role or writer token is created. This is a point-in-time
+        // check before forming a historical certificate, not fencing.
+        let certificate=if !superseded&&votes.len()>=quorum{Some(e::certificate(&self.peers.membership,&artifact,&votes)?)}else{None};
+        Ok(CampaignReport{term:requested.term,votes:votes.len(),unavailable,denied,superseded,certificate})
+    }
+}
+pub struct ElectionNetwork{listener:TcpListener,tls:Arc<TlsConfig>,control:Arc<ElectionControl>,timeout:Duration,max_connections:usize}
+impl ElectionNetwork{
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind(node:ElectionNode,peers:ElectionPeerMap,cert:impl AsRef<Path>,key:impl AsRef<Path>,floor_dir:impl AsRef<Path>,timeout:Duration,max_connections:usize,allow_remote:bool)->Result<Self>{
+        if timeout<Duration::from_millis(100)||timeout>Duration::from_secs(10)||!(1..=32).contains(&max_connections){return Err(bad("election listener timeout or connection bounds"));}
+        let state=node.state()?;
+        if node.membership().pin()!=peers.membership.pin(){return Err(bad("election node/endpoint membership mismatch"));}
+        let self_peer=peers.peer(state.checkpoint.node)?;
+        if !allow_remote&&!self_peer.address.ip().is_loopback(){return Err(bad("remote election listener requires explicit allow-remote"));}
+        let tls=tls_config_for(cert.as_ref(),key.as_ref(),ELECTION_ALPN,true,Some(self_peer.leaf))?;
+        let floor=FloorSink::open(floor_dir.as_ref(),&node)?;
+        let listener=TcpListener::bind(self_peer.address)?;listener.set_nonblocking(true)?;
+        let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node,floor,failed:false}),peers,timeout});
+        Ok(Self{listener,tls,control,timeout,max_connections})
+    }
+    pub fn local_addr(&self)->Result<SocketAddr>{Ok(self.listener.local_addr()?)}
+    pub fn control(&self)->Arc<ElectionControl>{self.control.clone()}
+    pub fn serve(self,stop:Arc<AtomicBool>)->Result<()>{
+        let active=Arc::new(AtomicUsize::new(0));let mut threads:Vec<thread::JoinHandle<()>>=Vec::new();
+        let mut window=Instant::now();let mut accepted=0usize;
+        let result=loop{
+            let mut i=0;while i<threads.len(){if threads[i].is_finished(){let _=threads.swap_remove(i).join();}else{i+=1;}}
+            if stop.load(Ordering::Acquire){break Ok(());}
+            match self.listener.accept(){
+                Ok((socket,_))=>{
+                    if window.elapsed()>=Duration::from_secs(60){window=Instant::now();accepted=0;}
+                    // Constant-memory total handshake admission bound. A
+                    // malicious peer may exhaust availability, not votes.
+                    if accepted>=256{drop(socket);continue;}accepted+=1;
+                    if let Some(guard)=reserve(&active,self.max_connections){
+                        let control=self.control.clone();let tls=self.tls.clone();let timeout=self.timeout;
+                        let spawn=thread::Builder::new().name("atomdb-election-peer".into()).spawn(move||{
+                            let _guard=guard;let _=serve_one(socket,tls,control,timeout);
+                        });
+                        match spawn{Ok(t)=>threads.push(t),Err(e)=>break Err(Error::Io(e))}
+                    } // otherwise drop unopened socket; no request read
+                }
+                Err(e) if e.kind()==io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(10)),
+                Err(e)=>break Err(e.into()),
+            }
+        };
+        for t in threads{let _=t.join();}
+        result
+    }
+}
+fn serve_one(socket:TcpStream,tls:Arc<TlsConfig>,control:Arc<ElectionControl>,timeout:Duration)->Result<()>{
+    let mut conn=ServerConnection::new(tls).map_err(io_other)?;conn.set_buffer_limit(Some(64*1024));
+    let mut socket=DeadlineSocket::new(socket,timeout)?;
+    while conn.is_handshaking(){conn.complete_io(&mut socket)?;}
+    if conn.alpn_protocol()!=Some(ELECTION_ALPN)||!pq_connection_ok(conn.negotiated_key_exchange_group(),conn.negotiated_cipher_suite()){
+        return Err(bad("election TLS ALPN/profile mismatch"));
+    }
+    let mut stream=StreamOwned::new(conn,socket);stream.sock.reset();
+    let Some(frame)=read_frame(&mut stream,e::REQUEST_BYTES)? else{return Ok(());};
+    if frame.len()!=e::REQUEST_BYTES{return Err(bad("election request frame length"));}
+    let response=control.grant(&frame);
+    stream.sock.reset();
+    match response{
+        Ok(Some(vote))=>reply(&mut stream,OK,&vote)?,
+        Ok(None)=>reply(&mut stream,DENIED,&[])?,
+        Err(_)=>reply(&mut stream,SERVER_ERROR,&[])?,
+    }
+    // Exactly one bounded request per connection.
+    stream.conn.send_close_notify();let _=stream.flush();Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use crate::{consensus_election::{Member,Membership,LogPosition},pq_identity::OwnerSigningKey};
+    fn member(i:u8,key:&OwnerSigningKey)->Member{Member{id:[i;16],public_key:key.public_key().unwrap()}}
+    fn keys()->(VerifiedMembership,OwnerSigningKey,OwnerSigningKey,OwnerSigningKey){
+        let owner=OwnerSigningKey::generate().unwrap();let a=OwnerSigningKey::generate().unwrap();
+        let b=OwnerSigningKey::generate().unwrap();let c=OwnerSigningKey::generate().unwrap();
+        let artifact=Membership::new([1;32],1,vec![member(1,&a),member(2,&b),member(3,&c)]).unwrap().sign(&owner).unwrap();
+        let m=VerifiedMembership::verify(&artifact,&owner.public_key().unwrap(),[1;32],1,hash(&artifact)).unwrap();
+        (m,a,b,c)
+    }
+    fn h(b:&[u8])->String{b.iter().map(|v|format!("{v:02x}")).collect()}
+    fn map_bytes(m:&VerifiedMembership,addrs:[SocketAddr;3],ca:&Path)->Vec<u8>{
+        let mut s=format!("ATOMDB-ELECTION-ENDPOINTS-V1\t{}\n",h(&m.pin()));
+        for i in 1..=3{ s.push_str(&format!("{}\t{}\tlocalhost\t{}\t{}\n",h(&[i as u8;16]),addrs[i-1],ca.display(),h(&[i as u8;64])));}
+        s.into_bytes()
+    }
+    fn private(p:&Path){fs::create_dir(p).unwrap();fs::set_permissions(p,fs::Permissions::from_mode(0o700)).unwrap();}
+    #[test]
+    fn endpoint_map_requires_exact_independent_pin_and_unique_complete_membership(){
+        let(m,_,_,_)=keys();
+        let addresses=["127.0.0.1:10001".parse().unwrap(),"127.0.0.1:10002".parse().unwrap(),"127.0.0.1:10003".parse().unwrap()];
+        let bytes=map_bytes(&m,addresses,Path::new("/trusted/root.pem"));
+        assert!(ElectionPeerMap::verify(m.clone(),&bytes,hash(&bytes)).is_ok());
+        assert!(ElectionPeerMap::verify(m.clone(),&bytes,[0;64]).is_err());
+        let text=String::from_utf8(bytes.clone()).unwrap();
+        for changed in [text.replace("127.0.0.1:10003","127.0.0.1:10002"),text.replace("/trusted/root.pem","relative.pem"),
+            text.replace("127.0.0.1:10003","0.0.0.0:10003"),text.replace(&h(&[3;16]),&h(&[4;16])),
+            text.replace(&h(&[3;64]),&h(&[2;64])),text.lines().take(3).collect::<Vec<_>>().join("\n")]{
+            assert!(ElectionPeerMap::verify(m.clone(),changed.as_bytes(),hash(changed.as_bytes())).is_err());
+        }
+    }
+    #[test]
+    fn independent_floor_sink_rejects_durable_fork_or_missing_output(){
+        let d=tempfile::tempdir().unwrap();let p=d.path();let(m,a,_,_)=keys();
+        let state=p.join("state");let floor=p.join("floor");private(&state);private(&floor);
+        let mut n=ElectionNode::create(&state,&[9;32],m.clone(),[1;16],a,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        let initial=n.state().unwrap().checkpoint;
+        let mut sink=FloorSink::open(&floor,&n).unwrap();
+        assert_eq!(read_floor(&floor_path(&floor,initial.sequence)).unwrap(),initial);
+        n.start_election().unwrap();let second=n.state().unwrap().checkpoint;sink.store(second).unwrap();
+        assert_eq!(read_floor(&floor_path(&floor,second.sequence)).unwrap(),second);
+        // A missing last durable output cannot be silently recreated on
+        // the live node; a subsequent explicit restart may reconcile it.
+        let lastpath=floor_path(&floor,second.sequence);fs::remove_file(&lastpath).unwrap();assert!(sink.store(second).is_err());
+        fs::write(&lastpath,second.to_bytes()).unwrap();fs::set_permissions(&lastpath,fs::Permissions::from_mode(0o600)).unwrap();
+        drop(sink);
+        // A forked local floor cannot be accepted just because its sequence
+        // and membership look right.
+        let mut fork=second;fork.tag[0]^=1;fs::write(&lastpath,fork.to_bytes()).unwrap();
+        assert!(FloorSink::open(&floor,&n).is_err());
+        fs::write(&lastpath,second.to_bytes()).unwrap();assert!(FloorSink::open(&floor,&n).is_ok());
+        assert!(FloorSink::open(&state,&n).is_err());
+    }
+    #[test]
+    fn incoming_higher_term_supersedes_campaign_while_peer_network_waits(){
+        use std::{process::Command,sync::mpsc};
+        let d=tempfile::tempdir().unwrap();let p=d.path();let(m,a,b,_)=keys();
+        let state=p.join("state");let floor=p.join("floor");let state2=p.join("state2");
+        private(&state);private(&floor);private(&state2);
+        let n=ElectionNode::create(&state,&[9;32],m.clone(),[1;16],a,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        let mut other=ElectionNode::create(&state2,&[8;32],m.clone(),[2;16],b,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        other.start_election().unwrap();let(higher,_)=other.start_election().unwrap();
+        let ca=p.join("root.pem");let key=p.join("root.key");let result=Command::new("openssl").args(["req","-x509","-newkey","ML-DSA-65","-nodes","-days","1","-subj","/CN=election test root","-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,keyCertSign,cRLSign","-keyout"]).arg(&key).arg("-out").arg(&ca).output().unwrap();
+        assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let addr=listener.local_addr().unwrap();
+        let other1=TcpListener::bind("127.0.0.1:0").unwrap();let other3=TcpListener::bind("127.0.0.1:0").unwrap();
+        let bytes=map_bytes(&m,[other1.local_addr().unwrap(),addr,other3.local_addr().unwrap()],&ca);
+        let peers=ElectionPeerMap::verify(m.clone(),&bytes,hash(&bytes)).unwrap();
+        let floor=FloorSink::open(&floor,&n).unwrap();let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node:n,floor,failed:false}),peers,timeout:Duration::from_millis(500)});
+        let (tx,rx)=mpsc::channel();let (finish,wait)=mpsc::channel();
+        let peer=thread::spawn(move||{listener.set_nonblocking(true).unwrap();let started=Instant::now();loop{
+            match listener.accept(){Ok((socket,_))=>{tx.send(()).unwrap();let _=wait.recv_timeout(Duration::from_secs(5));drop(socket);break;},
+                Err(e) if e.kind()==io::ErrorKind::WouldBlock&&started.elapsed()<Duration::from_secs(5)=>thread::sleep(Duration::from_millis(5)),Err(e)=>panic!("peer accept {e}")}
+        }});
+        let c=control.clone();let campaign=thread::spawn(move||c.campaign(false).unwrap());
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(control.grant(&higher).unwrap().is_some());assert_eq!(control.state().unwrap().term,2);
+        finish.send(()).unwrap();peer.join().unwrap();
+        let report=campaign.join().unwrap();assert!(report.superseded&&report.certificate.is_none());
+        assert_eq!(control.state().unwrap().voted_for,Some([2;16]));
+    }
+}

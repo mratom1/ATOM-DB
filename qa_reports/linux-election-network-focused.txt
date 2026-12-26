@@ -1,0 +1,11 @@
+    Blocking waiting for file lock on build directory
+   Compiling atomdb v0.4.0 (<checkout>)
+    Finished `release` profile [optimized] target(s) in 2m 12s
+     Running unittests src/lib.rs (target/release/deps/atomdb-f4bd2b1e1e56d256)
+
+running 3 tests
+test server::election_transport::tests::endpoint_map_requires_exact_independent_pin_and_unique_complete_membership ... ok
+test server::election_transport::tests::incoming_higher_term_supersedes_campaign_while_peer_network_waits ... ok
+test server::election_transport::tests::independent_floor_sink_rejects_durable_fork_or_missing_output ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 83 filtered out; finished in 0.15s

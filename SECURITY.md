@@ -1,6 +1,6 @@
 # Security status — 2026-12-26
 
-**Current release gate:** unreleased 0.4.0, Linux engine checkpoint 315 tests passed / 0 failed across unit, integration and serial relational TLS suites, not production-certified. See [current feature matrix](CURRENT_FEATURE_MATRIX.md) and [current limitations](KNOWN_LIMITATIONS.md) for authoritative outstanding work. Individual sections describe specific mechanisms and historical development scopes; historical omissions must not be read as claiming later features are absent. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/SECURITY.md) preserves the previous text.
+**Current release gate:** unreleased 0.4.0, Linux engine checkpoint 318 tests passed / 0 failed across unit, integration and serial relational TLS suites, not production-certified. See [current feature matrix](CURRENT_FEATURE_MATRIX.md) and [current limitations](KNOWN_LIMITATIONS.md) for authoritative outstanding work. Individual sections describe specific mechanisms and historical development scopes; historical omissions must not be read as claiming later features are absent. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/SECURITY.md) preserves the previous text.
 
 Development-only independent embedded engine with optional authenticated Rust TLS server and encrypted local storage. This document distinguishes verified security mechanisms from unfinished production controls. Do not use this version for sensitive production data; no independent security certification. CRC32C is NOT cryptographic authentication; a malicious file can forge checksums. File permissions are OS-controlled. Exclusive advisory lock protects cooperating processes, not hostile writers. Use isolated unprivileged processes for testing untrusted files.
 
@@ -130,3 +130,17 @@ The operator must retain the latest exact floor separately before vote
 release; an attacker who can clone a node key or rollback both its store
 and trust floor is outside this guarantee. No automatic trust service or
 hardware monotonic protection is implemented.
+
+A separate election-only strict-PQ listener uses a dedicated ALPN and
+independently pinned exact local node endpoint map (membership, node,
+CA/name, TLS leaf); exact signed requests are verified before native
+term/vote mutation. A private no-clobber floor sink, separate from state,
+must be durably synced before releasing any vote or term-advancing denial.
+Missing/forked floor output fails closed until explicit recovery. This
+local output sink is not an external monotonic counter. Retain exact
+latest floors independently; it does not protect against rollback of
+both state and trust material. One bounded frame per connection, strict
+absolute phase deadlines, bounded concurrency and constant-memory global
+connection admission; hostile traffic may exhaust service availability.
+Network election campaigns are operator-triggered and emit historical
+certificates only, not writable authority or replicated data commitment.

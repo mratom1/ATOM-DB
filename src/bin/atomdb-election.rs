@@ -1,4 +1,4 @@
-//! Local file-exchange election control only; never opens a writable DB.
+//! Local and strict-PQ network election control; never opens a writable DB.
 #[cfg(unix)]
 mod platform{
     use atomdb::{Error,Result,pq_identity::{OwnerSigningKey,PUBLIC_KEY_BYTES},consensus_election::{self as e,Member,Membership,VerifiedMembership,LogPosition,ElectionNode,Checkpoint}};
@@ -56,6 +56,53 @@ mod platform{
         let s=n.state()?;println!("term={} sequence={} voted_for={} last_term={} last_index={} committed_term={} committed_index={}",
             s.term,s.checkpoint.sequence,s.voted_for.map(|id|text_hex(&id)).unwrap_or_else(||"none".into()),s.last.term,s.last.index,s.committed.term,s.committed.index);Ok(())
     }
+    #[cfg(feature="server-pq")]
+    fn peers(a:&[String],map_index:usize,pin_index:usize)->Result<atomdb::server::ElectionPeerMap>{
+        atomdb::server::ElectionPeerMap::verify(membership(a)?,&read(arg(a,map_index)?,32768,false)?,hex(arg(a,pin_index)?)?)
+    }
+    #[cfg(feature="server-pq")]
+    fn serve(a:&[String])->Result<()>{
+        use std::{io::{BufRead,self},sync::{Arc,atomic::{AtomicBool,Ordering}},thread,time::Duration};
+        if a.len()!=19&&a.len()!=20{return Err(invalid("node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]"));}
+        let allow=a.get(19).is_some_and(|v|v=="--allow-remote");
+        if a.len()==20&&!allow{return Err(invalid("unknown election listener option"));}
+        let state_dir=fs::canonicalize(arg(a,10)?)?;let floor_dir=fs::canonicalize(arg(a,16)?)?;
+        let network=atomdb::server::ElectionNetwork::bind(node(a)?,peers(a,12,13)?,arg(a,14)?,arg(a,15)?,&floor_dir,Duration::from_millis(number(arg(a,17)?)?),number(arg(a,18)?)?.try_into().map_err(|_|invalid("connection bound"))?,allow)?;
+        let control=network.control();let addr=network.local_addr()?;
+        let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();
+        let worker=thread::spawn(move||network.serve(flag));
+        println!("election_listener_ready=true addr={addr}");io::stdout().flush()?;
+        let result=(||->Result<()>{
+            let mut stdin=io::stdin().lock();let mut line=Vec::new();
+            loop{
+                line.clear();let n=stdin.by_ref().take(8193).read_until(b'\n',&mut line)?;
+                if n==0{break;}
+                if n>8192||line.last()!=Some(&b'\n'){return Err(invalid("bounded election control line"));}
+                line.pop();if line.last()==Some(&b'\r'){line.pop();}
+                let cmd=std::str::from_utf8(&line).map_err(|_|invalid("election control UTF8"))?;
+                if worker.is_finished(){return Err(invalid("election network worker stopped"));}
+                if cmd=="stop"{break;}
+                if cmd=="status"{
+                    let state=control.state()?;
+                    println!("election_status term={} sequence={} voted_for={} last_index={}",state.term,state.checkpoint.sequence,state.voted_for.map(|id|text_hex(&id)).unwrap_or_else(||"none".into()),state.last.index);
+                }else if let Some((op,path))=cmd.split_once('\t').filter(|(op,_)|*op=="campaign"||*op=="resume"){
+                    let attempt=(||->Result<()>{
+                        let out=fresh(path)?;
+                        if out.starts_with(&state_dir)||out.starts_with(&floor_dir){return Err(invalid("certificate output must be outside node/floor directories"));}
+                        let report=control.campaign(op=="resume")?;
+                        let certified=report.certificate.is_some();
+                        if let Some(cert)=report.certificate{write_out(&out,&cert)?;}
+                        println!("election_campaign term={} votes={} unavailable={} denied={} superseded={} certified={}",report.term,report.votes,report.unavailable,report.denied,report.superseded,certified);Ok(())
+                    })();
+                    if let Err(e)=attempt{println!("election_control_error {e}");}
+                }else{println!("election_control_error invalid command");}
+                io::stdout().flush()?;
+            }
+            Ok(())
+        })();
+        stop.store(true,Ordering::Release);let joined=worker.join().map_err(|_|Error::Poisoned)?;
+        result?;joined
+    }
     pub fn run(a:&[String])->Result<()>{
         match arg(a,1)?{
             "key-public"=>{
@@ -98,6 +145,19 @@ mod platform{
                 let output=outputs(arg(a,10)?,&[arg(a,12)?])?;let n=node(a)?;
                 write_out(&output[0],&n.state()?.checkpoint.to_bytes())?;report(&n)?;
             }
+            #[cfg(feature="server-pq")]
+            "node-serve"=>serve(a)?,
+            #[cfg(feature="server-pq")]
+            "network-request"=>{
+                if a.len()!=13{return Err(invalid("network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS"));}
+                let out=fresh(arg(a,11)?)?;
+                let map=peers(a,7,8)?;
+                let request=read(arg(a,10)?,e::REQUEST_BYTES,false)?;
+                match map.request_vote(hex(arg(a,9)?)?,&request,std::time::Duration::from_millis(number(arg(a,12)?)?))?{
+                    Some(vote)=>{write_out(&out,&vote)?;println!("network_vote=granted");}
+                    None=>println!("network_vote=denied"),
+                }
+            }
             "certificate"=>{
                 if a.len()<10||a.len()>9+e::MAX_MEMBERS{return Err(invalid("certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ..."));}
                 let m=membership(a)?;let request=read(arg(a,7)?,e::REQUEST_BYTES,false)?;
@@ -110,7 +170,7 @@ mod platform{
                 let m=membership(a)?;let r=e::verify_certificate(&m,&read(arg(a,7)?,e::MAX_CERTIFICATE_BYTES,false)?)?;
                 println!("historical_election_certificate=true term={} candidate={} request_digest={}",r.term,text_hex(&r.candidate),text_hex(&r.request_digest()));
             }
-            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
+            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nTrusted stdin: status, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
             _=>return Err(invalid("unknown election command"))
         }
         Ok(())

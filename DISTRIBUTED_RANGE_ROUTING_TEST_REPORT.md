@@ -220,3 +220,40 @@ b488a6861020901f72e27af5a00c68a3ca1072e2f751061d1b8bbab4c2be8af3  target/release
 40d1c5171bcc327e7e68fda949b675ca8772743da1066a0504ca6209d290b9b4  target/release/atomdb-election
 f39a915b8a56a04a8825ffc1f52c202567a36ef32fa16ead0e0bb58c283f414e  target/release/libatomdb.so
 ```
+
+## Strict-PQ network election campaign (2026-12-26)
+
+Source `src/election_transport.rs`, native election control, server TLS
+helpers and `atomdb-election` CLI. Fixed independently pinned endpoint
+map, exact member TLS leaf verification, distinct election ALPN,
+authenticated signed request/grant, separately durable no-clobber local
+floor output, shared exclusive node lock and bounded operator-initiated
+network campaign with final term/self-vote recheck.
+
+- `cargo build --offline --locked --release --features server-pq --lib --bins`: passed. [Build log](qa_reports/linux-election-network-build.txt).
+- `cargo test --offline --locked --release --features server-pq --lib server::election_transport::tests -- --test-threads=1`: 3 passed, 0 failed. Exact independent endpoint map pin and unique complete membership; forked/missing floor rejected; inbound higher term supersedes an active campaign waiting on a socket without producing a certificate. [Focused log](qa_reports/linux-election-network-focused.txt).
+- `python tools/qa/election_network_e2e.py`: PASS. Three separate real strict-PQ TLS listeners: offline minority, majority on resume, wrong leaf before request, wrong expected node signer, tampered signed frame, same-term competing campaign after abrupt process restart, missing floor output withholding a vote, exact authenticated higher-term recheck after restart, and historical certificates. [Process log](qa_reports/linux-election-network-e2e.txt).
+- `python tools/qa/consensus_election_e2e.py`: previous independent node/file exchange process flow passed unchanged. [Old flow regression log](qa_reports/linux-election-network-old-e2e.txt).
+
+No network replicated log, heartbeat leader daemon, quorum data commit,
+writer fencing, writable promotion, Byzantine tolerance or hardware power
+loss guarantee. The test uses local loopback independent processes and
+disposable private state; an independently retained external latest floor
+remains required to detect rollback of local state and local floor files.
+
+Final whole-engine regression, locked release `server-pq`, unchanged
+production timeouts, all targets:
+- Unit/bin targets: 75 passed, 11 deliberate helper ignores; [Unit log](qa_reports/linux-election-network-unit.txt).
+- All integration targets except relational_tls_server, two threads: 226 passed, 4 deliberate helper ignores; [Integration log](qa_reports/linux-election-network-integration.txt).
+- Serial relational TLS target: 17 passed, 0 failed; [TLS log](qa_reports/linux-election-network-tls-serial.txt).
+- Doc command passed (0 tests); [Doc log](qa_reports/linux-election-network-doc.txt).
+- No-default and classical server release compile checks plus standalone pq-identity election binary release compile check passed; [Platform log](qa_reports/linux-election-network-platform.txt).
+
+**318 distinct tests passed, 0 failed, 15 deliberate subprocess helper ignores**. Exact Linux server-pq build SHA-256:
+
+```text
+0a397c944fcd5003ed37554b3d0b44ed2a714708738f7206ba1880faf6a338ba  target/release/atomdb
+5d97f2ac83c8bd4e926e60a505bdcd2649736c87c9bbf1d20b0792e5221077fc  target/release/atomdb-server
+da8b673e10fab76cdad7335a71279bbc34268ef81140043857daa02d4d17722a  target/release/atomdb-election
+a6a6bde4478f2a10c2e37afaedfe8fa18433d1c263afe0ea4e5faa9c59919edb  target/release/libatomdb.so
+```

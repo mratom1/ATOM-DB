@@ -257,12 +257,12 @@ explicit rather than imply a production cluster.
 ## Durable fixed-membership election control (Unix, opt-in PQ identity)
 
 `src/consensus_election.rs` and the `atomdb-election` executable implement
-a separate election-control foundation. This does not open a live database,
-send consensus messages over the network, replicate a transaction log or
-enable writable leader promotion. It generates and verifies signed
+a separate election-control foundation. This does not open a live database, replicate a transaction log or
+enable writable leader promotion. The original local file-exchange
+control is supplemented by the dedicated strict-PQ listener below. It generates and verifies signed
 historical majority certificates for a fixed membership of 3–15 odd
-nodes. The election transport is explicit file exchange; the process tests
-simulate partitions by withholding artifacts, not a WAN test.
+nodes. The original file-exchange process tests simulate partitions by
+withholding artifacts; the network extension below uses real sockets.
 
 - The owner-authorized ML-DSA-65 membership is canonical and has a unique
   nonzero cluster identity, epoch, distinct node identities and distinct
@@ -342,5 +342,92 @@ new, private and outside state directories. Never infer a current leader
 lease, quorum-committed data, proof of node liveness, writer authority,
 automatic failover or replicated log from an election certificate. A
 historical certificate remains verifiable after a newer election. Real
-replicated-log commitment, authenticated node transport, writer fencing,
+replicated-log commitment, broader replicated-log transport, writer fencing,
 safe promotion/recovery and dynamic membership remain outstanding.
+
+### Strict-PQ node listener and network campaign
+
+With the `server-pq` feature, the same election binary also runs a
+separate election-only TLS listener and an operator-triggered campaign over
+real sockets. It never opens the native database for writes. **This is
+not a replicated-log protocol, a heartbeat-based leader service or a
+writable failover implementation.** No automatic timer campaigns are
+enabled until the leader liveness and replicated-log safety protocol is
+implemented.
+
+Provision a separate exact, independently pinned local endpoint map with
+one row for each member, including this node. Its UTF-8 bytes are
+BLAKE2b-512 pinned out-of-band (not a digest trusted merely because it
+comes with the file). Format with literal TAB delimiters:
+
+```text
+ATOMDB-ELECTION-ENDPOINTS-V1<TAB>MEMBERSHIP_PIN_HEX
+NODE_HEX<TAB>LITERAL_IP:PORT<TAB>HOSTNAME<TAB>ABSOLUTE_CA_PEM_PATH<TAB>LEAF_DER_BLAKE2B512_HEX
+```
+
+Order is not significant but the independent digest binds the exact
+serialized bytes; every membership node must appear once, addresses
+and TLS leaf pins must be distinct, ports nonzero, names valid and CA
+paths absolute/local. Reject unknown nodes and nonmatching membership.
+Each listener's TLS certificate must match its own independently pinned
+leaf; clients verify strict PQ CA path, hostname, ML-DSA-65 certificates
+and handshake, ML-KEM hybrid + AES-256-GCM and exact leaf before
+transmitting the signed vote request. The dedicated `atomdb-election-v1`
+ALPN cannot use raw or SQL protocol. A received vote is verified against
+the exact request and expected member key; an authenticated TLS endpoint
+cannot count another node's vote.
+
+```sh
+# Each member has its own initialized node store, key and external floor.
+# The floor output directory already exists and has private permissions;
+# it must be disjoint from the native election state directory.
+atomdb-election node-serve MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH MEMBERSHIP_PIN \\
+  NODE_HEX NODE_PRIVATE_DER NODE_STATE_KEY PRIVATE_STATE_DIR OLD_FLOOR \\
+  ENDPOINTS_FILE INDEPENDENT_ENDPOINTS_PIN TLS_CERT_PEM TLS_KEY_PEM PRIVATE_FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS
+# Commands on this member's trusted local stdin (TAB before output path):
+# status
+# campaign<TAB>NEW_CERTIFICATE
+# resume<TAB>NEW_CERTIFICATE
+# stop
+```
+
+The local listener and candidate campaign share a single exclusive native
+ElectionNode owner under a mutex. An authenticated request is checked
+before state mutation; the lock covers the term/vote and durable exact
+floor publication, never outbound peer network waits. A campaign first
+durably records its exact self-vote and floor, then queries the other
+pinned members sequentially, stopping at majority. Invalid/failed peer
+connections and denied votes do not count. It rechecks its own current
+term, exact self-vote and request digest before forming a historical
+certificate. If a higher term supersedes it or a majority is not
+available, no certificate is emitted. `resume` resends the same logical
+durable self-vote rather than inventing a conflicting request.
+
+The local floor sink writes immutable, private, no-clobber
+`floor-{sequence:020}.pin` files with file and directory sync. It checks
+the highest existing exact floor against the native journal on open,
+rejects future/forked/missing live floor state, and records any durable
+unsigned term/vote prefix before serving after restart. A lost/failing
+floor output makes the service fail closed; no signed response is
+released until a new exact floor is durable. Even a legitimate denied
+vote may advance term and must persist the floor. Keep the newest exact
+floor independently of the process/filesystem; this local sink is not
+itself a secure external monotonic storage service.
+
+One request per connection, exact bounded signed frame/reply, absolute
+handshake/request/reply deadlines, 100–10,000 ms timeout, 1–32 concurrent
+connections, fixed global maximum 256 connection admissions per minute.
+Connection admission uses constant memory; malicious traffic can still
+exhaust availability. Loopback is default, explicit `--allow-remote`
+is required for non-loopback listener binding. Output paths are local
+operator inputs only, distinct and outside the state and floor dirs.
+Trusted stdin EOF stops the service. No network operator controls, data
+mutations, automatic leader lease, log replication, writer fencing,
+dynamic membership, or Byzantine tolerance.
+
+For a separate already-signed request on a trusted operator device,
+`network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS
+ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS` verifies the exact
+recipient's TLS and vote; it does not create a local self-vote or election
+certificate. The tested process fixture is loopback on one Linux host,
+not a multi-host reliability certification.

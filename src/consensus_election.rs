@@ -96,6 +96,7 @@ impl VerifiedMembership{
     pub fn artifact_digest(artifact:&[u8])->[u8;64]{digest(artifact)}
     pub fn pin(&self)->[u8;64]{self.pin}
     pub fn quorum(&self)->usize{self.membership.members.len()/2+1}
+    pub fn members(&self)->&[Member]{self.membership.members()}
     pub fn key(&self,id:NodeId)->Result<&[u8;PUBLIC_KEY_BYTES]>{
         self.membership.members.iter().find(|m|m.id==id).map(|m|&m.public_key).ok_or(invalid("node absent from pinned membership"))
     }
@@ -164,6 +165,7 @@ impl Vote{
         m.node_key(self.voter,signer)?;let mut b=self.body(m);let sig=signer.sign_election_body(3,&b)?;b.extend_from_slice(&sig);Ok(b)
     }
     pub fn verify(artifact:&[u8],m:&VerifiedMembership,r:Request)->Result<Self>{
+        r.check(m)?;
         if artifact.len()!=VOTE_BYTES||&artifact[..8]!=VOTE_MAGIC||artifact[8..72]!=m.pin{return Err(invalid("election vote format or membership"));}
         let v=Self{term:u64::from_be_bytes(artifact[72..80].try_into().unwrap()),voter:artifact[80..96].try_into().unwrap(),
             candidate:artifact[96..112].try_into().unwrap(),request_digest:artifact[112..176].try_into().unwrap()};
@@ -327,6 +329,17 @@ impl ElectionNode{
         Ok(Self{dir,_lock:lock,key:Zeroizing::new(*key),membership,signer,state,poisoned:false})
     }
     pub fn state(&self)->Result<NodeState>{if self.poisoned{Err(Error::Poisoned)}else{Ok(self.state)}}
+    #[cfg(feature="server-pq")]
+    pub(crate) fn membership(&self)->&VerifiedMembership{&self.membership}
+    #[cfg(feature="server-pq")]
+    pub(crate) fn state_directory(&self)->&Path{&self.dir}
+    #[cfg(feature="server-pq")]
+    pub(crate) fn verify_external_floor(&self,floor:Checkpoint)->Result<()>{
+        let state=self.state()?;
+        let actual=scan(&self.dir,&self.key,&self.membership,state.checkpoint.node,floor)?;
+        if actual!=state{return Err(invalid("election state changed outside exclusive node"));}
+        Ok(())
+    }
     fn advance(&mut self,term:u64,vote:Option<NodeId>,request_digest:[u8;64])->Result<()>{
         self.state()?;
         if term<self.state.term||term==self.state.term&&(self.state.voted_for.is_some()||vote.is_none()){
