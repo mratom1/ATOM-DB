@@ -18,6 +18,8 @@ pub mod relational;
 pub mod sql;
 #[cfg(feature="pq-identity")]
 pub mod pq_identity;
+#[cfg(feature="server-pq")]
+pub mod pq_tls_policy;
 
 const HEADER_SLOT: u64 = 4096;
 const DATA_BASE: u64 = HEADER_SLOT * 2;
@@ -385,6 +387,15 @@ fn decode_page(b: &[u8], id: u64) -> Result<Page> {
                     return Err(Error::Corrupt("inner ordering/pointer"));
                 }
                 slots.push((k, c))
+            }
+            // Local child IDs must be unique, including the leftmost child.
+            // Scratch is bounded by one page's pointer count.
+            let mut children=Vec::with_capacity(slots.len()+1);
+            children.push(first);
+            children.extend(slots.iter().map(|(_,c)|*c));
+            children.sort_unstable();
+            if children.windows(2).any(|x|x[0]==x[1]){
+                return Err(Error::Corrupt("duplicate inner child pointer"));
             }
             Ok(Page::Inner { first, slots })
         }
@@ -786,6 +797,14 @@ impl Db {
         hi: u64,
         f: &mut impl FnMut(u64, &[u8]) -> Result<bool>,
     ) -> Result<bool> {
+        let mut remaining=limit;
+        self.walk_budget(id,limit,depth,lo,hi,f,&mut remaining)
+    }
+    fn walk_budget(
+        &mut self,id:u64,limit:u64,depth:usize,lo:u64,hi:u64,
+        f:&mut impl FnMut(u64,&[u8])->Result<bool>,remaining:&mut u64,
+    )->Result<bool>{
+        *remaining=remaining.checked_sub(1).ok_or(Error::Corrupt("tree traversal exceeds committed pages"))?;
         if depth >= MAX_DEPTH {
             return Err(Error::Corrupt("tree depth"));
         }
@@ -806,7 +825,7 @@ impl Db {
                 let end = slots.partition_point(|(k, _)| *k <= hi);
                 for i in start..=end {
                     let child = if i == 0 { first } else { slots[i - 1].1 };
-                    if !self.walk(child, limit, depth + 1, lo, hi, f)? {
+                    if !self.walk_budget(child, limit, depth + 1, lo, hi, f,remaining)? {
                         return Ok(false);
                     }
                 }
@@ -836,6 +855,14 @@ impl Db {
         hi: Option<u64>,
         visitor: &mut impl FnMut(u64, &[u8]) -> Result<()>,
     ) -> Result<(u64, usize)> {
+        let mut remaining=self.m.pages;
+        self.verify_tree_budget(id,depth,lo,hi,visitor,&mut remaining)
+    }
+    fn verify_tree_budget(
+        &mut self,id:u64,depth:usize,lo:Option<u64>,hi:Option<u64>,
+        visitor:&mut impl FnMut(u64,&[u8])->Result<()>,remaining:&mut u64,
+    )->Result<(u64,usize)>{
+        *remaining=remaining.checked_sub(1).ok_or(Error::Corrupt("tree traversal exceeds committed pages"))?;
         if depth >= MAX_DEPTH {
             return Err(Error::Corrupt("tree depth"));
         }
@@ -857,20 +884,20 @@ impl Db {
                         return Err(Error::Corrupt("separator outside index fence"));
                     }
                 }
-                let (mut count, leaf_depth) = self.verify_tree(
+                let (mut count, leaf_depth) = self.verify_tree_budget(
                     first,
                     depth + 1,
                     lo,
                     slots.first().map(|v| v.0).or(hi),
-                    visitor,
+                    visitor,remaining,
                 )?;
                 for (i, (key, child)) in slots.iter().enumerate() {
-                    let (n, d) = self.verify_tree(
+                    let (n, d) = self.verify_tree_budget(
                         *child,
                         depth + 1,
                         Some(*key),
                         slots.get(i + 1).map(|v| v.0).or(hi),
-                        visitor,
+                        visitor,remaining,
                     )?;
                     if d != leaf_depth {
                         return Err(Error::Corrupt("unbalanced tree"));
@@ -920,6 +947,7 @@ pub struct RecordCursor<'a> {
     leaf: std::vec::IntoIter<Entry>,
     last: Option<u64>,
     seen: u64,
+    remaining_pages:u64,
     done: bool,
 }
 impl Db {
@@ -940,6 +968,7 @@ impl Db {
             leaf: Vec::new().into_iter(),
             last: None,
             seen: 0,
+            remaining_pages:snapshot.pages,
             done: false,
         })
     }
@@ -970,6 +999,7 @@ impl RecordCursor<'_> {
                 self.stack.pop();
                 continue;
             };
+            self.remaining_pages=self.remaining_pages.checked_sub(1).ok_or(Error::Corrupt("cursor traversal exceeds committed pages"))?;
             match self.db.read_page(id, self.snapshot.pages)? {
                 Page::Leaf(e) => self.leaf = e.into_iter(),
                 Page::Inner { first, slots } => {

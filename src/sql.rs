@@ -1322,22 +1322,8 @@ impl PreparedStatement {
         mut out:impl FnMut(Event)->Result<()>
     )->Result<()>{
         let stmt=self.bound_statement(parameters)?;
-        let new_filter=match &stmt{
-            Stmt::Select{filter,..}=>matches!(filter,Some(Filter::And(_)|Filter::Match(..))),
-            Stmt::Explain(inner)=>matches!(inner.as_ref(),Stmt::Select{filter:Some(Filter::And(_)|Filter::Match(..)),..}),
-            _=>false,
-        };
-        if new_filter{return Err(Error::Invalid("remote SQL statement denied"));}
-        let (table,write)=match &stmt{
-            Stmt::Select{table,..}=>(table.as_str(),false),
-            Stmt::Explain(inner)=>match inner.as_ref(){Stmt::Select{table,..}=>(table.as_str(),false),_=>return Err(Error::Invalid("remote SQL statement denied"))},
-            Stmt::Insert(table,_,_)|Stmt::Update(table,_,_)|Stmt::Delete(table,_)=>(table.as_str(),true),
-            _=>return Err(Error::Invalid("remote SQL statement denied")),
-        };
         let mut tx=db.transaction()?;
-        let t=tx.find(table).map_err(|e|match e{Error::NotFound=>Error::Invalid("remote table access denied"),other=>other})?;
-        authorize(&t.name,t.id,write)?;
-        if write{tx.authorize_fk_dependencies(&t,matches!(&stmt,Stmt::Delete(..)),&mut authorize)?;}
+        authorize_remote_statement(&mut tx,&stmt,&mut authorize,false)?;
         execute(&mut tx,stmt,control,&mut out)?;
         control.check()?;
         tx.commit()?;
@@ -1346,6 +1332,90 @@ impl PreparedStatement {
         Ok(())
     }
 
+}
+
+/// Resolve all statement dependencies using persistent table IDs before
+/// executing any batch statement. DDL and unsupported query shapes remain denied.
+#[cfg(feature="server")]
+fn authorize_remote_statement(tx:&mut RelTx<'_>,stmt:&Stmt,authorize:&mut impl FnMut(&str,u64,bool)->Result<()>,expanded:bool)->Result<()>{
+    // New explicit batch command expands read-only operators, never DDL.
+    // Join authorization resolves both persistent table IDs before any row
+    // access or plan output (including EXPLAIN/EXPLAIN ANALYZE).
+    if expanded {
+        match stmt {
+            Stmt::Explain(inner)|Stmt::ExplainAnalyze(inner) if matches!(inner.as_ref(),Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Join(_)|Stmt::Sort(_)) =>
+                return authorize_remote_statement(tx,inner,authorize,true),
+            Stmt::Analytics(a)=>return authorize_table(tx,&a.table,false,authorize).map(|_|()),
+            Stmt::Sort(q)=>return authorize_table(tx,&q.table,false,authorize).map(|_|()),
+            Stmt::Join(j)=>{
+                authorize_table(tx,&j.left,false,authorize)?;
+                authorize_table(tx,&j.right,false,authorize)?;
+                return Ok(());
+            },
+            _=>{}
+        }
+    }
+        let new_filter=match stmt{
+            Stmt::Select{filter,..}=>matches!(filter,Some(Filter::And(_)|Filter::Match(..))),
+            Stmt::Explain(inner)=>matches!(inner.as_ref(),Stmt::Select{filter:Some(Filter::And(_)|Filter::Match(..)),..}),
+            _=>false,
+        };
+        if new_filter&&!expanded{return Err(Error::Invalid("remote SQL statement denied"));}
+        let (table,write)=match stmt{
+            Stmt::Select{table,..}=>(table.as_str(),false),
+            Stmt::Explain(inner)=>match inner.as_ref(){Stmt::Select{table,..}=>(table.as_str(),false),_=>return Err(Error::Invalid("remote SQL statement denied"))},
+            Stmt::Insert(table,_,_)|Stmt::Update(table,_,_)|Stmt::Delete(table,_)=>(table.as_str(),true),
+            _=>return Err(Error::Invalid("remote SQL statement denied")),
+        };
+        let t=authorize_table(tx,table,write,authorize)?;
+        if write{tx.authorize_fk_dependencies(&t,matches!(stmt,Stmt::Delete(..)),authorize)?;}
+    Ok(())
+}
+
+#[cfg(feature="server")]
+fn authorize_table(tx:&mut RelTx<'_>,table:&str,write:bool,authorize:&mut impl FnMut(&str,u64,bool)->Result<()>)->Result<crate::relational::TableInfo>{
+    let t=tx.find(table).map_err(|e|match e{Error::NotFound=>Error::Invalid("remote table access denied"),other=>other})?;
+    authorize(&t.name,t.id,write)?;
+    Ok(t)
+}
+
+/// Explicit bounded remote batch. Parsing, type binding and authorization of
+/// every statement precede execution; no lock or transaction spans requests.
+#[cfg(feature="server")]
+pub(crate) fn execute_remote_batch(
+    db:&mut RelDb,sql:&str,parameters:&[Value],control:&mut QueryControl,
+    mut authorize:impl FnMut(&str,u64,bool)->Result<()>,
+    mut out:impl FnMut(Event)->Result<()>,
+)->Result<()>{
+    control.check()?;
+    let tokens=tokenize(sql)?;
+    let mut groups=tokens.split(|t|*t==Tok::Sym(';')).filter(|g|!g.is_empty());
+    let mut stmts=Vec::new();
+    let mut offset=0usize;
+    for group in groups.by_ref(){
+        if stmts.len()>=256{return Err(Error::Invalid("remote batch statement limit"));}
+        let parameter_count=group.iter().filter(|t|**t==Tok::Param).count();
+        let end=offset.checked_add(parameter_count).ok_or(Error::Invalid("SQL parameter count overflow"))?;
+        let bound=parameters.get(offset..end).ok_or(Error::Invalid("SQL parameter count mismatch"))?;
+        let statement=PreparedStatement{tokens:group.to_vec(),parameter_count};
+        stmts.push(statement.bound_statement(bound)?);
+        offset=end;
+    }
+    if stmts.is_empty()||offset!=parameters.len(){return Err(Error::Invalid("empty batch or SQL parameter count mismatch"));}
+    let mut tx=db.transaction()?;
+    // Authorization includes FK dependencies, and occurs before any output.
+    for stmt in &stmts{
+        control.check()?;
+        authorize_remote_statement(&mut tx,stmt,&mut authorize,true)?;
+    }
+    for stmt in stmts{
+        control.charge()?;
+        execute(&mut tx,stmt,control,&mut out)?;
+    }
+    control.check()?;
+    tx.commit()?;
+    let _=out(Event::Transaction("commit"));
+    Ok(())
 }
 
 /// Convenience wrapper for one-off typed parameter binding.

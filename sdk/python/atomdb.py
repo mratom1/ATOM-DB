@@ -143,13 +143,16 @@ class Database(_Handle):
 
 class RemoteDatabase(_Handle):
     """Verified TLS native remote SQL; no private key goes over the network."""
-    def __init__(self,library,address,hostname,ca_file,username,password,*,db_identity=None,private_key_der=None,require_pq=True,timeout_ms=10000):
+    def __init__(self,library,address,hostname,ca_file,username,password,*,db_identity=None,private_key_der=None,require_pq=True,require_pq_cert=False,timeout_ms=10000):
         self._init(library);L=self.lib
         try:
             L.atomdb_remote_capability.restype=c.c_uint32
             cap=L.atomdb_remote_capability()
-            if cap==0 or (require_pq and cap!=2):raise AtomError("matching strict hybrid TLS native library required")
-            L.atomdb_remote_open.argtypes=[c.c_char_p,c.c_size_t]*7+[c.c_uint32,c.POINTER(c.c_uint64)];L.atomdb_remote_open.restype=c.c_int32
+            if cap==0 or ((require_pq or require_pq_cert) and cap!=2):raise AtomError("matching strict hybrid TLS native library required")
+            # Explicit strict certificates require the separate ABI symbol;
+            # absence of support never selects the weaker legacy operation.
+            open_fn=L.atomdb_remote_open_pq_cert if require_pq_cert else L.atomdb_remote_open
+            open_fn.argtypes=[c.c_char_p,c.c_size_t]*7+[c.c_uint32,c.POINTER(c.c_uint64)];open_fn.restype=c.c_int32
             proto=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,c.c_uint64,c.c_uint32,c.c_uint32,Callback,c.c_void_p]
             L.atomdb_remote_sql.argtypes=proto;L.atomdb_remote_sql.restype=c.c_int32
             L.atomdb_remote_query.argtypes=proto;L.atomdb_remote_query.restype=c.c_int32
@@ -160,11 +163,19 @@ class RemoteDatabase(_Handle):
         if not isinstance(password,bytes) or not password:raise AtomError("password must be nonempty bytes")
         parts=[address.encode("utf-8"),hostname.encode("utf-8"),str(Path(ca_file).resolve()).encode("utf-8"),username.encode("utf-8"),password,ident,der]
         args=[item for part in parts for item in (part,len(part))]
-        self._check(L.atomdb_remote_open(*args,timeout_ms,c.byref(self.handle)))
+        self._check(open_fn(*args,timeout_ms,c.byref(self.handle)))
     def query(self,sql,params=(),*,limit=1000,max_bytes=4*1024*1024):
         return super().query(sql,params,limit=limit,max_bytes=max_bytes)
     def execute(self,sql,params=(),on_row=None,*,max_rows=1000,max_bytes=4*1024*1024):
         self._sql(sql,params,on_row,self.lib.atomdb_remote_sql,(BASE_MASK,max_rows,max_bytes),remote=True)
+    def execute_batch(self,sql,params=(),on_row=None,*,max_rows=1000,max_bytes=4*1024*1024):
+        """Execute one atomic remote batch. Events are provisional until success."""
+        try:
+            fn=self.lib.atomdb_remote_batch
+        except AttributeError as e:
+            raise AtomError("native library lacks atomic remote batch capability") from e
+        fn.argtypes=self.lib.atomdb_remote_sql.argtypes;fn.restype=c.c_int32
+        self._sql(sql,params,on_row,fn,(BASE_MASK,max_rows,max_bytes),remote=True)
     def each(self,sql,params,on_row,*,max_rows=1000,max_bytes=4*1024*1024):
         self._sql(sql,params,on_row,self.lib.atomdb_remote_query,(BASE_MASK,max_rows,max_bytes),remote=True)
 

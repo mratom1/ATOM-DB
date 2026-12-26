@@ -108,10 +108,14 @@ Python:
 Go: ConnectRemote(RemoteOptions{Address, Hostname, CAFile, Username, Password, DatabaseIdentity, PrivateKeyDER}).
 Node: new RemoteDatabase({address,hostname,caFile,username,password,dbIdentity,privateKeyDER}).
 C#: Database.ConnectRemote(new RemoteOptions(...)).
-Native exports atomdb_remote_open, atomdb_remote_sql, atomdb_remote_query (parsed read-only gate) and atomdb_remote_capability. Four wrappers use actual scoped account ACL; no bypass of verified CA/hostname. Auth3 requires password + proof, key stays client-side. Classical fallback disabled by default in new wrappers. Regular trusted certificate PKI; PQ-only certificate policy remains future work.
+Native exports atomdb_remote_open, atomdb_remote_sql, atomdb_remote_query (parsed read-only gate) and atomdb_remote_capability. Four wrappers use actual scoped account ACL; no bypass of verified CA/hostname. Auth3 requires password + proof, key stays client-side. Classical fallback disabled by default in new wrappers. The previous hybrid transport profile uses regular trusted certificate PKI. Explicit strict ML-DSA-65 certificate policy is available through server CLI --strict-pq-certs, Rust/C and Python require_pq_cert=True; see PQ_CERTIFICATE_POLICY.md.
 
 examples/developer/python/backend.py is a real loopback-only HTTP API with bearer gate and parameterized POST/GET/PATCH/DELETE, tested against actual key-protected remote server. Create items table id UNSIGNED PRIMARY KEY, label TEXT. Environment: ATOMDB_ADDRESS, ATOMDB_HOSTNAME, ATOMDB_CA_FILE, ATOMDB_USERNAME, ATOMDB_PASSWORD_FILE, ATOMDB_DATABASE_ID, ATOMDB_PRIVATE_KEY_FILE, ATOMDB_DEMO_API_TOKEN. Production apps require own end-user auth/RBAC, validation, HTTPS reverse proxy and audit. No browser receives private database credentials.
 
 ## Deliberate limits
 
 Remote statements/resource budgets enforced. Rows provisional until success; transport failure/cancellation may leave write outcome uncertain, never blindly retry. Embedded atomic scripts and local nested savepoints available. Full multi-writer MVCC, key lifecycle, PostgreSQL/MySQL/MongoDB direct migration, distributed clusters, Windows/Android/Apple packages and full platform runtime validation remain incomplete. See SDK_INTEGRATION_TEST_REPORT.md and CURRENT_FEATURE_MATRIX.md.
+
+## Atomic batches and verified record interchange
+
+Use Python RemoteDatabase.execute_batch(sql, params, on_row) with explicit batch server command 17; access to every referenced table is checked before execution. See REMOTE_ATOMIC_BATCH.md. CSV/JSONL typed migration command examples and exact verification are under tools/migration/README.md.

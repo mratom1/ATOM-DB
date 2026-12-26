@@ -126,3 +126,26 @@ See MIGRATION_TEST_REPORT.md. 100,002 rows in 7.406201 s (128-row batches) and 8
 ## Relational authenticated commit-intent journal
 
 See RELATIONAL_JOURNAL_TEST_REPORT.md. 1M synthetic encrypted rows, 1000-row committed batches: COW 9.980132 s and journaled 10.649780 s inserts, both 132,575,304 physical bytes with unique index; exact rows/integrity/reopen verified. Shared Linux temp storage under concurrent regression, not physical SSD durability or universal performance claim.
+
+## New authenticated-journal scale run (2026-12-26, 0.4.0 unchanged)
+
+Actual Linux x86_64 shared VM (Intel Xeon Platinum 8573C, 10,206,444 KiB visible RAM, ext4 /dev/vdb virtual filesystem). Rust 1.90.0 release, LTO=false, codegen units 8, server-pq. All values below are measured, not estimates. Other build/test processes ran simultaneously; device characteristics, OS-cache drop and hardware flush behavior were not independently controlled. This is not an equivalent SQLite/PostgreSQL comparison or a cold-cache guarantee.
+
+`examples/journal_scale.rs` creates an independent encrypted raw database with authenticated intent journaling enabled; 4 KiB pages, 64-byte synthetic record payloads with ID and state marker. Single sorted bulk transaction, then a separate transaction updating exactly 1,000 evenly spaced records, journal removed only after durable header sync. Reopen and 10,000 deterministic random indexed lookups, then exact ordered verification of **every** key and every value byte, checking the updated marker. No durability disabled. Disposable TempDir mounted on ext4 workspace (not tmpfs).
+
+| Records | Bulk commit seconds | Update commit seconds | Exact full verify seconds | Indexed P50 / P95 / P99 / max (µs) | Physical bytes | Cumulative peak child RSS KiB | Verified |
+|---:|---:|---:|---:|---|---:|---:|---:|
+| 100,000 | 0.146798 | 0.139133 | 0.080168 | 1.766 / 17.496 / 37.499 / 3821.406 | 13,222,752 | 72,112 | 100,000 |
+| 1,000,000 | 1.783720 | 0.158005 | 0.932704 | 17.319 / 44.271 / 979.070 / 4316.218 | 94,784,672 | 72,364 | 1,000,000 |
+| 10,000,000 | 17.549689 | 0.222346 | 11.640690 | 22.567 / 110.732 / 1756.508 / 10072.019 | 910,374,920 | 75,428 | 10,000,000 |
+| 100,000,000 | 284.463366 | 0.511888 | 152.643366 | 66.775 / 1776.387 / 3724.679 / 14747.211 | 9,035,145,728 | 76,284 | 100,000,000 |
+
+100M total wall time 442.77s. Peak RSS is reported as aggregate child maximum so far, in KiB (not OS page cache); the last value is under 75 MiB. The 100M insertion time is higher than historical non-journaled and differently provisioned runs; do not compare unlike workloads. New verification guard and intent digest are included. Artifact and exact metadata: `benchmarks/journal-scale-linux-20261226.json`.
+
+Reproduction (requires approximately 10 GB free workspace space for 100M; use an isolated disposable directory; one billion records beyond this host's 20 GB volume is NOT a passed benchmark):
+```sh
+cargo build --locked --release --features server-pq --example journal_scale
+mkdir -p /path/to/disposable-benchmark
+TMPDIR=/path/to/disposable-benchmark target/release/examples/journal_scale 100000000
+```
+No hardware power-cut proof, mixed analytical comparison or billion-record claim.

@@ -1,4 +1,6 @@
-# ATOM DB architecture (development checkpoint 0.1.0)
+# ATOM DB architecture (historical foundation 0.1.0, evolved to unreleased 0.4.0)
+
+**Current architecture and scope:** CURRENT_FEATURE_MATRIX.md, STORAGE_FORMAT.md, RELATIONAL_JOURNAL.md, REMOTE_ATOMIC_BATCH.md, SECURITY.md and REPOSITORY_AUDIT.md. The foundation below records how the engine began; subsequent independently implemented layers are not absent merely because they were future work in this foundation.
 
 ATOM DB is an independent Rust storage engine, not a wrapper around any existing database. It starts with an embedded, binary-keyed record layer, with a stable boundary for the future catalog, relational query executor, transaction manager, SDK and network server.
 

@@ -26,6 +26,16 @@ impl OwnerSigningKey{
     pub fn public_key(&self)->Result<[u8;PUBLIC_KEY_BYTES]>{
         self.0.public_key().as_ref().try_into().map_err(|_|Error::Invalid("unexpected ML-DSA public key size"))
     }
+    /// Prove possession of a replacement account key on its owner device.
+    /// A signed request is not an authentication token or administrator grant.
+    pub fn sign_account_key_request(&self,request:&[u8])->Result<[u8;SIGNATURE_BYTES]>{
+        let key=self.public_key()?;
+        let message=account_key_request_message(&key,request)?;
+        let mut sig=[0;SIGNATURE_BYTES];
+        let n=self.0.sign(&message,&mut sig).map_err(|_|Error::Invalid("account key proof signing failed"))?;
+        if n!=SIGNATURE_BYTES{return Err(Error::Invalid("unexpected account key proof signature size"));}
+        Ok(sig)
+    }
     /// Sign a domain-separated, single-session login challenge. Caller must
     /// independently pin the expected database identity and TLS endpoint.
     pub fn sign_login_challenge(&self,database_id:[u8;16],nonce:[u8;32],binding:[u8;32],user:&str)->Result<[u8;SIGNATURE_BYTES]>{
@@ -97,4 +107,30 @@ fn login_message(database_id:[u8;16],nonce:[u8;32],binding:[u8;32],user:&str)->R
 pub fn verify_login_challenge(public_key:&[u8],database_id:[u8;16],nonce:[u8;32],binding:[u8;32],user:&str,signature:&[u8])->Result<()>{
     if public_key.len()!=PUBLIC_KEY_BYTES||signature.len()!=SIGNATURE_BYTES{return Err(Error::Invalid("invalid login key/signature length"));}
     UnparsedPublicKey::new(&ML_DSA_65,public_key).verify(&login_message(database_id,nonce,binding,user)?,signature).map_err(|_|Error::Invalid("login proof not authenticated"))
+}
+
+// The request contains operation, DB id, configuration hash, hash of new
+// public key, a length-delimited account name, and a fresh 32-byte nonce.
+pub(crate) const ACCOUNT_KEY_REQUEST_MAGIC:&[u8;8]=b"ATOMKEY1";
+pub const ACCOUNT_KEY_REQUEST_MAX:usize=8+1+16+32+32+1+64+32;
+fn account_key_request_message(public:&[u8],request:&[u8])->Result<Vec<u8>>{
+    let offset=8+1+16+32+32;
+    if public.len()!=PUBLIC_KEY_BYTES||request.len()>ACCOUNT_KEY_REQUEST_MAX||request.len()<=offset||
+        &request[..8]!=ACCOUNT_KEY_REQUEST_MAGIC||!(1..=3).contains(&request[8])||
+        request[9..25]==[0;16]||request[57..89]!=*digest::digest(&digest::SHA256,public).as_ref(){
+        return Err(Error::Invalid("invalid account key request or unexpected public key"));
+    }
+    let n=request[offset] as usize;
+    if n==0||n>64||request.len()!=offset+1+n+32{return Err(Error::Invalid("invalid account key request length"));}
+    let name=&request[offset+1..offset+1+n];
+    if !name[0].is_ascii_alphanumeric()||!name.iter().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-'|b'.')){
+        return Err(Error::Invalid("invalid account key request identity"));
+    }
+    let mut msg=b"ATOMDB-ACCOUNT-KEY-OWNERSHIP-V1\0".to_vec();
+    msg.extend_from_slice(request);Ok(msg)
+}
+pub(crate) fn verify_account_key_request(public:&[u8],request:&[u8],proof:&[u8])->Result<()>{
+    if proof.len()!=SIGNATURE_BYTES{return Err(Error::Invalid("invalid account key proof length"));}
+    UnparsedPublicKey::new(&ML_DSA_65,public).verify(&account_key_request_message(public,request)?,proof)
+        .map_err(|_|Error::Invalid("account key proof not authenticated"))
 }

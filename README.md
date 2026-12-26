@@ -1,6 +1,6 @@
 # ATOM DB
 
-**Current consolidated status:** [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) supersedes historical checkpoint status statements; product remains unreleased 0.4.0.
+**Current consolidated status:** [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) and [REPOSITORY_AUDIT.md](REPOSITORY_AUDIT.md) supersede historical checkpoint status statements; product remains unreleased 0.4.0.
 Independent Rust embedded page store — 0.4.0 development checkpoint.
 
 Build and test (exact tested compiler): `rustup toolchain install 1.90.0 --profile minimal`, `cargo +1.90.0 fetch --locked`, `cargo +1.90.0 test --locked --offline -- --test-threads=1` and `cargo +1.90.0 build --release --locked --offline`. Storage/query engine is independent; security archives use pinned RustCrypto dependencies.
@@ -24,7 +24,7 @@ Offline compaction: `target/release/atomdb compact demo.atomdb clean.atomdb`; so
 Relational example: `target/release/atomdb rel-create relational.atomdb` then `target/release/atomdb sql relational.atomdb "CREATE TABLE words (id INTEGER PRIMARY KEY, word TEXT NOT NULL); INSERT INTO words VALUES(1,'hello'); SELECT * FROM words;"`. See SQL_COMPATIBILITY.md.
 
 ## Standalone source archive scope
-The actual 0.4.0 core is an independently implemented Rust embedded engine, CLI, basic relational SQL subset, tests, benchmarks and CI. This checkout has no server/network protocol, distributed cluster, Studio GUI or SDK wrappers; these are roadmap items, not implemented code. See KNOWN_LIMITATIONS.md. The Android dictionary consumer is delivered separately. This source archive does not contain a Git remote or a separate open-source license; its publication/access is controlled by its owner.
+The actual 0.4.0 core is an independently implemented Rust embedded engine, CLI, basic relational SQL subset, tests, benchmarks and CI. This checkout includes optional raw/relational TLS server, Flutter Studio sources, and C/Dart/JNI/Python/Go/Node/.NET SDK sources. Distributed cluster mode is not implemented. Platform-specific runtime and package verification is explicitly scoped in CURRENT_FEATURE_MATRIX.md. See KNOWN_LIMITATIONS.md. The Android dictionary consumer is delivered separately. This source archive does not contain a Git remote or a separate open-source license; its publication/access is controlled by its owner.
 
 Authenticated offline full backup: see BACKUP_FORMAT.md for CLI and SDK. Do not use plaintext live databases for sensitive information or treat this development build as production-ready.
 

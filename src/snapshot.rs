@@ -93,6 +93,20 @@ impl SharedDb{
     pub fn verify_rollback_anchor(&self,a:&RollbackAnchor)->Result<()>{locked(&self.owner,|db|db.verify_rollback_anchor(a))}
 }
 impl RawSnapshot{
+    /// Optimistic read/compute/write against this exact captured database
+    /// generation. Returns Ok(None) on conflict, without invoking the
+    /// callback. Database-wide generation validation conservatively prevents
+    /// write skew, phantoms and lost updates; no independent parallel writes.
+    pub fn commit_if_current<T>(&self,op:impl FnOnce(&mut Tx<'_>)->Result<T>)->Result<Option<T>>{
+        locked(&self.owner,|db|{
+            valid_snapshot(db,self.m)?;
+            if db.m.generation!=self.m.generation{return Ok(None);}
+            let mut tx=db.transaction()?;
+            let value=op(&mut tx)?;
+            tx.commit()?;
+            Ok(Some(value))
+        })
+    }
     pub fn generation(&self)->u64{self.m.generation}
     pub fn record_count(&self)->u64{self.m.count}
     pub fn get(&self,key:u64)->Result<Option<Vec<u8>>>{
@@ -161,6 +175,12 @@ impl SharedRelDb{
         let statement=crate::sql::PreparedStatement::prepare(text)?;
         locked(&self.owner,|db|statement.execute_authorized(db,params,control,authorize,visit))
     }
+    #[cfg(feature="server")]
+    pub(crate) fn batch_authorized(&self,text:&str,params:&[Value],control:&mut crate::sql::QueryControl,
+        authorize:impl FnMut(&str,u64,bool)->Result<()>,visit:impl FnMut(crate::sql::Event)->Result<()>,
+    )->Result<()>{
+        locked(&self.owner,|db|crate::sql::execute_remote_batch(db,text,params,control,authorize,visit))
+    }
     pub fn get(&self,table:&str,key:u64)->Result<Option<Row>>{self.snapshot()?.get(table,key)}
     pub fn stats(&self)->Result<Stats>{locked(&self.owner,|db|db.stats())}
     pub fn check(&self)->Result<(u64,u64)>{locked(&self.owner,|db|db.check())}
@@ -169,6 +189,20 @@ impl SharedRelDb{
     pub fn verify_rollback_anchor(&self,a:&RollbackAnchor)->Result<()>{locked(&self.owner,|db|db.verify_rollback_anchor(a))}
 }
 impl RelSnapshot{
+    /// Commit only if this snapshot is still current. All predicate/table
+    /// reads from the snapshot are protected by whole-generation validation.
+    /// A conflicting commit means caller must obtain a fresh snapshot and
+    /// recompute; never invoke callback on a stale generation.
+    pub fn commit_if_current<T>(&self,op:impl FnOnce(&mut RelTx<'_>)->Result<T>)->Result<Option<T>>{
+        locked(&self.owner,|db|{
+            valid_snapshot(&db.db,self.m)?;
+            if db.db.m.generation!=self.m.generation{return Ok(None);}
+            let mut tx=db.transaction()?;
+            let value=op(&mut tx)?;
+            tx.commit()?;
+            Ok(Some(value))
+        })
+    }
     pub fn generation(&self)->u64{self.m.generation}
     pub fn table_count(&self)->u64{self.logical_count}
     pub fn table(&self,name:&str)->Result<TableInfo>{

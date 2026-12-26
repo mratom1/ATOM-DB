@@ -432,6 +432,27 @@ pub unsafe extern "C" fn atomdb_remote_open(
     db_identity:*const u8,db_identity_len:usize,private_der:*const u8,private_der_len:usize,
     timeout_ms:u32,out:*mut u64,
 )->i32{
+    unsafe{remote_open_impl(addr,addr_len,hostname,hostname_len,ca,ca_len,user,user_len,password,password_len,db_identity,db_identity_len,private_der,private_der_len,timeout_ms,out,false)}
+}
+/// Explicit strict ML-DSA-65 certificate profile, refusing downgrade or
+/// unsupported native libraries. Identical ABI arguments to remote_open.
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_remote_open_pq_cert(
+    addr:*const u8,addr_len:usize,hostname:*const u8,hostname_len:usize,
+    ca:*const u8,ca_len:usize,user:*const u8,user_len:usize,password:*const u8,password_len:usize,
+    db_identity:*const u8,db_identity_len:usize,private_der:*const u8,private_der_len:usize,
+    timeout_ms:u32,out:*mut u64,
+)->i32{
+    unsafe{remote_open_impl(addr,addr_len,hostname,hostname_len,ca,ca_len,user,user_len,password,password_len,db_identity,db_identity_len,private_der,private_der_len,timeout_ms,out,true)}
+}
+#[allow(unused_variables)]
+unsafe fn remote_open_impl(
+    addr:*const u8,addr_len:usize,hostname:*const u8,hostname_len:usize,
+    ca:*const u8,ca_len:usize,user:*const u8,user_len:usize,password:*const u8,password_len:usize,
+    db_identity:*const u8,db_identity_len:usize,private_der:*const u8,private_der_len:usize,
+    timeout_ms:u32,out:*mut u64,strict_pq_cert:bool,
+)->i32{
     boundary(||{
         if out.is_null(){return Err(failure(INVALID,"null output handle"));}
         unsafe{out.write(0);}
@@ -450,7 +471,16 @@ pub unsafe extern "C" fn atomdb_remote_open(
                 return Err(failure(INVALID,"invalid remote credentials or trusted CA path"));
             }
             if !der.is_empty()&&!cfg!(feature="server-pq"){return Err(failure(INVALID,"key login requires strict hybrid TLS native library"));}
-            let mut client=crate::server::RelClient::connect(addr,hostname,ca,std::time::Duration::from_millis(timeout_ms.into()))?;
+            if strict_pq_cert&&!cfg!(feature="server-pq"){return Err(failure(INVALID,"strict PQ certificate policy requires server-pq native library"));}
+            let timeout=std::time::Duration::from_millis(timeout_ms.into());
+            #[cfg(feature="server-pq")]
+            let mut client=if strict_pq_cert{
+                crate::server::RelClient::connect_with_pq_cert(addr,hostname,ca,timeout)?
+            }else{
+                crate::server::RelClient::connect(addr,hostname,ca,timeout)?
+            };
+            #[cfg(not(feature="server-pq"))]
+            let mut client=crate::server::RelClient::connect(addr,hostname,ca,timeout)?;
             if der.is_empty(){remote_status(client.authenticate(username,pwd)?.status)?;}else{
                 #[cfg(feature="server-pq")]
                 {
@@ -474,16 +504,22 @@ pub unsafe extern "C" fn atomdb_remote_open(
 pub unsafe extern "C" fn atomdb_remote_sql(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
-)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false)}}
+)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false,false)}}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn atomdb_remote_query(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
-)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,true)}}
+)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,true,false)}}
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_remote_batch(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
+)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false,true)}}
 #[allow(unused_variables)]
 unsafe fn remote_sql_impl(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
-    accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,read_only:bool
+    accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,read_only:bool,batch:bool
 )->i32{
     boundary(||{
         #[cfg(not(feature="server"))]
@@ -498,7 +534,7 @@ unsafe fn remote_sql_impl(
             if read_only{sql::PreparedStatement::prepare(sql)?.validate_remote_read_only(&values)?;}
             with_db(handle,|d|{
                 let Database::Remote(client)=d else{return Err(failure(INVALID,"remote database handle required"));};
-                let status=client.execute(sql,&values,max_rows,max_bytes,|event|{
+                let mut visit=|event:crate::remote_sql::RemoteEvent|{
                     let cols:Vec<AtomValue>=event.values.iter().map(AtomValue::from_value).collect();
                     if cols.iter().any(|v|!allowed(accepted_type_mask,v.tag)){return Ok(false);}
                     if let Some(cb)=callback{
@@ -506,7 +542,8 @@ unsafe fn remote_sql_impl(
                         if unsafe{cb(user,&e)}!=0{return Ok(false);}
                     }
                     Ok(true)
-                }).map_err(|e|FfiError{code:POISONED,detail:format!("remote connection/query error; mutation outcome may be uncertain; do not retry blindly: {e}")})?;
+                };
+                let status=if batch{client.execute_batch(sql,&values,max_rows,max_bytes,&mut visit)}else{client.execute(sql,&values,max_rows,max_bytes,&mut visit)}.map_err(|e|FfiError{code:POISONED,detail:format!("remote connection/query error; mutation outcome may be uncertain; do not retry blindly: {e}")})?;
                 remote_status(status)
             })
         }

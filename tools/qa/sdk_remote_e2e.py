@@ -16,6 +16,15 @@ def python_client(env):
     with connect_remote(**common,**owner) as d:
         d.execute("INSERT INTO items VALUES (?,?)",(Unsigned(7),"Python မြန်မာ"))
         assert d.query("SELECT label FROM items WHERE id=?",(Unsigned(7),))==[("Python မြန်မာ",)]
+        rows=[]
+        d.execute_batch("UPDATE items SET label=? WHERE id=?; SELECT label FROM items WHERE id=?; UPDATE items SET label=? WHERE id=?",("batch; မြန်မာ",Unsigned(7),Unsigned(7),"Python မြန်မာ",Unsigned(7)),rows.append)
+        assert rows==[("batch; မြန်မာ",)]
+        try:
+            d.execute_batch("INSERT INTO items VALUES(8,'temporary'); INSERT INTO items VALUES(7,'duplicate')")
+            raise AssertionError("duplicate accepted")
+        except AtomError:pass
+        assert d.query("SELECT label FROM items WHERE id=8")==[]
+
         try:d.query("DELETE FROM items WHERE id=7");raise AssertionError("read-only bypass")
         except AtomError:pass
     with connect_remote(**common,**reader) as r:

@@ -97,9 +97,23 @@ int32_t atomdb_remote_open(const uint8_t *addr,size_t addr_len,const uint8_t *ho
  const uint8_t *ca,size_t ca_len,const uint8_t *user,size_t user_len,const uint8_t *password,size_t password_len,
  const uint8_t *db_identity,size_t db_identity_len,const uint8_t *private_der,size_t private_der_len,
  uint32_t timeout_ms,atomdb_handle *out);
+/* Require strict PQ PKI: all ML-DSA-65 certificates, handshake and trusted
+ * roots, with strict hybrid key exchange. Fails closed if unsupported.
+ * Unlike the old open symbol, this does not permit classical PKI. */
+int32_t atomdb_remote_open_pq_cert(const uint8_t *addr,size_t addr_len,const uint8_t *hostname,size_t hostname_len,
+ const uint8_t *ca,size_t ca_len,const uint8_t *user,size_t user_len,const uint8_t *password,size_t password_len,
+ const uint8_t *db_identity,size_t db_identity_len,const uint8_t *private_der,size_t private_der_len,
+ uint32_t timeout_ms,atomdb_handle *out);
 /* One bounded remote statement. Provisional rows, final status OK.
  * Cancellation or transport failure can leave a write outcome uncertain. */
 int32_t atomdb_remote_sql(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
+ const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,uint32_t max_rows,uint32_t max_bytes,
+ atomdb_sql_callback callback,void *user);
+
+/* Explicit atomic batch: up to 256 bounded prepared DML/SELECT statements.
+ * All permissions checked before execution; no transaction spans requests.
+ * Callback events provisional until status OK; no blind retry on I/O errors. */
+int32_t atomdb_remote_batch(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
  const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,uint32_t max_rows,uint32_t max_bytes,
  atomdb_sql_callback callback,void *user);
 

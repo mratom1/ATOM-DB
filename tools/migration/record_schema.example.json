@@ -1,0 +1,13 @@
+{
+  "table": "words",
+  "columns": [
+    {"name": "id", "type": "UNSIGNED", "nullable": false},
+    {"name": "english", "type": "TEXT", "nullable": false},
+    {"name": "myanmar", "type": "TEXT", "nullable": true},
+    {"name": "score", "type": "INTEGER", "nullable": false},
+    {"name": "payload", "type": "BLOB", "nullable": true}
+  ],
+  "indexes": [
+    {"name": "ix_english", "column": "english", "unique": false}
+  ]
+}

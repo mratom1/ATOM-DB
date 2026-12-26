@@ -1,0 +1,65 @@
+# ATOM DB native record migration tools (development preview)
+
+## Quick start
+
+These tools call the Rust ATOM DB engine via its C ABI. Python 3.11+ and a matching native library are required. No external database engine or network service is involved in CSV/JSONL import/export. The current SDK tree or installed Python wheel must be available for `import atomdb`.
+
+Run from the repository root with the compiled SDK on Linux:
+
+```sh
+export ATOMDB_NATIVE_LIBRARY="$PWD/target/release/libatomdb.so"
+python tools/migration/records.py import jsonl \
+  tools/migration/records.example.jsonl new.atomdb \
+  --schema tools/migration/record_schema.example.json
+python tools/migration/records.py export csv new.atomdb exported.csv \
+  --schema tools/migration/record_schema.example.json --allow-plaintext-export
+python tools/migration/records.py import csv exported.csv imported.atomdb \
+  --schema tools/migration/record_schema.example.json
+```
+
+Each command prompts for the database password (new for import, existing for export). Use the optional `--key-file FILE` for exactly 32 independent key bytes; use `--password-file FILE` for exact password bytes without terminal input. Protect secret files using OS permissions; never distribute password files. If intentionally using an unencrypted database, use `--plaintext` (explicit opt-out). For Windows PowerShell, set `$env:ATOMDB_NATIVE_LIBRARY` to the actual matching DLL path. On macOS, use the matching dylib. Current runtime evidence is Linux only.
+
+SQLite migration is separate: see `sqlite_to_atomdb.py` and the repository's `MIGRATION_GUIDE.md`. That tool is not used by the CSV/JSONL path.
+
+Python integration:
+
+```python
+from records import load_schema, import_records, export_records
+
+spec = load_schema("record_schema.example.json")
+result = import_records("input.jsonl", "new.atomdb", spec, "jsonl",
+                        password=b"fixture-only password")
+print(result)
+# The authorization to make a plaintext export is explicit.
+export_records("new.atomdb", "out.csv", spec, "csv",
+               password=b"fixture-only password", allow_plaintext_export=True)
+```
+
+Here `records` refers to this migration script (add its directory to your Python import path). Supply credentials securely instead of embedding the example password. With the normal Python SDK, applications can subsequently call `atomdb.connect("new.atomdb", password=...)` and perform native SQL.
+
+## Precise schema/data contract
+
+- Manifest: one table per operation, lowercase ASCII identifiers of 1–63 characters, first column exactly `id UNSIGNED` non-null, at least one ordinary column, explicit type and nullable Boolean per column. Existing native table columns/type/nullability must match on export. Optional ordinary single-column indexes on TEXT/INTEGER/UNSIGNED are recreated and their metadata checked after import. No inferred schemas. No implicit string/numeric coercion.
+- Supported types: INTEGER (signed 64-bit), UNSIGNED (unsigned 64-bit), REAL (finite IEEE 754 double), BOOLEAN, TEXT (strict UTF-8), BLOB, NULL if nullable. IDs may arrive in arbitrary order, including 0 and u64::MAX; duplicates fail. Extended SDK types such as DECIMAL/UUID/JSON/DATE are explicitly not supported here.
+- JSONL: each line is exactly one object with exactly the manifest's keys (order independent); values are typed JSON primitives. Duplicate property names, missing/extra fields, blank lines, invalid UTF-8 and nonfinite numbers fail. Numeric REAL values are parsed as finite 64-bit float; integer inputs not exactly representable as double are rejected. BLOB is a canonical base64 string; the empty string means zero bytes, null means SQL NULL. JSON numbers for unsigned 64-bit values must be read by an integer-preserving parser; a generic JavaScript Number parser may lose precision.
+- CSV: UTF-8, comma, header exactly matching ordered column names, LF/CRLF, Python's strict CSV parser, double quotes and quoted multiline fields. All values use a typed representation: decimal integers, decimal/exponent finite REAL numbers, `true`/`false` only for BOOLEAN, canonical base64 for BLOB, and literal text for TEXT. The two-character sequence `\N` is NULL (not empty string); escape a leading backslash in TEXT by doubling it. For example literal text `\N` is written `\\N`. Empty TEXT and empty BLOB remain distinct from NULL. CSV export is ordered by primary ID. Export preserves data exactly; spreadsheet programs may interpret text starting with formula characters as formulas, so inspect/import as raw text with formulas disabled, not automatic evaluation.
+- This is one-table record interchange, not a whole-database backup/schema dump. Unsupported schema constraints, defaults, foreign keys, generated IDs, complex indexes or triggers are not reconstructed from the source file. Manifest indexes are used only on import. Explicit source table data must conform to the provided manifest.
+
+## Safety and limits
+
+- Encoded CSV logical record/JSONL physical line limited to 16 MiB, raw decoded per-row data budget 8 MiB, normal insert batches up to 1,024 rows and 2 MiB (reduced for wide schemas; a single valid large row can exceed 2 MiB). This bounds the tool's in-memory record parsing/batching, not a guaranteed total process RSS or disk space. No full input/result array is loaded. Input paths must be regular files; trusted directories required. Sorted imports use keyset batch verification; unsorted imports perform individual indexed primary-ID comparisons.
+- On import, batches are committed to a private new staging database only. All input is then parsed again, the closed database reopened, every typed row checked exactly (including real bit pattern), native schema and index metadata matched, native tree/index integrity validated, counts checked and source byte hashes compared. Data and directory are synced where supported; hard link publishes a complete, closed, verified destination only if it does not exist. No overwrite fallback. Don't edit the source while migrating; the two full-byte digests detect changes between reads, but cannot prevent edits after validation.
+- Export streams via the SDK read-only SQL entry point under the native database handle's exclusive cooperative lock; it serializes one record at a time, syncs the staged output, parses it back and compares each typed record with a second native query, then publishes without overwriting. It does not modify source rows or indexes. Export is plaintext intentionally; `--allow-plaintext-export` is mandatory even for an unencrypted input. On Linux staged outputs and final files are user-only (0600). Don't expose plaintext files, including abandoned stages, to other users. Windows permissions depend on directory ACLs and require target validation.
+- A failed import/export, parse error, duplicate primary/unique key, schema mismatch, ordinary exception or cancellation does not publish an incomplete destination. Cancel via Ctrl-C or Python `cancel=lambda:...` checked between records/batches/verification and publication; native synchronous index creation/check/sync cannot currently be interrupted mid-call. Sudden power/process termination can leave staging directories; do not reuse them blindly. A failure after publication (for example parent directory fsync failure) can leave a complete verified file. No in-place cutover, no resume, no hard-link fallback on unsupported filesystems.
+- Independent security certification, power-loss testing, broader data types, cross-platform verification and connectors for PostgreSQL/MySQL/MongoDB/Parquet remain separate work. Export of very large rows beyond the declared bounds intentionally fails, rather than truncate.
+
+## Tests and benchmark
+
+```sh
+ATOMDB_NATIVE_LIBRARY="$PWD/target/release/libatomdb.so" \
+  python tools/migration/test_records.py
+python tools/migration/benchmark_records.py --count 100000 \
+  --library target/release/libatomdb.so --workdir /path/on/test/disk
+```
+
+The benchmark generates a synthetic fixture, performs encrypted import and native reopen/every-row verification, then plaintext CSV export and every-row roundtrip verification. It reports the input/output hashes, physical sizes, elapsed times, and process max RSS where the OS exposes it. Files live in an isolated temporary directory and are removed after normal completion. Results are workload/platform-specific; not database-wide throughput or production certification.

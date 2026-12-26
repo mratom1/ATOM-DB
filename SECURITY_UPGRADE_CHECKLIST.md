@@ -1,6 +1,8 @@
 # Production-ready engine upgrade — implementation checkpoints
 
 **Current consolidated status:** [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) supersedes historical checkpoint status statements; product remains unreleased 0.4.0.
+**Historical baseline ledger, not the current implementation status.** Use SECURITY.md, CURRENT_FEATURE_MATRIX.md, and REPOSITORY_AUDIT.md for current claims. Entries below were recorded during the earlier upgrade and have deliberately remained as evidence of prior gaps.
+
 Base audited: ATOM DB 0.4.0 commit 0b5d7ba19c062f273fc6f640c54f52aa698abd5e.
 The engine remains experimental; this is not a production-readiness declaration.
 No existing database format change; raw v1 and relational v2 continue to use the same reader and writer.

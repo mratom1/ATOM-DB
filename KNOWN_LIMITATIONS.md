@@ -17,19 +17,19 @@ Explicit recovery can copy a selected surviving authenticated header generation 
 
 Numeric unique and nonunique B+ indexes support INTEGER/UNSIGNED and NULL skipping. Exact UTF-8 text hash equality supported, no lexical text ranges. Other index types, indexed sorted bulk load, advanced planner/joins, explicit older binary compatibility restrictions remain. Nonunique build can produce substantial historical COW pages until explicit encrypted compaction. See UNIQUE_NUMERIC_INDEX.md.
 
-Native ABI v1 implemented; remote SDKs, official Dart/JNI/Python/Go/.NET/JS wrappers, Apple runtime/packaging and public stable SDK distribution remain unverified or incomplete. C ABI callers must honor native pointer and ownership contract.
+Native C ABI v1 and capability-negotiated v2 are implemented. Linux Python/Go/.NET/Node local and remote, Java JNI JVM and Dart embedded examples have executed. Android device JNI, Apple runtime/package, broader typed/async wrappers and public stable SDK distribution remain incomplete. C ABI callers must honor native pointer and ownership contract.
 
 Exact anchored open is opt-in and O(committed physical bytes). Requires independently trusted token with caller-managed advancement; ordinary unanchored open cannot prove freshness, and crash between commit and external token update fails closed. No external trust service or incremental Merkle checkpoint.
 
-Snapshot isolation API supports multiple reader handles and serialized writer transactions, not simultaneous physical disk I/O, general SQL MVCC or multiprocess concurrency. Obsolete pages retained until existing copy-compaction; no background reclamation.
+Snapshot API supports multiple reader handles, serialized writers and conservative optimistic generation-conflict checking; not simultaneous physical disk I/O, general SQL MVCC or multiprocess concurrency. Obsolete pages retained until existing copy-compaction; no background reclamation.
 
-Optional raw encrypted commit-intent redo journal implemented, not complete logical WAL or PITR. Unix only for writer; no automatic in-place recovery, relational journal and network/SDK support pending.
+Optional raw and relational encrypted commit-intent redo journal implemented, not complete logical WAL or PITR. Unix only for writer; no automatic in-place recovery. Relational Unix server/ABI opt-in implemented.
 
-Seeded mutation/model QA executed; not coverage-guided or exhaustive fuzz campaign, no independent audit. FUZZ_PROPERTY_REPORT.md.
+Seeded mutation/model QA and bounded LLVM coverage-guided campaign implemented; not exhaustive fuzz/sanitizer campaign, no independent audit. FUZZ_PROPERTY_REPORT.md.
 
 Optional ATOMENC2 credential rewrap does not rotate data-encryption key or invalidate stolen/copied historical wrappers. Full DEK change uses new encrypted copy today; true online DEK migration pending. Strict torn-slot recovery to NEW file only.
 
-Optional raw server feature available, real verified TLS1.3, authentication, coarse database roles and bounded client resources. No remote relational SQL/table RBAC, connection pool, public deployment, live account management or distributed mode.
+Optional raw server feature available, real verified TLS1.3, authentication, coarse database roles and bounded client resources. Remote relational SQL and table-ID RBAC are implemented as scoped below; connection pooling, public deployment, live account management and distributed mode remain incomplete.
 
 ### Relational TLS checkpoint
 
@@ -37,7 +37,7 @@ Optional default-off `server` feature: authenticated TLS 1.3 relational single-s
 
 ### Bounded embedded SQL analytics
 
-Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_ANALYTICS.md](SQL_ANALYTICS.md). New analytical AST deliberately disabled for remote TLS. JOIN, DISTINCT, generalized ORDER BY, external spilling and full analytical engine remain pending.
+Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_ANALYTICS.md](SQL_ANALYTICS.md). New analytical AST deliberately disabled for remote TLS. Scoped JOIN, DISTINCT, ORDER BY and external spilling are implemented as described below; generalized SQL and full analytical engine remain incomplete.
 
 ### Bounded indexed embedded INNER JOIN
 
@@ -49,7 +49,7 @@ Real typed single-table ordinary projection ORDER BY (one projected column ASC/D
 
 ### Composite exact tuple hash index checkpoint
 
-ATCAT006 persistent composite (2–8 ordered typed columns) unique/nonunique equality routing with exact collision-safe singleton/posting B+ trees, transactional DML and lifecycle preservation. Embedded flat typed WHERE AND (up to 16), complete-tuple planner/EXPLAIN, residual checks; remote new AND AST denied. See [COMPOSITE_HASH_INDEX.md](COMPOSITE_HASH_INDEX.md). Composite ordered range/left-prefix, covering/partial/full-text and full optimizer pending.
+ATCAT006 persistent composite (2–8 ordered typed columns) unique/nonunique equality routing with exact collision-safe singleton/posting B+ trees, transactional DML and lifecycle preservation. Embedded flat typed WHERE AND (up to 16), complete-tuple planner/EXPLAIN, residual checks; remote new AND AST denied. See [COMPOSITE_HASH_INDEX.md](COMPOSITE_HASH_INDEX.md). Composite ordered range/left-prefix and full optimizer remain pending; scoped covering/partial/full-text indexes are described separately.
 
 ### Globally sorted hash index bulk construction
 
@@ -57,17 +57,17 @@ Text and composite hash index create/rebuild use authenticated bounded external 
 
 ### Partial numeric equality-predicate index checkpoint
 
-ATCAT007 persistent partial single numeric UNIQUE/nonunique B+ index with exact one-column typed equality predicate. Atomic eligibility entry/removal, conservative exact WHERE implication and named lookup, complete checks and lifecycle preservation. See [PARTIAL_NUMERIC_INDEX.md](PARTIAL_NUMERIC_INDEX.md). Broader/compound predicates, partial range planner, text/composite partial, covering/full-text pending.
+ATCAT007 persistent partial single numeric UNIQUE/nonunique B+ index with exact one-column typed equality predicate. Atomic eligibility entry/removal, conservative exact WHERE implication and named lookup, complete checks and lifecycle preservation. See [PARTIAL_NUMERIC_INDEX.md](PARTIAL_NUMERIC_INDEX.md). Broader/compound predicates and text/composite partial remain pending. Scoped covering/full-text are implemented separately.
 
 ### Numeric UNIQUE covering index checkpoint
 
-ATCAT008 typed bounded INCLUDE payloads and actual index-only equality projection, atomic same-key covered-field updates, exact payload/table integrity check, encrypted lifecycle. Uncovered projection uses regular path. See [COVERING_NUMERIC_INDEX.md](COVERING_NUMERIC_INDEX.md). Nonunique/composite/text or partial covering, range index-only, schema alterations and full planner pending.
+ATCAT008 typed bounded INCLUDE payloads and actual index-only equality projection, atomic same-key covered-field updates, exact payload/table integrity check, encrypted lifecycle. Uncovered projection uses regular path. See [COVERING_NUMERIC_INDEX.md](COVERING_NUMERIC_INDEX.md). Nonunique/composite/text or partial covering, range index-only, broader schema alterations and full planner remain pending.
 
 See [FULLTEXT_INDEX.md](FULLTEXT_INDEX.md) for the current persistent exact-token index, supported syntax, format compatibility and explicit limitations.
 
 See [CONSTRAINTS.md](CONSTRAINTS.md) for persisted typed DEFAULT, scalar CHECK, engine enforcement, column-list INSERT and catalog compatibility.
 
-See [FOREIGN_KEYS.md](FOREIGN_KEYS.md) for the ATCAT011 immediate unsigned foreign keys, bidirectional dependency metadata, RESTRICT semantics, and remote ACL requirements. Composite/self/cascade/deferred and ALTER/DROP support remain pending.
+See [FOREIGN_KEYS.md](FOREIGN_KEYS.md) for the ATCAT011 immediate unsigned foreign keys, bidirectional dependency metadata, RESTRICT semantics, and remote ACL requirements. Composite/self/cascade/deferred constraints and arbitrary constraint ALTER/DROP remain pending; table/column rename, append-only ADD COLUMN and restricted DROP TABLE are implemented.
 
 See [SCHEMA_RENAME.md](SCHEMA_RENAME.md) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](SCHEMA_RENAME_TEST_REPORT.md).
 
@@ -78,3 +78,5 @@ See [SCHEMA_DROP.md](SCHEMA_DROP.md) for explicit transactional DROP TABLE RESTR
 See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict typed bindings, unique/nonunique equality index, ABI v2 opt-in and compatibility. [Executed tests and benchmark](UUID_TYPE_TEST_REPORT.md).
 
 See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
+
+Current continuation: REMOTE_ATOMIC_BATCH.md, ACCOUNT_KEY_LIFECYCLE.md, PQ_CERTIFICATE_POLICY.md and REPOSITORY_AUDIT.md distinguish current verified behavior from the earlier historical limits.

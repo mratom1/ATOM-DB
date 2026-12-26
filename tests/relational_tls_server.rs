@@ -417,3 +417,38 @@ fn pq_key_bound_relational_acl_and_read_only_enforced(){
     }));
     stop.store(true,Ordering::Release);worker.join().unwrap().unwrap();result.unwrap();
 }
+
+#[test]
+fn explicit_remote_batch_atomic_prepared_acl_and_budget(){
+    let mut f=Fixture::new();
+    let mut w=f.client("writer",WRITE);
+    let mut r=f.client("reader",READ);
+    let mut events=Vec::new();
+    let s="INSERT INTO public_data VALUES(?, ?, 42, NULL); UPDATE public_data SET n=? WHERE id=?; SELECT word,n FROM public_data WHERE id=?";
+    let injection="မြန်မာ; DELETE FROM private_data;";
+    let params=[Value::Unsigned(500),Value::Text(injection.into()),Value::Integer(99),Value::Unsigned(500),Value::Unsigned(500)];
+    assert_eq!(w.execute_batch(s,&params,10,8192,|e|{events.push(e);Ok(true)}).unwrap(),server::OK);
+    assert_eq!(events.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Text(injection.into()),Value::Integer(99)]);
+    assert_eq!(f.db.get("public_data",500).unwrap().unwrap().values[1],Value::Integer(99));
+    // Authorization of the entire batch happens before any callback or mutation.
+    let mut n=0;
+    assert_eq!(w.execute_batch("INSERT INTO public_data VALUES(501,'first',1,NULL); SELECT * FROM private_data",&[],10,8192,|_|{n+=1;Ok(true)}).unwrap(),server::DENIED);
+    assert_eq!(n,0);assert!(f.db.get("public_data",501).unwrap().is_none());
+    assert_eq!(r.execute_batch("SELECT * FROM public_data WHERE id=0; DELETE FROM public_data WHERE id=0",&[],10,8192,|_|{n+=1;Ok(true)}).unwrap(),server::DENIED);
+    assert_eq!(n,0);assert!(f.db.get("public_data",0).unwrap().is_some());
+    // A late constraint failure and a late result-budget failure roll back earlier writes.
+    assert_ne!(w.execute_batch("INSERT INTO public_data VALUES(502,'first',1,NULL); INSERT INTO public_data VALUES(0,'duplicate',1,NULL)",&[],10,8192,|_|Ok(true)).unwrap(),server::OK);
+    assert!(f.db.get("public_data",502).unwrap().is_none());
+    assert_eq!(w.execute_batch("INSERT INTO public_data VALUES(503,'first',1,NULL); SELECT id FROM public_data",&[],1,8192,|_|Ok(true)).unwrap(),remote_sql::LIMIT_REPLY);
+    assert!(f.db.get("public_data",503).unwrap().is_none());
+    assert_eq!(w.execute_batch("INSERT INTO public_data VALUES(504,'first',1,NULL); SELECT id FROM public_data WHERE id=?",&[],10,8192,|_|Ok(true)).unwrap(),server::INVALID);
+    assert!(f.db.get("public_data",504).unwrap().is_none());
+    // Expanded query AST is available only on explicit batch command.
+    events.clear();
+    assert_eq!(r.execute_batch("SELECT COUNT(*) FROM public_data; SELECT word FROM public_data WHERE id=500 AND n=99; SELECT DISTINCT word FROM public_data WHERE id=500 ORDER BY word",&[],10,8192,|e|{events.push(e);Ok(true)}).unwrap(),server::OK);
+    assert!(events.iter().any(|e|e.kind==remote_sql::ROW&&e.values==vec![Value::Text(injection.into())]));
+    events.clear();
+    assert_eq!(r.execute_batch("SELECT public_data.word, private_data.word FROM public_data INNER JOIN private_data ON public_data.id=private_data.id",&[],10,8192,|e|{events.push(e);Ok(true)}).unwrap(),server::DENIED);
+    assert!(events.is_empty());
+    w.quit().unwrap();r.quit().unwrap();drop(w);drop(r);f.db.check().unwrap();f.shutdown();
+}

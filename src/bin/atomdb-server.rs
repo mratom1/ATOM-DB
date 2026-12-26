@@ -35,7 +35,23 @@ fn load_signer(path:&str)->Result<atomdb::pq_identity::OwnerSigningKey>{
     let mut der=Zeroizing::new(Vec::new());File::open(path)?.take(16385).read_to_end(&mut *der)?;
     atomdb::pq_identity::OwnerSigningKey::from_pkcs8(&der)
 }
+#[cfg(feature="server-pq")]
+fn write_new_public(path:&str,data:&[u8])->Result<()>{
+    let path=Path::new(path);
+    let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut f=tempfile::NamedTempFile::new_in(parent)?;
+    f.write_all(data)?;f.as_file().sync_all()?;
+    f.persist_noclobber(path).map_err(|e|Error::Io(e.error))?;
+    #[cfg(unix)] File::open(parent)?.sync_all()?;
+    Ok(())
+}
 fn main_run(a:&[String])->Result<()>{
+    // Client-only PQ PKI prefix, before optional key-login. A strict
+    // certificate request never silently selects the legacy provider.
+    let strict_client=a.get(1).is_some_and(|s|s=="--strict-pq-certs");
+    if strict_client&&!cfg!(feature="server-pq"){return Err(Error::Invalid("strict PQ certificates require server-pq"));}
+    let client_args=if strict_client{let mut v=vec![a[0].clone()];v.extend_from_slice(&a[2..]);v}else{a.to_vec()};
+    let a=client_args.as_slice();
     // Client-only prefix: private key remains local, never in credentials sent.
     #[cfg(feature="server-pq")]
     let (normalized,login)=if a.get(1).is_some_and(|s|s=="--key-login"){
@@ -47,6 +63,7 @@ fn main_run(a:&[String])->Result<()>{
     let a=normalized.as_slice();
     #[cfg(feature="server-pq")]
     if login.is_some()&&!arg(a,1)?.starts_with("client-"){return Err(Error::Invalid("key-login is client only"));}
+    if strict_client&&!arg(a,1)?.starts_with("client-"){return Err(Error::Invalid("strict-pq-certs prefix is client only"));}
     match arg(a,1)?{
         #[cfg(feature="server-pq")]
         "key-public"=>{
@@ -79,6 +96,62 @@ fn main_run(a:&[String])->Result<()>{
             }
             users.save_new(out)?;println!("new strict public-key verifier store created");
         }
+        #[cfg(feature="server-pq")]
+        "users-key-request"=>{
+            if a.len()!=7{return Err(Error::Invalid("users-key-request SOURCE_USERS add|rotate|recover USER NEW_PUBLIC NEW_REQUEST"));}
+            let users=Users::load(arg(a,2)?)?;
+            let change=server::AccountKeyChange::parse(arg(a,3)?)?;
+            let public=read_bounded(arg(a,5)?,atomdb::pq_identity::PUBLIC_KEY_BYTES)?;
+            let request=users.account_key_request(change,arg(a,4)?,&public)?;
+            write_new_public(arg(a,6)?,&request)?;
+            println!("new key request created; sign it on the new key owner's device");
+        }
+        #[cfg(feature="server-pq")]
+        "key-sign-request"=>{
+            if a.len()!=5{return Err(Error::Invalid("key-sign-request PRIVATE_DER REQUEST NEW_PROOF"));}
+            let signer=load_signer(arg(a,2)?)?;
+            let request=read_bounded(arg(a,3)?,atomdb::pq_identity::ACCOUNT_KEY_REQUEST_MAX)?;
+            let proof=signer.sign_account_key_request(&request)?;
+            write_new_public(arg(a,4)?,&proof)?;
+            println!("new-key ownership proof created; keep private DER local");
+        }
+        #[cfg(feature="server-pq")]
+        "users-rotate-key"|"users-recover-key"=>{
+            let recover=arg(a,1)?=="users-recover-key";
+            if a.len()!=8+usize::from(recover){return Err(Error::Invalid("users-rotate-key/users-recover-key SOURCE_USERS NEW_USERS USER [NEW_PASSWORD_FILE for recover only] NEW_PUBLIC REQUEST PROOF"));}
+            let i=5+usize::from(recover);
+            let mut users=Users::load(arg(a,2)?)?;
+            let public=read_bounded(arg(a,i)?,atomdb::pq_identity::PUBLIC_KEY_BYTES)?;
+            let request=read_bounded(arg(a,i+1)?,atomdb::pq_identity::ACCOUNT_KEY_REQUEST_MAX)?;
+            let proof=read_bounded(arg(a,i+2)?,atomdb::pq_identity::SIGNATURE_BYTES)?;
+            if recover{users.recover_account_key(arg(a,4)?,&password(arg(a,5)?)?,&public,&request,&proof)?;}
+            else{users.rotate_account_key(arg(a,4)?,&public,&request,&proof)?;}
+            users.save_new(arg(a,3)?)?;
+            println!("new verifier store staged; fully stop the old server before starting with this store");
+        }
+        #[cfg(feature="server-pq")]
+        "users-add-key"|"users-add-rel-key"=>{
+            let rel=arg(a,1)?=="users-add-rel-key";
+            if a.len()!=10+usize::from(rel){return Err(Error::Invalid("users-add-key/users-add-rel-key SOURCE_USERS NEW_USERS USER ROLE [TABLES_CSV for relational] PASSWORD_FILE NEW_PUBLIC REQUEST PROOF"));}
+            let i=6+usize::from(rel);
+            let mut users=Users::load(arg(a,2)?)?;let role=Role::parse(arg(a,5)?)?;
+            let acl=if rel{Some(if arg(a,6)?=="-"{vec![]}else{arg(a,6)?.split(',').map(str::to_owned).collect::<Vec<_>>()})}else{None};
+            let public=read_bounded(arg(a,i+1)?,atomdb::pq_identity::PUBLIC_KEY_BYTES)?;
+            let request=read_bounded(arg(a,i+2)?,atomdb::pq_identity::ACCOUNT_KEY_REQUEST_MAX)?;
+            let proof=read_bounded(arg(a,i+3)?,atomdb::pq_identity::SIGNATURE_BYTES)?;
+            users.add_account_key(arg(a,4)?,role,&password(arg(a,i)?)?,acl.as_deref(),&public,&request,&proof)?;
+            users.save_new(arg(a,3)?)?;
+            println!("new verifier store staged; fully stop the old server before starting with this store");
+        }
+        #[cfg(feature="server-pq")]
+        "users-revoke-key"=>{
+            if a.len()!=5{return Err(Error::Invalid("users-revoke-key SOURCE_USERS NEW_USERS USER"));}
+            let mut users=Users::load(arg(a,2)?)?;
+            users.revoke_account_key(arg(a,4)?)?;
+            users.save_new(arg(a,3)?)?;
+            println!("new verifier store staged; revocation only takes effect after the old server fully stops");
+        }
+        "users-key-help"=>println!("AUTH3 offline lifecycle (server-pq only)\nusers-key-request SOURCE_USERS add|rotate|recover USER NEW_PUBLIC NEW_REQUEST\nkey-sign-request PRIVATE_DER REQUEST NEW_PROOF\nusers-rotate-key SOURCE_USERS NEW_USERS USER NEW_PUBLIC REQUEST PROOF\nusers-recover-key SOURCE_USERS NEW_USERS USER NEW_PASSWORD_FILE NEW_PUBLIC REQUEST PROOF\nusers-add-key SOURCE_USERS NEW_USERS USER ROLE PASSWORD_FILE NEW_PUBLIC REQUEST PROOF\nusers-add-rel-key SOURCE_USERS NEW_USERS USER ROLE TABLES_CSV PASSWORD_FILE NEW_PUBLIC REQUEST PROOF\nusers-revoke-key SOURCE_USERS NEW_USERS USER\nAll replacement stores are staged, never overwritten. Stop the old server and use the new store with --require-owner-keys."),
         "users-create"=>{
             let out=arg(a,2)?;
             if a.len()<6||(a.len()-3)%3!=0{return Err(Error::Invalid("provide username role password-file triples"));}
@@ -98,15 +171,19 @@ fn main_run(a:&[String])->Result<()>{
         }
         "serve"|"serve-rel"=>{
             let dbfile=arg(a,2)?;let pw=password(arg(a,3)?)?;
-            let users=Users::load(arg(a,4)?)?;let relational=arg(a,1)?=="serve-rel";let tls=if relational{server::tls_config_relational(arg(a,5)?,arg(a,6)?)?}else{server::tls_config(arg(a,5)?,arg(a,6)?)?};
+            let users=Users::load(arg(a,4)?)?;let relational=arg(a,1)?=="serve-rel";
             let audit=arg(a,7)?;
             // Local-only default. Explicit non-loopback opt-in requires
             // final --allow-remote argument; no implicit public binding.
             let addr=a.get(8).map(String::as_str).unwrap_or("127.0.0.1:7040").parse::<SocketAddr>().map_err(|_|Error::Invalid("invalid listen address"))?;
             let mut options=Options::default();let mut db_key=None;let mut rel_journal=false;let mut flags=a.iter().skip(9);
+            #[cfg(feature="server-pq")]
+            let mut strict_server=false;
             while let Some(flag)=flags.next(){match flag.as_str(){
                 "--allow-remote"=>options.allow_remote=true,
                 "--require-owner-keys"=>options.require_owner_keys=true,
+                #[cfg(feature="server-pq")]
+                "--strict-pq-certs"=>strict_server=true,
                 "--rel-journal"=>rel_journal=true,
                 "--query-timeout-ms"=>options.query_timeout=Duration::from_millis(flags.next().ok_or(Error::Invalid("missing query timeout"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query timeout"))?),
                 "--max-query-work"=>options.max_query_work=flags.next().ok_or(Error::Invalid("missing query work budget"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query work budget"))?,
@@ -114,6 +191,19 @@ fn main_run(a:&[String])->Result<()>{
                 _=>return Err(Error::Invalid("unknown server option")),
             }}
             if rel_journal&&!relational{return Err(Error::Invalid("--rel-journal requires serve-rel"));}
+            #[cfg(feature="server-pq")]
+            let tls=match (relational,strict_server){
+                (true,true)=>server::tls_config_relational_strict_pq(arg(a,5)?,arg(a,6)?)?,
+                (false,true)=>server::tls_config_strict_pq(arg(a,5)?,arg(a,6)?)?,
+                (true,false)=>server::tls_config_relational(arg(a,5)?,arg(a,6)?)?,
+                (false,false)=>server::tls_config(arg(a,5)?,arg(a,6)?)?,
+            };
+            #[cfg(not(feature="server-pq"))]
+            let tls=if relational{server::tls_config_relational(arg(a,5)?,arg(a,6)?)?}else{server::tls_config(arg(a,5)?,arg(a,6)?)?};
+            #[cfg(feature="server-pq")]
+            let profile=if strict_server{atomdb::pq_tls_policy::PROFILE}else{server::TLS_SECURITY_PROFILE};
+            #[cfg(not(feature="server-pq"))]
+            let profile=server::TLS_SECURITY_PROFILE;
             let server=if relational{
                 let native=if rel_journal{
                     RelDb::open_encrypted_journaled(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?
@@ -124,7 +214,7 @@ fn main_run(a:&[String])->Result<()>{
                 let db=SharedDb::new(Db::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;
                 Server::bind(addr,db,users,tls,audit,options)?
             };drop(pw);drop(db_key);
-            println!("ATOM DB TLS server listening at {} ({}, authentication required)",server.local_addr()?,server::TLS_SECURITY_PROFILE);
+            println!("ATOM DB TLS server listening at {} ({}, authentication required)",server.local_addr()?,profile);
             server.serve(Arc::new(AtomicBool::new(false)))?;
         }
         "client-sql"=>{
@@ -156,6 +246,9 @@ fn main_run(a:&[String])->Result<()>{
                     }
                 };params.push(v);
             }
+            #[cfg(feature="server-pq")]
+            let mut client=if strict_client{server::RelClient::connect_with_pq_cert(addr,arg(a,3)?,arg(a,4)?,Duration::from_secs(10))?}else{server::RelClient::connect(addr,arg(a,3)?,arg(a,4)?,Duration::from_secs(10))?};
+            #[cfg(not(feature="server-pq"))]
             let mut client=server::RelClient::connect(addr,arg(a,3)?,arg(a,4)?,Duration::from_secs(10))?;
             #[cfg(feature="server-pq")]
             if let Some((id,key))=&login{require_reply(client.authenticate_with_key(arg(a,5)?,&secret,*id,key)?)?;}else{require_reply(client.authenticate(arg(a,5)?,&secret)?)?;}
@@ -169,6 +262,9 @@ fn main_run(a:&[String])->Result<()>{
         "client-get"|"client-put"|"client-delete"|"client-check"=>{
             let cmd=arg(a,1)?;let addr=arg(a,2)?.parse::<SocketAddr>().map_err(|_|Error::Invalid("invalid server address"))?;
             let hostname=arg(a,3)?;let ca=arg(a,4)?;let user=arg(a,5)?;let secret=password(arg(a,6)?)?;
+            #[cfg(feature="server-pq")]
+            let mut client=if strict_client{server::Client::connect_with_pq_cert(addr,hostname,ca,Duration::from_secs(10))?}else{server::Client::connect(addr,hostname,ca,Duration::from_secs(10))?};
+            #[cfg(not(feature="server-pq"))]
             let mut client=server::Client::connect(addr,hostname,ca,Duration::from_secs(10))?;
             #[cfg(feature="server-pq")]
             if let Some((id,key))=&login{require_reply(client.authenticate_with_key(user,&secret,*id,key)?)?;}else{require_reply(client.authenticate(user,&secret)?)?;}
@@ -195,7 +291,7 @@ fn main_run(a:&[String])->Result<()>{
             }
             require_reply(client.quit()?)?;
         }
-        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in]\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command."),
+        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in]\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command. Strict PQ certificate policy: serve/serve-rel [LISTEN_ADDR] --strict-pq-certs; client prefix --strict-pq-certs before optional --key-login."),
         _=>return Err(Error::Invalid("unknown server command")),
     }
     Ok(())

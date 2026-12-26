@@ -89,6 +89,11 @@ fn table_name(name:&str)->Result<String>{
     }
     Ok(name.to_ascii_lowercase())
 }
+#[cfg(feature="server-pq")]
+#[path="account_lifecycle.rs"]
+mod account_lifecycle;
+#[cfg(feature="server-pq")]
+pub use account_lifecycle::AccountKeyChange;
 /// Offline provisioning only. PHC verifier strings, not plaintext passwords.
 pub struct Users{users:BTreeMap<String,User>,dummy:String,db_identity:Option<[u8;16]>}
 impl Users{
@@ -241,7 +246,8 @@ fn bounded_file(path:&Path)->Result<BufReader<io::Take<File>>>{
 }
 /// Explicit provider selection: standard build remains classical; server-pq
 /// builds enforce hybrid ML-KEM-768 + X25519 and AES-256-GCM with no fallback.
-/// TLS certificate authentication remains normal PKI, not a PQ signature guarantee.
+/// The historical provider allows classical certificate PKI. Strict PQ certificate
+/// policy is an independent opt-in via tls_config_*_strict_pq and connect_with_pq_cert.
 pub fn tls_crypto_provider()->Arc<rustls::crypto::CryptoProvider>{
     #[cfg(feature="server-pq")]
     {
@@ -267,21 +273,47 @@ fn pq_connection_ok(group:Option<&'static dyn rustls::crypto::SupportedKxGroup>,
          suite.map(|c|c.suite())==Some(rustls::CipherSuite::TLS13_AES_256_GCM_SHA384))
 }
 pub fn tls_config(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
-    tls_config_for(cert.as_ref(),key.as_ref(),ALPN)
+    tls_config_for(cert.as_ref(),key.as_ref(),ALPN,false)
 }
 pub fn tls_config_relational(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
-    tls_config_for(cert.as_ref(),key.as_ref(),REL_ALPN)
+    tls_config_for(cert.as_ref(),key.as_ref(),REL_ALPN,false)
+}
+/// Strict post-quantum TLS endpoint: hybrid key exchange, AES-256-GCM,
+/// ML-DSA-65 public keys and certificate signatures, no fallback.
+#[cfg(feature="server-pq")]
+pub fn tls_config_strict_pq(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
+    tls_config_for(cert.as_ref(),key.as_ref(),ALPN,true)
+}
+#[cfg(feature="server-pq")]
+pub fn tls_config_relational_strict_pq(cert:impl AsRef<Path>,key:impl AsRef<Path>)->Result<Arc<TlsConfig>>{
+    tls_config_for(cert.as_ref(),key.as_ref(),REL_ALPN,true)
 }
 #[allow(deprecated)]
-fn tls_config_for(cert:&Path,key:&Path,protocol:&[u8])->Result<Arc<TlsConfig>>{
+fn tls_config_for(cert:&Path,key:&Path,protocol:&[u8],strict_pq_cert:bool)->Result<Arc<TlsConfig>>{
     let mut cert_file=bounded_file(cert)?;
     let certs=rustls_pemfile::certs(&mut cert_file).collect::<std::result::Result<Vec<_>,_>>()?;
     private_permissions(&fs::metadata(key)?)?;
     let mut key_file=bounded_file(key)?;
     let key=rustls_pemfile::private_key(&mut key_file)?.ok_or(Error::Invalid("missing TLS private key"))?;
-    let mut config=TlsConfig::builder_with_provider(tls_crypto_provider())
-        .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
-        .with_no_client_auth().with_single_cert(certs,key).map_err(io_other)?;
+    #[cfg(feature="server-pq")]
+    let mut config=if strict_pq_cert{
+        let provider=crate::pq_tls_policy::provider()?;
+        let resolver=crate::pq_tls_policy::server_key(certs,key,&provider)?;
+        TlsConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
+            .with_no_client_auth().with_cert_resolver(resolver)
+    }else{
+        TlsConfig::builder_with_provider(tls_crypto_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
+            .with_no_client_auth().with_single_cert(certs,key).map_err(io_other)?
+    };
+    #[cfg(not(feature="server-pq"))]
+    let mut config={
+        if strict_pq_cert{return Err(Error::Invalid("strict PQ certificate policy requires server-pq"));}
+        TlsConfig::builder_with_provider(tls_crypto_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
+            .with_no_client_auth().with_single_cert(certs,key).map_err(io_other)?
+    };
     config.alpn_protocols=vec![protocol.to_vec()];
     if cfg!(feature="server-pq"){config.send_tls13_tickets=0;}
     Ok(Arc::new(config))
@@ -542,7 +574,7 @@ impl State{
                 if cmd==QUIT&&b.len()==1{
                     self.audit.log(peer,&name,"quit","ok")?;stream.sock.reset();reply(&mut stream,OK,&[])?;break;
                 }
-                if cmd!=remote_sql::SQL_COMMAND{
+                if !matches!(cmd,remote_sql::SQL_COMMAND|remote_sql::SQL_BATCH_COMMAND){
                     self.audit.log(peer,&name,"sql","invalid_command")?;stream.sock.reset();reply(&mut stream,INVALID,&[])?;continue;
                 }
                 self.relational_query(db,&role,peer,&name,&b,&mut stream)?;
@@ -580,13 +612,14 @@ impl State{
         let deadline=Instant::now()+self.options.query_timeout;
         let mut control=crate::sql::QueryControl::new(Some(self.options.query_timeout),Some(self.options.max_query_work),None)?;
         let mut rows=0u32;let mut total=0u32;
-        let result=db.prepared_authorized(&query.sql,&query.params,&mut control,|_,id,write|{
+        let authorize=|_:&str,id,write|{
             if principal.role!=Role::Admin&&(!principal.ids.contains(&id)||write&&principal.role!=Role::Writer){
                 return Err(Error::Invalid("remote table access denied"));
             }
             if write{self.audit.log(peer,name,"sql_write","intent")?;}
             Ok(())
-        },|event|{
+        };
+        let mut visit=|event|{
             if matches!(event,crate::sql::Event::Transaction(_)){return Ok(());}
             if Instant::now()>deadline{return Err(Error::Invalid("remote result budget exceeded"));}
             if matches!(event,crate::sql::Event::Row(_)){
@@ -600,7 +633,8 @@ impl State{
             if total>query.bytes{return Err(Error::Invalid("remote result budget exceeded"));}
             stream.sock.reset();reply(stream,remote_sql::EVENT_REPLY,&body)?;
             Ok(())
-        });
+        };
+        let result=if frame[0]==remote_sql::SQL_BATCH_COMMAND{db.batch_authorized(&query.sql,&query.params,&mut control,authorize,&mut visit)}else{db.prepared_authorized(&query.sql,&query.params,&mut control,authorize,&mut visit)};
         let status=match result{
             Ok(())=>OK,
             Err(Error::Invalid("remote table access denied"|"remote SQL statement denied"))=>DENIED,
@@ -623,13 +657,40 @@ pub struct Reply{pub status:u8,pub data:Vec<u8>}
 impl Client{
 
     pub fn connect(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration)->Result<Self>{
-        Self::connect_for(addr,hostname,ca.as_ref(),timeout,ALPN)
+        Self::connect_for(addr,hostname,ca.as_ref(),timeout,ALPN,false)
+    }
+    /// Require ML-DSA-65 certificates, including independently trusted roots,
+    /// and ML-DSA-65 handshake authentication. No downgrade to classical PKI.
+    #[cfg(feature="server-pq")]
+    pub fn connect_with_pq_cert(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration)->Result<Self>{
+        Self::connect_for(addr,hostname,ca.as_ref(),timeout,ALPN,true)
     }
     #[allow(deprecated)]
-    fn connect_for(addr:SocketAddr,hostname:&str,ca:&Path,timeout:Duration,protocol:&[u8])->Result<Self>{
+    fn connect_for(addr:SocketAddr,hostname:&str,ca:&Path,timeout:Duration,protocol:&[u8],strict_pq_cert:bool)->Result<Self>{
+        if strict_pq_cert&&!cfg!(feature="server-pq"){return Err(Error::Invalid("strict PQ certificate policy requires server-pq"));}
         let mut roots=RootCertStore::empty();let mut f=bounded_file(ca)?;
-        for cert in rustls_pemfile::certs(&mut f){roots.add(cert?).map_err(io_other)?;}
+        for cert in rustls_pemfile::certs(&mut f){
+            let cert=cert?;
+            #[cfg(feature="server-pq")]
+            if strict_pq_cert{crate::pq_tls_policy::roots_add(&mut roots,cert)?;continue;}
+            roots.add(cert).map_err(io_other)?;
+        }
         if roots.is_empty(){return Err(Error::Invalid("empty TLS trust roots"));}
+        #[cfg(feature="server-pq")]
+        let mut cfg=if strict_pq_cert{
+            let provider=crate::pq_tls_policy::provider()?;
+            let verifier=crate::pq_tls_policy::StrictVerifier::new(roots,provider.clone())?;
+            // Custom verifier only adds constraints; it delegates chain, name,
+            // time and handshake signature verification to WebPKI.
+            ClientConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
+                .dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth()
+        }else{
+            ClientConfig::builder_with_provider(tls_crypto_provider())
+                .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
+                .with_root_certificates(roots).with_no_client_auth()
+        };
+        #[cfg(not(feature="server-pq"))]
         let mut cfg=ClientConfig::builder_with_provider(tls_crypto_provider())
             .with_protocol_versions(&[&rustls::version::TLS13]).map_err(io_other)?
             .with_root_certificates(roots).with_no_client_auth();
@@ -685,7 +746,11 @@ impl Client{
 pub struct RelClient{client:Client,closed:bool}
 impl RelClient{
     pub fn connect(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration)->Result<Self>{
-        Ok(Self{client:Client::connect_for(addr,hostname,ca.as_ref(),timeout,REL_ALPN)?,closed:false})
+        Ok(Self{client:Client::connect_for(addr,hostname,ca.as_ref(),timeout,REL_ALPN,false)?,closed:false})
+    }
+    #[cfg(feature="server-pq")]
+    pub fn connect_with_pq_cert(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration)->Result<Self>{
+        Ok(Self{client:Client::connect_for(addr,hostname,ca.as_ref(),timeout,REL_ALPN,true)?,closed:false})
     }
     pub fn authenticate(&mut self,name:&str,password:&[u8])->Result<Reply>{
         if self.closed{return Err(Error::Invalid("relational client closed"));}
@@ -699,9 +764,17 @@ impl RelClient{
     /// Returning false closes transport, returns CLIENT_CANCELLED.
     /// For mutation transport cancellation cannot guarantee rollback if
     /// commit already happened; never blindly retry uncertain operations.
-    pub fn execute(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,mut visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
+    pub fn execute(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
+        self.execute_impl(sql,params,rows,bytes,false,visit)
+    }
+    /// Execute a bounded batch as one atomic transaction. No cross-request
+    /// locks. All callback events remain provisional until status OK.
+    pub fn execute_batch(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
+        self.execute_impl(sql,params,rows,bytes,true,visit)
+    }
+    fn execute_impl(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,batch:bool,mut visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
         if self.closed{return Err(Error::Invalid("relational client closed"));}
-        let request=Zeroizing::new(remote_sql::encode_query(sql,params,rows,bytes)?);
+        let request=Zeroizing::new(if batch{remote_sql::encode_batch(sql,params,rows,bytes)?}else{remote_sql::encode_query(sql,params,rows,bytes)?});
         let result=(||{
             self.client.stream.sock.reset();write_frame(&mut self.client.stream,&request)?;
             let mut received_rows=0u32;let mut received_bytes=0u32;

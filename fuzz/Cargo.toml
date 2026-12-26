@@ -1,0 +1,14 @@
+[package]
+name = "atomdb-coverage-fuzz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+atomdb = { path = "..", features = ["server"] }
+tempfile = "=3.20.0"
+
+[profile.release]
+lto = false
+codegen-units = 8
+debug = 1

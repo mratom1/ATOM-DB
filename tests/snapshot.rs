@@ -153,3 +153,58 @@ fn panic_poisoned_owner_requires_drop_and_reopen_last_commit(){
     assert_eq!(reopened.get(1).unwrap().unwrap(),b"committed");
     assert_eq!(reopened.check().unwrap(),1);
 }
+
+#[test]
+fn optimistic_raw_conflict_prevents_lost_updates_and_cross_snapshot_reuse(){
+    let d=tempfile::tempdir().unwrap();let p=d.path().join("optimistic.atomdb");
+    let shared=SharedDb::new(Db::create_encrypted(&p,4096,b"fixture",None).unwrap()).unwrap();
+    shared.put(1,&0u64.to_le_bytes()).unwrap();let old=shared.snapshot().unwrap();
+    let barrier=Arc::new(Barrier::new(5));let mut threads=Vec::new();
+    for _ in 0..4{
+        let db=shared.clone();let start=barrier.clone();
+        threads.push(thread::spawn(move||{
+            let mut conflicts=0u64;
+            start.wait();
+            for _ in 0..50{loop{
+                let s=db.snapshot().unwrap();
+                let n=u64::from_le_bytes(s.get(1).unwrap().unwrap().try_into().unwrap());
+                if s.commit_if_current(|tx|tx.put(1,&(n+1).to_le_bytes())).unwrap().is_some(){break;}
+                conflicts+=1;
+            }}
+            conflicts
+        }));
+    }
+    barrier.wait();
+    let conflicts: u64=threads.into_iter().map(|t|t.join().unwrap()).sum();
+    assert_eq!(old.get(1).unwrap().unwrap(),0u64.to_le_bytes());
+    assert!(old.commit_if_current::<()>(|_|panic!("stale callback must not run")).unwrap().is_none());
+    assert_eq!(shared.get(1).unwrap().unwrap(),200u64.to_le_bytes());
+    assert_eq!(shared.check().unwrap(),1);
+    println!("optimistic 4 threads 200 committed increments, conflicts={conflicts}");
+    drop(old);drop(shared);
+    assert_eq!(Db::open_encrypted(&p,b"fixture",None).unwrap().get(1).unwrap().unwrap(),200u64.to_le_bytes());
+}
+
+#[test]
+#[cfg(unix)]
+fn optimistic_relational_journal_rejects_write_skew_and_commits_atomically(){
+    use atomdb::relational::Row;
+    let d=tempfile::tempdir().unwrap();let p=d.path().join("skew.atomdb");
+    let mut db=RelDb::create_encrypted_journaled(&p,4096,b"fixture",None).unwrap();
+    atomdb::sql::execute_script(&mut db,"CREATE TABLE roster(id UNSIGNED PRIMARY KEY, active BOOLEAN NOT NULL); INSERT INTO roster VALUES(1,true),(2,true);",|_|Ok(())).unwrap();
+    let shared=SharedRelDb::new(db).unwrap();
+    let a=shared.snapshot().unwrap();let b=shared.snapshot().unwrap();
+    for snap in [&a,&b]{assert_eq!(snap.get("roster",1).unwrap().unwrap().values[0],Value::Boolean(true));assert_eq!(snap.get("roster",2).unwrap().unwrap().values[0],Value::Boolean(true));}
+    a.commit_if_current(|tx|tx.update("roster",Row{id:1,values:vec![Value::Boolean(false)]})).unwrap().unwrap();
+    let stale=b.commit_if_current(|tx|tx.update("roster",Row{id:2,values:vec![Value::Boolean(false)]})).unwrap();
+    assert!(stale.is_none());
+    assert_eq!(b.get("roster",1).unwrap().unwrap().values[0],Value::Boolean(true));
+    assert_eq!(shared.get("roster",2).unwrap().unwrap().values[0],Value::Boolean(true));
+    let latest=shared.snapshot().unwrap();
+    assert!(latest.commit_if_current::<()>(|tx|{tx.update("roster",Row{id:2,values:vec![Value::Boolean(false)]})?;Err(Error::Invalid("abort fixture"))}).is_err());
+    drop(a);drop(b);drop(latest);drop(shared);
+    let mut db=RelDb::open_encrypted_journaled(&p,b"fixture",None).unwrap();
+    assert_eq!(db.get("roster",1).unwrap().unwrap().values[0],Value::Boolean(false));
+    assert_eq!(db.get("roster",2).unwrap().unwrap().values[0],Value::Boolean(true));
+    assert_eq!(db.check().unwrap(),(1,2));
+}

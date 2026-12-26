@@ -1,5 +1,5 @@
-# Developer preview (Rust only)
-Use rustc 1.90 or newer. No external engine or crates. Offline build: `cargo build --release --offline`. Include via path dependency `atomdb = { path = "../ATOM-DB" }` (not published).
+# Developer preview (Rust and native language SDKs)
+Use rustc 1.90 or newer. No external database engine. Standard audited cryptographic and OS-integration dependency crates are used. Offline build: `cargo build --release --offline`. Include via path dependency `atomdb = { path = "../ATOM-DB" }` (not published).
 
 ```rust
 use atomdb::Db;
@@ -11,7 +11,7 @@ assert_eq!(db.get(42)?.unwrap(), "မင်္ဂလာပါ".as_bytes());
 db.scan(0, u64::MAX, |id, value| { println!("{id}: {}", value.len()); Ok(true) })?;
 # Ok::<(), atomdb::Error>(())
 ```
-`Db::open` existing database, `Db::create` refuses overwrite. `Tx::rollback` or dropping a transaction discards unpublished updates. `bulk_load_sorted` takes an iterator of `Result<(u64, V)>`, strictly ascending keys, empty store, no bulk collection; one commit publishes all records. `scan` callback false stops traversal. Values are bytes; CLI output uses hex. Inspect `stats().header_degraded` before mutations. Errors implement std Error. A failed commit has uncertain outcome; reopen and query/check before retrying. C ABI, Dart FFI, JNI, Python, JS/TS, C#, Go and native packaging not implemented yet.
+`Db::open` existing database, `Db::create` refuses overwrite. `Tx::rollback` or dropping a transaction discards unpublished updates. `bulk_load_sorted` takes an iterator of `Result<(u64, V)>`, strictly ascending keys, empty store, no bulk collection; one commit publishes all records. `scan` callback false stops traversal. Values are bytes; CLI output uses hex. Inspect `stats().header_degraded` before mutations. Errors implement std Error. A failed commit has uncertain outcome; reopen and query/check before retrying. C ABI, Dart FFI, JNI, Python, JS/TS, C#, Go sources and verified Linux native packaging are available; see DEVELOPER_QUICKSTART.md and current test reports.
 
 Logical export/import: `atomdb::record_stream::export(&mut source, writer)` and `atomdb::record_stream::import(&mut fresh_db, reader)`. Bounded single pass, checksums, strict record count/order, no trailing bytes, no commitment on bad data. Plaintext. CLI `export` and `import` never replace files.
 
@@ -20,10 +20,10 @@ Logical export/import: `atomdb::record_stream::export(&mut source, writer)` and 
 0.3.0: `Db::cursor()` yields ordered `Result<(u64, Vec<u8>)>` incrementally while holding the source snapshot under exclusive lock, with terminal error surfaced once. `atomdb::compact::copy_to_new(&mut db, "new.atomdb")` creates a genuinely compacted verified copy, atomically publishes only a never-existing destination, and returns source/destination bytes plus live record count. No mutation of the old file. `atomdb compact old.atomdb new.atomdb` exposes this via CLI. An existing file is rejected. Keep the old file until application-level validation and backup are complete.
 
 ## Relational Rust API 0.4.0
-Use `atomdb::relational::RelDb::create(path,4096)` for v2. `transaction()` returns RelTx: `create_table(name, Schema{columns:vec![Column{name, data_type:Type::Text, nullable:false}]})`, `insert(name,Row{id,values})`, `insert_many`, `bulk_insert_sorted`, `update`, `delete`, `get`, `scan`, then commit or rollback. Full `RelDb::check()` returns `(tables, total_rows)`. Raw v1 `Db` API unchanged; v2 not accepted by raw API. `atomdb::sql::execute_script(&mut db, script, visitor)` streams typed `Event` values; supported subset in SQL_COMPATIBILITY.md. Typed Rust API avoids constructing SQL from user strings; prepared SQL still pending.
+Use `atomdb::relational::RelDb::create(path,4096)` for v2. `transaction()` returns RelTx: `create_table(name, Schema{columns:vec![Column{name, data_type:Type::Text, nullable:false}]})`, `insert(name,Row{id,values})`, `insert_many`, `bulk_insert_sorted`, `update`, `delete`, `get`, `scan`, then commit or rollback. Full `RelDb::check()` returns `(tables, total_rows)`. Raw v1 `Db` API unchanged; v2 not accepted by raw API. `atomdb::sql::execute_script(&mut db, script, visitor)` streams typed `Event` values; supported subset in SQL_COMPATIBILITY.md. Typed Rust API avoids constructing SQL from user strings; prepared typed SQL is implemented.
 
 ## Native ABI v1
-See NATIVE_ABI.md and NATIVE_ABI_TEST_REPORT.md. Native embedded C-compatible shared/static library supports raw and relational encrypted opens, bounded typed SQL bindings and synchronous streaming callbacks. Rust core remains independent, ABI/version and storage compatibility distinct. Other language wrappers and network SDKs pending.
+See NATIVE_ABI.md and NATIVE_ABI_TEST_REPORT.md. Native embedded C-compatible shared/static library supports raw and relational encrypted opens, bounded typed SQL bindings and synchronous streaming callbacks. Rust core remains independent, ABI/version and storage compatibility distinct. Other language wrappers and optional native remote SDKs are described below.
 
 Dart/Flutter FFI source binding implemented in sdk/dart (ABI 1), full u64 BigInt, copied typed SQL events, encrypted opens, raw streaming, explicit close. See sdk/dart/README.md and DART_SDK_TEST_REPORT.md.
 
@@ -31,7 +31,7 @@ Java/Kotlin-callable standard JNI source SDK implemented at sdk/android; actual 
 
 Shared snapshot isolation implemented for Rust raw/relational API; C/Dart/JNI bindings, network transactions, parallel I/O, reclamation and WAL remain separate milestones.
 
-Remote raw Rust client and CLI via optional server feature now implemented; no relational remote query, language-specific remote SDK or connection pool. See SECURE_TLS_RAW_SERVER.md/test report.
+Remote raw Rust client and CLI via optional server feature now implemented; relational remote query and four language-specific SDKs implemented; connection pooling remains pending. See SECURE_TLS_RAW_SERVER.md/test report.
 
 ### Relational TLS checkpoint
 
@@ -39,15 +39,15 @@ Optional default-off `server` feature: authenticated TLS 1.3 relational single-s
 
 ### Bounded embedded SQL analytics
 
-Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_ANALYTICS.md](SQL_ANALYTICS.md). New analytical AST deliberately disabled for remote TLS. JOIN, DISTINCT, generalized ORDER BY, external spilling and full analytical engine remain pending.
+Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_ANALYTICS.md](SQL_ANALYTICS.md). Legacy remote command 16 restricts expanded AST. Explicit batch command 17 checks permissions for supported analytical/join/sort queries. Scoped JOIN, DISTINCT and external spilling implemented; generalized SQL and analytical execution remain incomplete.
 
 ### Bounded indexed embedded INNER JOIN
 
-Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_JOIN.md](SQL_JOIN.md). New join AST is remote-denied; broader joins, aliases, arbitrary ordering, composite and distributed join planning remain pending.
+Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_JOIN.md](SQL_JOIN.md). Legacy command 16 denies join AST; explicit command 17 checks BOTH table IDs before executing. broader joins, aliases, arbitrary ordering, composite and distributed join planning remain pending.
 
 ### Bounded embedded ORDER BY / DISTINCT with encrypted spill
 
-Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_EXTERNAL_SORT.md](SQL_EXTERNAL_SORT.md) for semantics, threat limits, partial result rules and unsupported syntax. New sort AST remains remote-denied.
+Real typed single-table ordinary projection ORDER BY (one projected column ASC/DESC) and tuple DISTINCT, bounded 4 MiB runs, authenticated ephemeral encrypted temporary spill, bounded 8-way multi-pass merge and 4 GiB temporary budget. See [SQL_EXTERNAL_SORT.md](SQL_EXTERNAL_SORT.md) for semantics, threat limits, partial result rules and unsupported syntax. Legacy command 16 denies sort AST; explicit command 17 authorizes its table before executing.
 
 ### Composite exact tuple hash index checkpoint
 
@@ -80,3 +80,5 @@ See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality
 ## Developer kit checkpoint
 
 See DEVELOPER_QUICKSTART.md and DEVELOPER_QUICKSTART_MM.md for tested package install/import commands and examples. Native shared ABI v1 now has optional remote_open, remote_sql, remote_query and remote_capability. Linux x86-64 developer bundle includes actual strict hybrid TLS native .so, static library, CLI/server, Python local wheel with bundled native library, Node local npm tarball with N-API addon, .NET 10 local NuGet package with Linux RID native asset, Go cgo module, Java JAR/JNI adapter, Dart FFI package, C header, C/C++/Rust and app/backend examples, third-party notices and SHA-256 checksums. No public registry publication. Python, Go, Node and C# actual embedded + strict remote tests passed; Java JVM and Dart JIT/AOT embedded latest library smoke passed. Android/Windows/macOS/iOS native package/runtime validation and full extended types/async/pooling remain staged future work, no production-readiness assertion.
+
+For explicit atomic remote prepared batches, optimistic generation-validated writes, and strict ML-DSA certificate clients, see REMOTE_ATOMIC_BATCH.md and PQ_CERTIFICATE_POLICY.md.

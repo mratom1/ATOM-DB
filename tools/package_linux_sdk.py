@@ -16,13 +16,13 @@ def main():
     library=ROOT/"target/release/libatomdb.so"
     for name in ("libatomdb.so","libatomdb.a","atomdb","atomdb-server"):copy(ROOT/"target/release"/name,native/name)
     copy(P(o.java_jni),native/"libatomdb_jni.so")
-    for folder in ("include","sdk","examples/developer"):
+    for folder in ("include","sdk","examples/developer","tools/migration"):
         shutil.copytree(ROOT/folder,out/folder,ignore=shutil.ignore_patterns("bin","obj","__pycache__", ".dart_tool","node_modules","native","dist","build","*.egg-info","*.log"))
     # Dart/Java source must be present; sdk/java's native shim source was
     # intentionally excluded by the general native ignore, so copy it explicitly.
     shutil.copytree(ROOT/"sdk/android/native",out/"sdk/android/native",dirs_exist_ok=True)
     copy(ROOT/"examples/sdk_quickstart.rs",out/"examples/sdk_quickstart.rs")
-    for name in ["SDK_GUIDE.md","DEVELOPER_QUICKSTART.md","DEVELOPER_QUICKSTART_MM.md","SQL_COMPATIBILITY.md","OWNER_KEY_AUTH.md","RELATIONAL_JOURNAL.md","SAVEPOINTS.md","SECURITY.md","SDK_INTEGRATION_TEST_REPORT.md","CURRENT_FEATURE_MATRIX.md","NATIVE_ABI.md"]:
+    for name in ["SDK_GUIDE.md","DEVELOPER_QUICKSTART.md","DEVELOPER_QUICKSTART_MM.md","SQL_COMPATIBILITY.md","OWNER_KEY_AUTH.md","RELATIONAL_JOURNAL.md","SAVEPOINTS.md","SECURITY.md","SDK_INTEGRATION_TEST_REPORT.md","CURRENT_FEATURE_MATRIX.md","NATIVE_ABI.md","REPOSITORY_AUDIT.md","REMOTE_ATOMIC_BATCH.md","ACCOUNT_KEY_LIFECYCLE.md","ACCOUNT_KEY_LIFECYCLE_TEST_REPORT.md","PQ_CERTIFICATE_POLICY.md","PQ_CERTIFICATE_POLICY_TEST_REPORT.md","FUZZ_TEST_REPORT.md"]:
         if (ROOT/name).exists():copy(ROOT/name,out/name)
     nd=out/"sdk/node/native/linux-x64";nd.mkdir(parents=True);copy(P(o.node_addon),nd/"atomdb.node");copy(library,nd/"libatomdb.so")
     # Node package with actual N-API binary + shared native dependency.
