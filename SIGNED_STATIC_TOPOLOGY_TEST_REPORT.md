@@ -49,3 +49,14 @@ guards in `src/lib.rs`, `src/backup.rs`, `src/compact.rs`,
 No SDK binary bundle or non-Linux artifact was rebuilt at this checkpoint.
 
 Full current-source release regression: `cargo test --offline --locked --release --features server-pq -- --test-threads=2` returned exit 0; **275 passed, 0 failed, 12 intentional crash-helper ignores**. See `qa_reports/linux-signed-topology-full.txt`.
+
+Subsequent test-only crash-injection checkpoint:
+`cargo test --offline --locked --release --features server-pq --lib topology::ownership::tests::actual_enrollment_crash_windows -- --exact --test-threads=1`
+returned exit 0, 1 passed (5.23 s), 0 failed. The test starts three real
+child processes, aborting at each publication boundary, verifies byte-identical
+source data and exact ownership, ordinary-open denial and non-overwriting
+recovery, and retries safely when no marker was published.
+See `qa_reports/linux-signed-topology-crash.txt`. The previous 275-test
+full result pertains to the immediately preceding tree; this change adds
+only test-gated fault hooks and the fixture, and the full suite has not
+yet been rerun against the new test tree. No hardware power-loss guarantee.

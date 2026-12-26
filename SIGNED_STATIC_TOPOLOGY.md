@@ -98,9 +98,12 @@ out-of-range existing rows, durable association, strict real TLS clients,
 direct bypass denial, routed Unicode/binary data, restart, and rejection
 of a correctly authenticated but unenrolled standalone server.
 The CLI fixture is a separate integration exercise.
-Current association creation uses atomic publication but hardware
-power-loss, crash-at-every-publication-boundary and filesystem-specific
-durability validation remain unverified. Windows and Android ownership
+Current association creation uses atomic publication. A subsequent
+release-mode process-abort fixture verified three boundaries (before marker
+publication, after visibility, after directory sync), source byte equality,
+ordinary-open rejection after publication, dedicated verification and safe
+retry before publication. Hardware power-loss and filesystem-specific
+durability remain unverified. Windows and Android ownership
 runtime are not yet implemented; the portable topology verifier is
 feature-gated, and protecting sidecar files on each platform remains work.
 Replication, distributed recovery, consensus and distributed transactions

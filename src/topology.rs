@@ -174,8 +174,21 @@ mod ownership{
         let mut tmp=tempfile::NamedTempFile::new_in(parent)?;
         tmp.write_all(&bytes)?;tmp.as_file().sync_all()?;
         read_marker(storage,tmp.path(),expected)?;
+        #[cfg(test)]
+        publication_fault("before_marker_publish");
         tmp.persist_noclobber(path).map_err(|e|e.error)?;
-        File::open(parent)?.sync_all()?;Ok(())
+        #[cfg(test)]
+        publication_fault("after_marker_publish");
+        File::open(parent)?.sync_all()?;
+        #[cfg(test)]
+        publication_fault("after_marker_sync");
+        Ok(())
+    }
+    #[cfg(test)]
+    fn publication_fault(stage:&str){
+        if std::env::var("ATOMDB_TEST_TOPOLOGY_CRASH").ok().as_deref()==Some(stage){
+            std::process::exit(94);
+        }
     }
     /// One-time explicit association. The existing source is never rewritten.
     /// If publication is uncertain, use dedicated open to authenticate; do not
@@ -205,6 +218,69 @@ mod ownership{
     pub fn inspect_associated(source:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>,topology:&VerifiedTopology)->Result<Ownership>{
         let (_db,expected)=open_associated(source.as_ref(),password,key,topology)?;Ok(expected)
     }
+    #[cfg(test)]
+    mod tests{
+        use super::*;
+        use std::process::Command;
+        const PW:&[u8]=b"disposable topology fault fixture";
+        const CLUSTER:[u8;32]=[7;32];
+        fn manifest(dir:&Path)->VerifiedTopology{
+            let signed=fs::read(dir.join("signed")).unwrap();
+            let public=fs::read(dir.join("authority")).unwrap();
+            let digest=fs::read(dir.join("digest")).unwrap().try_into().unwrap();
+            VerifiedTopology::verify(&signed,&public,CLUSTER,1,digest).unwrap()
+        }
+        #[test]
+        #[ignore="intentional topology publication crash helper"]
+        fn enrollment_crash_child(){
+            let d=std::env::var_os("ATOMDB_TEST_TOPOLOGY_DIRECTORY").unwrap();
+            let dir=Path::new(&d);
+            enroll(dir.join("source"),PW,None,&manifest(dir)).unwrap();
+            panic!("topology crash hook did not execute");
+        }
+        #[test]
+        fn actual_enrollment_crash_windows(){
+            for (stage,marked) in [("before_marker_publish",false),("after_marker_publish",true),("after_marker_sync",true)]{
+                let dir=tempfile::tempdir().unwrap();let d=dir.path();let source=d.join("source");
+                let mut db=Db::create_encrypted(&source,4096,PW,None).unwrap();
+                db.put(9,"မြန်မာ".as_bytes()).unwrap();let id=db.capture_rollback_anchor().unwrap().identity();drop(db);
+                let source_bytes=fs::read(&source).unwrap();
+                let signer=OwnerSigningKey::generate().unwrap();
+                let t=Topology::new(CLUSTER,1,vec![
+                    Partition{first:0,last:9,database_identity:id,leaf_der_blake2b512:[1;64]},
+                    Partition{first:10,last:u64::MAX,database_identity:[8;16],leaf_der_blake2b512:[2;64]}
+                ]).unwrap();
+                let signed=t.sign(&signer).unwrap();
+                fs::write(d.join("signed"),&signed).unwrap();fs::write(d.join("authority"),signer.public_key().unwrap()).unwrap();
+                fs::write(d.join("digest"),Topology::artifact_digest(&signed)).unwrap();
+                let out=Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact","topology::ownership::tests::enrollment_crash_child","--ignored"])
+                    .env("ATOMDB_TEST_TOPOLOGY_DIRECTORY",d).env("ATOMDB_TEST_TOPOLOGY_CRASH",stage)
+                    .current_dir(d).output().unwrap();
+                assert_eq!(out.status.code(),Some(94),"{stage}: {} {}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
+                let marker=crate::journal::shard_association_path(&source).unwrap();
+                assert_eq!(marker.exists(),marked);assert_eq!(fs::read(&source).unwrap(),source_bytes);
+                if marked{
+                    assert!(Db::open_encrypted(&source,PW,None).is_err());
+                    assert!(enroll(&source,PW,None,&manifest(d)).is_err());
+                    let (mut db,ownership)=open_associated(&source,PW,None,&manifest(d)).unwrap();
+                    assert_eq!(ownership.partition.database_identity,id);
+                    assert_eq!(db.get(9).unwrap().unwrap(),"မြန်မာ".as_bytes());drop(db);
+                    let forbidden=d.join("forbidden");
+                    assert!(crate::recovery::raw(&source,&forbidden,1,PW,None,b"disposable destination",None).is_err());
+                    assert!(!forbidden.exists());
+                }else{
+                    assert!(inspect_associated(&source,PW,None,&manifest(d)).is_err());
+                    let mut db=Db::open_encrypted(&source,PW,None).unwrap();
+                    assert_eq!(db.get(9).unwrap().unwrap(),"မြန်မာ".as_bytes());drop(db);
+                    enroll(&source,PW,None,&manifest(d)).unwrap();
+                    assert!(inspect_associated(&source,PW,None,&manifest(d)).is_ok());
+                }
+                assert_eq!(source_bytes,fs::read(&source).unwrap());
+            }
+        }
+    }
+
 }
 #[cfg(unix)]
 pub use ownership::{Ownership,enroll,inspect_associated};
