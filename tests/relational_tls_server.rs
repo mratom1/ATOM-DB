@@ -23,18 +23,21 @@ fn certs(d:&Path)->(PathBuf,PathBuf,PathBuf){
 struct Fixture{_dir:tempfile::TempDir,ca:PathBuf,audit:PathBuf,db:SharedRelDb,addr:SocketAddr,stop:Arc<AtomicBool>,worker:Option<thread::JoinHandle<atomdb::Result<()>>>}
 impl Fixture{
     fn new()->Self{Self::setup(false)}
-    fn setup(fk:bool)->Self{
+    fn setup(fk:bool)->Self{Self::setup_with_auto(fk,false)}
+    fn setup_with_auto(fk:bool,auto:bool)->Self{
         let d=tempfile::tempdir().unwrap();let (ca,crt,key)=certs(d.path());
         let mut local=RelDb::create_encrypted(d.path().join("data.atomdb"),4096,b"fixture storage",None).unwrap();
         sql::execute_script(&mut local,"CREATE TABLE public_data (id UNSIGNED PRIMARY KEY, word TEXT, n INTEGER DEFAULT 0 CHECK(n>=-100), raw BLOB); CREATE TABLE private_data (id UNSIGNED PRIMARY KEY, word TEXT); INSERT INTO public_data VALUES(0,'မြန်မာ',-4,x'00ff'),(18446744073709551615,'😀',7,x'01'); INSERT INTO private_data VALUES(1,'private fixture'); CREATE INDEX ix_word ON public_data(word); CREATE INDEX ix_n_one ON public_data(n) WHERE n=1;",|_|Ok(())).unwrap();
         if fk{sql::execute_script(&mut local,"CREATE TABLE fk_p(id UNSIGNED PRIMARY KEY,n TEXT); CREATE TABLE fk_c(id UNSIGNED PRIMARY KEY,pid UNSIGNED DEFAULT 1 REFERENCES fk_p(id)); INSERT INTO fk_p VALUES(1,'hidden'),(2,'other');",|_|Ok(())).unwrap();}
+        if auto{sql::execute_script(&mut local,"CREATE TABLE ids_source(id UNSIGNED PRIMARY KEY AUTOINCREMENT,v TEXT NOT NULL); INSERT INTO ids_source(v) VALUES('first');",|_|Ok(())).unwrap();}
         let db=SharedRelDb::new(local).unwrap();
         // bounded result tests: 12 small rows and one larger than frame budget
         for i in 1..=12{db.prepared("INSERT INTO public_data VALUES (?, ?, ?, ?)",&[Value::Unsigned(i),Value::Text(format!("row{i}")),Value::Integer(i as i64),Value::Blob(vec![0,1])],|_|Ok(())).unwrap();}
         db.prepared("INSERT INTO public_data VALUES (?, ?, ?, ?)",&[Value::Unsigned(100),Value::Text("large".into()),Value::Integer(100),Value::Blob(vec![0x42;8192])],|_|Ok(())).unwrap();
         let mut users=Users::new().unwrap();
-        users.add_relational("reader",Role::ReadOnly,READ,&["PUBLIC_DATA".into()]).unwrap();
-        users.add_relational("writer",Role::Writer,WRITE,&["public_data".into()]).unwrap();
+        let mut public=vec!["PUBLIC_DATA".into()];if auto{public.push("ids_source".into());}
+        users.add_relational("reader",Role::ReadOnly,READ,&public).unwrap();
+        users.add_relational("writer",Role::Writer,WRITE,&public).unwrap();
         users.add_relational("admin",Role::Admin,ADMIN,&[]).unwrap();
         users.add_relational("other",Role::ReadOnly,OTHER,&["private_data".into()]).unwrap();
         users.add("legacy",Role::ReadOnly,b"legacy fixture password").unwrap(); // no ACL = deny relational reads
@@ -44,7 +47,7 @@ impl Fixture{
             users.add_relational("both",Role::Writer,WRITE,&["fk_p".into(),"fk_c".into()]).unwrap();
         }
         let store=d.path().join("users");users.save_new(&store).unwrap();
-        let text=fs::read_to_string(&store).unwrap();assert!(text.starts_with("ATOMDB-AUTH2"));assert!(text.contains("\tpublic_data\n"));
+        let text=fs::read_to_string(&store).unwrap();assert!(text.starts_with("ATOMDB-AUTH2"));assert!(text.contains(if auto{"\tids_source,public_data\n"}else{"\tpublic_data\n"}));
         assert!(!text.contains(std::str::from_utf8(READ).unwrap()));
         let audit=d.path().join("audit");let mut opts=Options::default();
         opts.attempts_per_window=100;opts.max_connections=8;opts.max_value_bytes=4096;opts.max_query_rows=100;opts.max_query_bytes=8192;
@@ -334,4 +337,23 @@ fn actual_tls_exact_json_typed_validation_and_acl(){
  invalid(&mut writer,"UPDATE public_data SET doc=? WHERE id=0",&[Value::Text(raw.into())]);
  invalid(&mut writer,"UPDATE public_data SET doc='[1,]' WHERE id=0",&[]);
  denied(&mut reader,"SELECT doc FROM private_data",&[]);drop(reader);drop(writer);f.shutdown();
+}
+
+#[test]
+fn actual_remote_auto_ids_preserve_atomicity_and_acl(){
+ let mut f=Fixture::setup_with_auto(false,true);
+ let mut writer=f.client("writer",WRITE);let mut reader=f.client("reader",READ);let mut other=f.client("other",OTHER);
+ assert_eq!(execute(&mut writer,"INSERT INTO ids_source(v) VALUES(?),(?)",&[Value::Text("second".into()),Value::Text("third".into())]).0,server::OK);
+ let(status,events)=execute(&mut reader,"SELECT id FROM ids_source ORDER BY id",&[]);assert_eq!(status,server::OK);
+ assert_eq!(events.iter().filter(|e|e.kind==remote_sql::ROW).map(|e|e.values[0].clone()).collect::<Vec<_>>(),vec![Value::Unsigned(1),Value::Unsigned(2),Value::Unsigned(3)]);
+ invalid(&mut writer,"INSERT INTO ids_source(v) VALUES('rolled back'),(NULL)",&[]);
+ assert_eq!(execute(&mut writer,"DELETE FROM ids_source WHERE id=3",&[]).0,server::OK);
+ assert_eq!(execute(&mut writer,"INSERT INTO ids_source(v) VALUES('fourth')",&[]).0,server::OK);
+ let(status,events)=execute(&mut reader,"SELECT id FROM ids_source WHERE v='fourth'",&[]);assert_eq!(status,server::OK);
+ assert_eq!(events.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Unsigned(4)]);
+ denied(&mut reader,"INSERT INTO ids_source(v) VALUES('read only')",&[]);
+ denied(&mut other,"SELECT id FROM ids_source",&[]);
+ denied(&mut writer,"CREATE TABLE extra(id UNSIGNED PRIMARY KEY AUTOINCREMENT,v TEXT)",&[]);
+ invalid(&mut writer,"INSERT INTO public_data(word) VALUES('no explicit id')",&[]);
+ drop(reader);drop(writer);drop(other);f.shutdown();
 }

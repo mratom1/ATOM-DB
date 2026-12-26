@@ -58,6 +58,7 @@ use constraints::CONSTRAINT_MAGIC;
 pub use foreign_keys::ForeignKey;
 use foreign_keys::FK_MAGIC;
 const FULLTEXT_CAT_MAGIC:&[u8;8]=b"ATCAT009";
+const AUTO_ID_MAGIC:&[u8;8]=b"ATCAT013";
 const MAX_INCLUDE:usize=8;
 const MAX_COVER_BYTES:usize=64*1024;
 const MAX_PREDICATE_BYTES:usize=4096;
@@ -185,9 +186,14 @@ pub struct TableInfo {
     pub foreign_keys:Vec<ForeignKey>,
     pub referenced_by:Vec<u64>,
     pub retired_names:Vec<String>,
+    /// None = explicit IDs only; Some(n) = durable high-water mark.
+    pub auto_high_water:Option<u64>,
     root: u64,
 }
 impl TableInfo{
+    fn observe_insert_id(&mut self,id:u64){if let Some(high)=self.auto_high_water.as_mut(){*high=(*high).max(id);}}
+    pub fn next_auto_id(&self)->Result<u64>{self.auto_high_water.ok_or(Error::Invalid("table does not use AUTOINCREMENT"))?.checked_add(1).ok_or(Error::Invalid("auto ID exhausted"))}
+
     /// None = omitted/default; Some(Value::Null) = explicit NULL.
     /// Dense Rust Row APIs continue requiring every value explicitly.
     pub fn materialize_values(&self,values:Vec<Option<Value>>)->Result<Vec<Value>>{
@@ -297,6 +303,15 @@ fn valid_retired(t:&TableInfo)->Result<()>{
  Ok(())
 }
 fn cat_encode(t:&TableInfo)->Result<Vec<u8>>{
+ let base=cat_encode_rename(t)?;
+ let Some(high)=t.auto_high_water else{return Ok(base);};
+ if t.rows>high.saturating_add(1){return Err(Error::Invalid("auto ID high-water below row count"));}
+ let mut b=AUTO_ID_MAGIC.to_vec();
+ b.extend_from_slice(&(u32::try_from(base.len()).map_err(|_|Error::Invalid("catalog length"))?).to_le_bytes());
+ b.extend(base);b.extend_from_slice(&high.to_le_bytes());
+ if b.len()>crate::MAX_VALUE{return Err(Error::Invalid("auto ID catalog limit"));}Ok(b)
+}
+fn cat_encode_rename(t:&TableInfo)->Result<Vec<u8>>{
  let base=cat_encode_fk(t)?;
  if t.retired_names.is_empty(){return Ok(base);}
  valid_retired(t)?;
@@ -379,6 +394,15 @@ fn cat_encode_base(t: &TableInfo) -> Result<Vec<u8>> {
     Ok(b)
 }
 fn cat_decode(id:u64,mut b:&[u8],catalog_root:u64,pages:u64)->Result<TableInfo>{
+ if b.starts_with(AUTO_ID_MAGIC){
+  take(&mut b,8)?;let len=get_u32(&mut b)?as usize;let base=take(&mut b,len)?;
+  let mut t=cat_decode_rename(id,base,catalog_root,pages)?;
+  let high=get_u64(&mut b)?;
+  if !b.is_empty()||t.rows>high.saturating_add(1){return Err(Error::Corrupt("auto ID catalog bounds"));}
+  t.auto_high_water=Some(high);Ok(t)
+ }else{cat_decode_rename(id,b,catalog_root,pages)}
+}
+fn cat_decode_rename(id:u64,mut b:&[u8],catalog_root:u64,pages:u64)->Result<TableInfo>{
  if b.starts_with(RENAME_MAGIC){
   take(&mut b,8)?;let len=get_u32(&mut b)? as usize;let base=take(&mut b,len)?;
   let mut t=cat_decode_fk(id,base,catalog_root,pages)?;
@@ -527,7 +551,7 @@ fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Resu
         schema,
         rows,
         indexes,
-        constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],
+        constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],auto_high_water:None,
         root,
     })
 }
@@ -535,6 +559,7 @@ fn encode_checked_row(table:&TableInfo,values:&[Value])->Result<Vec<u8>>{
     let bytes=encode_row(&table.schema,values)?;table.constraints.enforce(values)?;Ok(bytes)
 }
 pub(crate) fn decode_checked_row(table:&TableInfo,id:u64,bytes:&[u8])->Result<Row>{
+    if table.auto_high_water.is_some_and(|high|id>high){return Err(Error::Corrupt("stored row exceeds auto ID high-water"));}
     let row=decode_row(&table.schema,id,bytes)?;
     table.constraints.enforce(&row.values).map_err(|_|Error::Corrupt("stored row violates CHECK constraint"))?;Ok(row)
 }
@@ -668,7 +693,11 @@ pub(crate) fn lookup(db: &mut Db, m: Meta, name: &str) -> Result<TableInfo> {
             Ok(true)
         })?;
     }
-    result.ok_or(Error::NotFound)
+    let t=result.ok_or(Error::NotFound)?;
+    if let Some(lo)=t.auto_high_water.and_then(|high|high.checked_add(1)){
+        if t.root!=0{db.walk(t.root,m.pages,0,lo,u64::MAX,&mut|_,_|Err(Error::Corrupt("auto ID watermark below existing row")))?;}
+    }
+    Ok(t)
 }
 pub(crate) fn table_meta(m: Meta, t: &TableInfo) -> Meta {
     Meta {
@@ -874,7 +903,10 @@ impl RelTx<'_> {
     }
     pub fn create_table(&mut self,name:&str,schema:Schema)->Result<u64>{self.create_table_with_constraints(name,schema,TableConstraints::default())}
     pub fn create_table_with_constraints(&mut self,name:&str,schema:Schema,constraints:TableConstraints)->Result<u64>{self.create_table_with_foreign_keys(name,schema,constraints,vec![])}
-    pub fn create_table_with_foreign_keys(&mut self, name:&str,mut schema:Schema,constraints:TableConstraints,refs:Vec<(u16,String)>)->Result<u64>{
+    pub fn create_table_with_foreign_keys(&mut self,name:&str,schema:Schema,constraints:TableConstraints,refs:Vec<(u16,String)>)->Result<u64>{
+        self.create_table_with_options(name,schema,constraints,refs,false)
+    }
+    pub fn create_table_with_options(&mut self,name:&str,mut schema:Schema,constraints:TableConstraints,refs:Vec<(u16,String)>,auto_increment:bool)->Result<u64>{
         self.ensure()?;
         let result = (|| {
             let name = ident(name)?;
@@ -922,7 +954,7 @@ impl RelTx<'_> {
                 indexes: Vec::new(),
                 constraints,
                 foreign_keys,
-                referenced_by:vec![],retired_names:vec![],
+                referenced_by:vec![],retired_names:vec![],auto_high_water:if auto_increment{Some(0)}else{None},
                 root: 0,
             };
             let encoded=cat_encode(&t)?;
@@ -945,7 +977,7 @@ impl RelTx<'_> {
     fn with_table<T>(
         &mut self,
         name: &str,
-        op: impl FnOnce(&mut Tx<'_>, &TableInfo,Meta) -> Result<T>,
+        op: impl FnOnce(&mut Tx<'_>, &mut TableInfo,Meta) -> Result<T>,
     ) -> Result<T> {
         self.ensure()?;
         let result = (|| {
@@ -953,7 +985,7 @@ impl RelTx<'_> {
             if !t.indexes.is_empty(){return Err(Error::Invalid("indexed table mutation must maintain unique indexes"));}
             let cat = self.tx.m;
             self.tx.m = table_meta(cat, &t);
-            let out = op(&mut self.tx, &t,cat)?;
+            let out = op(&mut self.tx, &mut t,cat)?;
             self.tx.flush_staged()?;
             t.root = self.tx.m.root;
             t.rows = self.tx.m.count;
@@ -972,9 +1004,14 @@ impl RelTx<'_> {
         let result=(||{let table=self.find(name)?;let values=table.materialize_values(values)?;self.insert(name,Row{id,values})})();
         self.fail(result)
     }
+    /// Returns the ID assigned in this transaction; commit is still required.
+    pub fn insert_auto(&mut self,name:&str,values:Vec<Option<Value>>)->Result<u64>{
+        let result=(||{let table=self.find(name)?;let id=table.next_auto_id()?;let values=table.materialize_values(values)?;self.insert(name,Row{id,values})?;Ok(id)})();
+        self.fail(result)
+    }
     pub fn insert(&mut self, name: &str, row: Row) -> Result<()> {
         if !self.is_indexed(name)?{
-            self.with_table(name, |tx, schema,cat| {let b=encode_checked_row(schema,&row.values)?;let targets=foreign_keys::targets(tx.db,cat,schema)?;foreign_keys::enforce(tx.db,&targets,&row.values)?;tx.insert(row.id,&b)})
+            self.with_table(name, |tx, schema,cat| {let b=encode_checked_row(schema,&row.values)?;let targets=foreign_keys::targets(tx.db,cat,schema)?;foreign_keys::enforce(tx.db,&targets,&row.values)?;tx.insert(row.id,&b)?;schema.observe_insert_id(row.id);Ok(())})
         }else{self.indexed_change(name,row.id,Some(row),Change::Insert).map(|_|())}
     }
     pub fn insert_many(
@@ -992,11 +1029,26 @@ impl RelTx<'_> {
             let mut n = 0u64;
             for row in rows {
                 let r = row?;
-                let b=encode_checked_row(schema,&r.values)?;memo.enforce(tx.db,&targets,&r.values)?;tx.insert(r.id,&b)?;
+                let b=encode_checked_row(schema,&r.values)?;memo.enforce(tx.db,&targets,&r.values)?;tx.insert(r.id,&b)?;schema.observe_insert_id(r.id);
                 n = n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
             }
             Ok(n)
         })
+    }
+    /// Stream newly generated IDs into an empty, nonindexed row tree.
+    /// Dense values obey the ordinary typed row/foreign key constraints.
+    /// Uses persisted sequence even if all old rows were deleted.
+    pub fn bulk_insert_auto_sorted(&mut self,name:&str,rows:impl IntoIterator<Item=Result<Vec<Value>>>)->Result<u64>{
+        let result=(||{
+            let table=self.find(name)?;
+            let mut high=table.auto_high_water.ok_or(Error::Invalid("table does not use AUTOINCREMENT"))?;
+            self.bulk_insert_sorted(name,rows.into_iter().map(|values|{
+                let values=values?;
+                high=high.checked_add(1).ok_or(Error::Invalid("auto ID exhausted"))?;
+                Ok(Row{id:high,values})
+            }))
+        })();
+        self.fail(result)
     }
     pub fn bulk_insert_sorted(
         &mut self,
@@ -1008,12 +1060,23 @@ impl RelTx<'_> {
             return Err(Error::Invalid("indexed sorted bulk load not implemented; use insert_many"));
         }
         self.with_table(name, |tx, schema,cat| {
-            if schema.foreign_keys.is_empty(){return tx.bulk_load_sorted(rows.into_iter().map(|r|{let r=r?;Ok((r.id,encode_checked_row(schema,&r.values)?))}));}
+            // A tree emptied by deletion may still have an empty physical root.
+            // Confirm no reachable rows before replacing that root, in this
+            // transaction only; historical snapshots remain unchanged.
+            if tx.m.count==0&&tx.m.root!=0{
+                tx.db.walk(tx.m.root,tx.m.pages,0,0,u64::MAX,&mut|_,_|Err(Error::Corrupt("empty bulk table contains rows")))?;
+                tx.m.root=0;
+            }
+            if schema.foreign_keys.is_empty(){
+                let mut high=schema.auto_high_water;
+                let count=tx.bulk_load_sorted(rows.into_iter().map(|r|{let r=r?;let bytes=encode_checked_row(schema,&r.values)?;if let Some(h)=high.as_mut(){*h=(*h).max(r.id);}Ok((r.id,bytes))}))?;
+                schema.auto_high_water=high;return Ok(count);
+            }
             if tx.m.root!=0{return Err(Error::Invalid("bulk load requires a new empty store"));}
             let targets=foreign_keys::targets(tx.db,cat,schema)?;
             let mut builder=crate::PackedBuilder::new();
             let mut memo=foreign_keys::ReferenceMemo::new();
-            for r in rows{let r=r?;let b=encode_checked_row(schema,&r.values)?;memo.enforce(tx.db,&targets,&r.values)?;builder.push(tx,r.id,&b)?;}
+            for r in rows{let r=r?;let b=encode_checked_row(schema,&r.values)?;memo.enforce(tx.db,&targets,&r.values)?;builder.push(tx,r.id,&b)?;schema.observe_insert_id(r.id);}
             builder.finish(tx)
         })
     }
@@ -1069,6 +1132,20 @@ impl RelTx<'_> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_id_catalog_bounds_and_semantic_watermark_corruption(){
+        let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("auto-corrupt.atomdb"),4096).unwrap();
+        let mut tx=db.transaction().unwrap();tx.create_table_with_options("t",Schema{columns:vec![Column{name:"v".into(),data_type:Type::Unsigned,nullable:false}]},TableConstraints::default(),vec![],true).unwrap();
+        tx.insert("t",Row{id:100,values:vec![Value::Unsigned(1)]}).unwrap();tx.commit().unwrap();
+        let mut t=db.table("t").unwrap();let m=db.db.m;let bytes=cat_encode(&t).unwrap();assert!(bytes.starts_with(AUTO_ID_MAGIC));
+        assert_eq!(cat_decode(t.id,&bytes,m.root,m.pages).unwrap(),t);
+        for end in 0..bytes.len(){assert!(cat_decode(t.id,&bytes[..end],m.root,m.pages).is_err());}
+        t.auto_high_water=Some(10);let mut tx=db.db.transaction().unwrap();
+        tx.put(t.id,&cat_encode(&t).unwrap()).unwrap();tx.commit().unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+        assert!(matches!(db.table("t"),Err(Error::Corrupt(_))));
+        let mut tx=db.transaction().unwrap();assert!(tx.insert_auto("t",vec![Some(Value::Unsigned(2))]).is_err());assert!(tx.commit().is_err());
+    }
     #[test]
     fn decimal_hash_collision_and_canonical_duplicate(){
         let mut seen=std::collections::BTreeMap::new();let mut pair=None;
@@ -1147,7 +1224,7 @@ mod tests {
             schema: schema.clone(),
             rows: 1,
             indexes: Vec::new(),
-            constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],
+            constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],auto_high_water:None,
             root: 2,
         };
         let b = cat_encode(&t).unwrap();
@@ -1502,7 +1579,7 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
         let b = destination.db.get(id)?.ok_or(Error::Corrupt("missing destination catalog record"))?;
         let a = cat_decode(id, &a, source_meta.root, source_meta.pages)?;
         let b = cat_decode(id, &b, dest_meta.root, dest_meta.pages)?;
-        if a.id != b.id || a.name != b.name || a.schema != b.schema || a.constraints!=b.constraints || a.foreign_keys!=b.foreign_keys || a.referenced_by!=b.referenced_by || a.retired_names!=b.retired_names || a.rows != b.rows {
+        if a.id != b.id || a.name != b.name || a.schema != b.schema || a.constraints!=b.constraints || a.foreign_keys!=b.foreign_keys || a.referenced_by!=b.referenced_by || a.retired_names!=b.retired_names || a.auto_high_water!=b.auto_high_water || a.rows != b.rows {
             return Err(Error::Corrupt("compacted table schema or identity mismatch"));
         }
         crate::compact::compare_cursors(
@@ -2101,7 +2178,7 @@ impl RelTx<'_>{
             }
             self.tx.m=table_meta(cat,&t);
             match change{
-                Change::Insert=>self.tx.insert(id,encoded.as_deref().unwrap())?,
+                Change::Insert=>{self.tx.insert(id,encoded.as_deref().unwrap())?;t.observe_insert_id(id);},
                 Change::Update=>self.tx.update(id,encoded.as_deref().unwrap())?,
                 Change::Delete=>{if !self.tx.delete(id)?{return Err(Error::Corrupt("table delete missing"));}},
             }
@@ -2681,7 +2758,7 @@ mod seeded_relational_fuzz{
     #[test]
     fn seeded_composite_catalog_descriptor_mutations(){
         let schema=Schema{columns:vec![Column{name:"a".into(),data_type:Type::Text,nullable:true},Column{name:"b".into(),data_type:Type::Unsigned,nullable:false},Column{name:"c".into(),data_type:Type::Boolean,nullable:false}]};
-        let table=TableInfo{id:1,name:"t".into(),schema,rows:4,root:20,constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],indexes:vec![
+        let table=TableInfo{id:1,name:"t".into(),schema,rows:4,root:20,constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],auto_high_water:None,indexes:vec![
             IndexInfo{name:"single".into(),column:1,columns:vec![1],predicate:None,included:vec![],unique:false,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:3},
             IndexInfo{name:"composite".into(),column:0,columns:vec![0,1,2],predicate:None,included:vec![],unique:true,key_kind:IndexKeyKind::CompositeHash,root:22,entries:4,distinct_values:4},
         ]};
@@ -2707,7 +2784,7 @@ mod seeded_relational_fuzz{
         ]};
         let values=vec![Value::Integer(-9),Value::Unsigned(u64::MAX),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1]),Value::Boolean(true),Value::Real(3.25)];
         let row=encode_row(&schema,&values).unwrap();
-        let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],indexes:vec![
+        let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],auto_high_water:None,indexes:vec![
             IndexInfo{name:"ix_u".into(),column:1,columns:vec![1],predicate:None,included:vec![],unique:true,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:4},
             IndexInfo{name:"ix_word".into(),column:2,columns:vec![2],predicate:None,included:vec![],unique:false,key_kind:IndexKeyKind::TextHash,root:22,entries:4,distinct_values:2},
         ]};

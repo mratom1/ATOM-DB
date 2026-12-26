@@ -165,7 +165,7 @@ enum Stmt {
     Begin,
     Commit,
     Rollback,
-    Create(String, Schema, TableConstraints,Vec<(u16,String)>),
+    Create(String, Schema, TableConstraints,Vec<(u16,String)>,bool),
     CreateUnique(String,String,String),
     CreateIndex(String,String,String),
     CreateComposite(String,String,Vec<String>,bool),
@@ -445,6 +445,7 @@ impl Parser {
             }
             self.need("primary")?;
             self.need("key")?;
+            let auto_increment=self.kw("autoincrement")||self.kw("auto_increment");
             self.expect(',')?;
             let mut columns = Vec::new();
             let mut defaults=Vec::new();let mut checks=Vec::new();let mut refs=Vec::new();
@@ -505,7 +506,7 @@ impl Parser {
                 self.expect(',')?;
             }
             let schema=Schema{columns};let constraints=TableConstraints::new(&schema,defaults,checks)?;
-            return Ok(Stmt::Create(name,schema,constraints,refs));
+            return Ok(Stmt::Create(name,schema,constraints,refs,auto_increment));
         }
         if self.kw("insert") {
             self.need("into")?;
@@ -839,8 +840,8 @@ fn execute(
             let label=if let Some((index,_))=covering{format!("COVERING UNIQUE B+ INDEX-ONLY EQUALITY LOOKUP {index}")}else{plan_label(&choose_plan(&t,&filter,count,order_by_id)?)};
             out(Event::Columns(vec!["plan".into()]))?;out(Event::Row(vec![Value::Text(label)]))
         }
-        Stmt::Create(n,s,constraints,refs)=>{
-            tx.create_table_with_foreign_keys(&n,s,constraints,refs)?;
+        Stmt::Create(n,s,constraints,refs,auto_increment)=>{
+            tx.create_table_with_options(&n,s,constraints,refs,auto_increment)?;
             out(Event::Affected(0))
         }
         Stmt::Insert(n, names, rows) => {
@@ -852,18 +853,24 @@ fn execute(
                     let i=if name=="id"{0}else{schema.column_index(&name)?+1};
                     if !seen.insert(i){return Err(Error::Invalid("duplicate INSERT column"));}pos.push(i);
                 }
-                if !seen.contains(&0){return Err(Error::Invalid("INSERT requires explicit primary ID"));}
+                if !seen.contains(&0)&&t.auto_high_water.is_none(){return Err(Error::Invalid("INSERT requires explicit primary ID"));}
                 pos
             }else{(0..schema.columns.len()+1).collect()};
+            let mut high=t.auto_high_water;
             let iter=rows.into_iter().map(|r|{
                 if r.len()!=positions.len(){return Err(Error::Invalid("INSERT value/column count mismatch"));}
                 let mut values=vec![None;schema.columns.len()];let mut id=None;
                 for (literal,pos) in r.iter().zip(&positions){
-                    if *pos==0{id=Some(literal.id()?);}
+                    if *pos==0{if !matches!(literal,Literal::Default){id=Some(literal.id()?);}}
                     else if !matches!(literal,Literal::Default){values[*pos-1]=Some(literal.typed(schema.columns[*pos-1].data_type)?);}
                 }
                 let values=t.materialize_values(values)?;
-                Ok(Row{id:id.ok_or(Error::Invalid("INSERT requires explicit primary ID"))?,values})
+                let id=match id{
+                    Some(id)=>id,
+                    None=>high.ok_or(Error::Invalid("INSERT requires explicit primary ID"))?.checked_add(1).ok_or(Error::Invalid("auto ID exhausted"))?,
+                };
+                if let Some(h)=high.as_mut(){*h=(*h).max(id);}
+                Ok(Row{id,values})
             });
             let n=tx.insert_many(&n,iter)?;out(Event::Affected(n))
         }

@@ -39,6 +39,10 @@ static const char json_fixture[]="{\"မြန်မာ\":\"စာ\",\"n\":12345
 static int32_t json_cb(void *u,const atomdb_event *e){
  (void)u;if(e->kind==ATOMDB_ROW){assert(e->count==1&&e->values[0].tag==ATOMDB_JSON&&e->values[0].len==sizeof(json_fixture)-1&&!memcmp(e->values[0].bytes,json_fixture,sizeof(json_fixture)-1));json_rows++;}return 0;
 }
+static unsigned auto_rows;
+static int32_t auto_cb(void *u,const atomdb_event *e){
+ (void)u;if(e->kind==ATOMDB_ROW){assert(e->count==1&&e->values[0].tag==ATOMDB_UNSIGNED&&e->values[0].unsigned_value==3);auto_rows++;}return 0;
+}
 static int32_t cancel(void *u,const atomdb_event *e){(void)u;return e->kind==ATOMDB_AFFECTED;}
 static void ok(int32_t rc){if(rc){uint8_t buf[512];atomdb_last_error(buf,sizeof(buf));fprintf(stderr,"%d: %s\n",rc,buf);assert(!rc);}}
 int main(int argc,char **argv){
@@ -79,6 +83,9 @@ int main(int argc,char **argv){
  ok(atomdb_sql_with_types(h,B("UPDATE words SET doc=? WHERE id=18446744073709551615"),&jv,1,ATOMDB_JSON_TYPES,NULL,NULL));
  assert(atomdb_sql_with_types(h,B("SELECT doc FROM words"),NULL,0,ATOMDB_TEMPORAL_TYPES,json_cb,NULL)==ATOMDB_INVALID);
  ok(atomdb_sql_with_types(h,B("SELECT doc FROM words"),NULL,0,ATOMDB_JSON_TYPES,json_cb,NULL));assert(json_rows==1);
- ok(atomdb_check(h,&t,&r)); assert(t==1&&r==1);ok(atomdb_close(h));
+ ok(atomdb_check(h,&t,&r)); assert(t==1&&r==1);
+ ok(atomdb_sql(h,B("CREATE TABLE auto_rows(id UNSIGNED PRIMARY KEY AUTOINCREMENT,v TEXT); INSERT INTO auto_rows(v) VALUES('one'),('two'); DELETE FROM auto_rows WHERE id=2; INSERT INTO auto_rows(v) VALUES('three')"),NULL,0,NULL,NULL));
+ ok(atomdb_sql(h,B("SELECT id FROM auto_rows WHERE v='three'"),NULL,0,auto_cb,NULL));assert(auto_rows==1);
+ ok(atomdb_check(h,&t,&r));assert(t==2&&r==3);ok(atomdb_close(h));
  puts("C ABI smoke passed");return 0;
 }
