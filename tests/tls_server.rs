@@ -268,3 +268,54 @@ fn pq_server_denies_classical_downgrade_before_authentication(){
     let mut c=f.client();assert_eq!(c.authenticate("reader",PW_R).unwrap().status,server::OK);
     assert_eq!(c.get(7).unwrap().data,b"original");
 }
+
+#[cfg(feature="server-pq")]
+#[test]
+fn pq_key_bound_admin_and_reader_no_password_bypass_or_replay(){
+    use atomdb::pq_identity::OwnerSigningKey;
+    let dir=tempfile::tempdir().unwrap();let (ca,cert,tls_key,_)=certs(dir.path());
+    let db=SharedDb::new(Db::create_encrypted(dir.path().join("db.atomdb"),4096,b"storage secret",None).unwrap()).unwrap();
+    db.put(7,b"original").unwrap();let id=db.capture_rollback_anchor().unwrap().identity();
+    let owner=OwnerSigningKey::generate().unwrap();let reader=OwnerSigningKey::generate().unwrap();
+    let mut users=Users::new().unwrap();users.pin_database_identity(id).unwrap();
+    users.add("owner",Role::Admin,PW_A).unwrap();users.add("reader",Role::ReadOnly,PW_R).unwrap();
+    users.require_signing_key("owner",&owner.public_key().unwrap()).unwrap();
+    assert!(users.require_signing_key("reader",&owner.public_key().unwrap()).is_err());
+    assert!(users.save_new(dir.path().join("incomplete")).is_err());
+    users.require_signing_key("reader",&reader.public_key().unwrap()).unwrap();
+    let store=dir.path().join("users");users.save_new(&store).unwrap();
+    assert!(fs::read_to_string(&store).unwrap().starts_with("ATOMDB-AUTH3\t"));
+    let other=SharedDb::new(Db::create_encrypted(dir.path().join("other.atomdb"),4096,b"storage secret",None).unwrap()).unwrap();
+    let mut options=Options::default();options.require_owner_keys=true;options.attempts_per_window=50;
+    assert!(Server::bind("127.0.0.1:0".parse().unwrap(),other,Users::load(&store).unwrap(),server::tls_config(&cert,&tls_key).unwrap(),dir.path().join("bad-audit"),options.clone()).is_err());
+    let mut legacy=Users::new().unwrap();legacy.add("owner",Role::Admin,PW_A).unwrap();
+    assert!(Server::bind("127.0.0.1:0".parse().unwrap(),db.clone(),legacy,server::tls_config(&cert,&tls_key).unwrap(),dir.path().join("legacy-audit"),options.clone()).is_err());
+    let audit=dir.path().join("audit");let srv=Server::bind("127.0.0.1:0".parse().unwrap(),db.clone(),Users::load(&store).unwrap(),server::tls_config(&cert,&tls_key).unwrap(),&audit,options).unwrap();
+    let addr=srv.local_addr().unwrap();let stop=Arc::new(AtomicBool::new(false));let s=stop.clone();let worker=thread::spawn(move||srv.serve(s));
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        let connect=||Client::connect(addr,"localhost",&ca,TIMEOUT).unwrap();
+        let mut old=connect();assert_eq!(old.authenticate("owner",PW_A).unwrap().status,server::KEY_PROOF_REQUIRED);
+        assert_ne!(old.put(7,b"bypass").unwrap().status,server::OK);drop(old);
+        let mut wrong=connect();assert_eq!(wrong.authenticate_with_key("owner",PW_A,id,&reader).unwrap().status,server::AUTH_REQUIRED);drop(wrong);
+        let mut wrong_db=connect();assert!(wrong_db.authenticate_with_key("owner",PW_A,[1;16],&owner).is_err());drop(wrong_db);
+        let mut wrong_pw=connect();assert!(wrong_pw.authenticate_with_key("owner",PW_R,id,&owner).is_err());drop(wrong_pw);
+        // Real raw challenge proof then captured proof replay on new TLS session.
+        let mut raw=raw_tls(addr,&ca);raw_frame(&mut raw,&auth_frame("owner",PW_A));let ch=raw_reply(&mut raw);
+        assert_eq!(ch[0],server::KEY_PROOF_REQUIRED);assert_eq!(&ch[1..17],&id);
+        let binding=raw.conn.export_keying_material([0;32],b"EXPORTER-ATOMDB-MLDSA65-LOGIN-V1",Some(ALPN)).unwrap();
+        let sig=owner.sign_login_challenge(id,ch[17..].try_into().unwrap(),binding,"owner").unwrap();
+        let mut proof=vec![server::KEY_PROOF];proof.extend_from_slice(&sig);
+        raw_frame(&mut raw,&proof);assert_eq!(raw_reply(&mut raw),[server::OK]);
+        raw_frame(&mut raw,&[server::QUIT]);assert_eq!(raw_reply(&mut raw),[server::OK]);drop(raw);
+        let mut replay=raw_tls(addr,&ca);raw_frame(&mut replay,&auth_frame("owner",PW_A));let fresh=raw_reply(&mut replay);assert_ne!(&fresh[17..],&ch[17..]);
+        raw_frame(&mut replay,&proof);assert_eq!(raw_reply(&mut replay),[server::AUTH_REQUIRED]);drop(replay);
+        let mut r=connect();assert_eq!(r.authenticate_with_key("reader",PW_R,id,&reader).unwrap().status,server::OK);
+        assert_eq!(r.get(7).unwrap().data,b"original");assert_eq!(r.put(7,b"denied").unwrap().status,server::DENIED);
+        assert_eq!(r.delete(7).unwrap().status,server::DENIED);r.quit().unwrap();drop(r);
+        let mut a=connect();assert_eq!(a.authenticate_with_key("owner",PW_A,id,&owner).unwrap().status,server::OK);
+        assert_eq!(a.put(7,b"approved").unwrap().status,server::OK);assert_eq!(a.check().unwrap().status,server::OK);a.quit().unwrap();
+        assert_eq!(db.get(7).unwrap().unwrap(),b"approved");
+    }));
+    stop.store(true,Ordering::Release);worker.join().unwrap().unwrap();result.unwrap();
+    let text=fs::read_to_string(audit).unwrap();assert!(text.contains("key_auth\tok"));assert!(text.contains("key_auth\tdenied"));
+}

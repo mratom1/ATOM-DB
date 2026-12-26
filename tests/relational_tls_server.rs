@@ -386,3 +386,34 @@ fn actual_tls_work_budget_before_first_row_and_atomic_dml(){
  assert_eq!(status,server::OK);assert_eq!(events.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Unsigned(100)]);
  drop(reader);drop(writer);f.shutdown();
 }
+
+#[cfg(feature="server-pq")]
+#[test]
+fn pq_key_bound_relational_acl_and_read_only_enforced(){
+    use atomdb::pq_identity::OwnerSigningKey;
+    let d=tempfile::tempdir().unwrap();let (ca,crt,key)=certs(d.path());
+    let mut local=RelDb::create_encrypted(d.path().join("db.atomdb"),4096,b"storage test",None).unwrap();
+    sql::execute_script(&mut local,"CREATE TABLE shared_data (id UNSIGNED PRIMARY KEY, word TEXT); CREATE TABLE private_data (id UNSIGNED PRIMARY KEY, word TEXT); INSERT INTO shared_data VALUES(1,'public'); INSERT INTO private_data VALUES(1,'private');",|_|Ok(())).unwrap();
+    let db=SharedRelDb::new(local).unwrap();let id=db.capture_rollback_anchor().unwrap().identity();
+    let owner=OwnerSigningKey::generate().unwrap();let reader=OwnerSigningKey::generate().unwrap();
+    let mut users=Users::new().unwrap();users.pin_database_identity(id).unwrap();
+    users.add_relational("owner",Role::Admin,ADMIN,&[]).unwrap();users.require_signing_key("owner",&owner.public_key().unwrap()).unwrap();
+    users.add_relational("reader",Role::ReadOnly,READ,&["shared_data".into()]).unwrap();users.require_signing_key("reader",&reader.public_key().unwrap()).unwrap();
+    let store=d.path().join("users");users.save_new(&store).unwrap();
+    let mut opts=Options::default();opts.require_owner_keys=true;opts.attempts_per_window=50;
+    let srv=Server::bind_relational("127.0.0.1:0".parse().unwrap(),db.clone(),Users::load(&store).unwrap(),server::tls_config_relational(&crt,&key).unwrap(),d.path().join("audit"),opts).unwrap();
+    let addr=srv.local_addr().unwrap();let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();let worker=thread::spawn(move||srv.serve(flag));
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        let mut r=RelClient::connect(addr,"localhost",&ca,TIMEOUT).unwrap();
+        assert_eq!(r.authenticate_with_key("reader",READ,id,&reader).unwrap().status,server::OK);
+        assert_eq!(r.execute("SELECT * FROM shared_data",&[],10,4096,|_|Ok(true)).unwrap(),server::OK);
+        assert_ne!(r.execute("SELECT * FROM private_data",&[],10,4096,|_|Ok(true)).unwrap(),server::OK);
+        assert_ne!(r.execute("UPDATE shared_data SET word='forbidden' WHERE id=1",&[],10,4096,|_|Ok(true)).unwrap(),server::OK);
+        r.quit().unwrap();
+        let mut a=RelClient::connect(addr,"localhost",&ca,TIMEOUT).unwrap();
+        assert_eq!(a.authenticate_with_key("owner",ADMIN,id,&owner).unwrap().status,server::OK);
+        assert_eq!(a.execute("UPDATE shared_data SET word='approved' WHERE id=1",&[],10,4096,|_|Ok(true)).unwrap(),server::OK);
+        assert_eq!(a.execute("SELECT * FROM private_data",&[],10,4096,|_|Ok(true)).unwrap(),server::OK);a.quit().unwrap();
+    }));
+    stop.store(true,Ordering::Release);worker.join().unwrap().unwrap();result.unwrap();
+}

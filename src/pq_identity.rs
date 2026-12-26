@@ -26,6 +26,15 @@ impl OwnerSigningKey{
     pub fn public_key(&self)->Result<[u8;PUBLIC_KEY_BYTES]>{
         self.0.public_key().as_ref().try_into().map_err(|_|Error::Invalid("unexpected ML-DSA public key size"))
     }
+    /// Sign a domain-separated, single-session login challenge. Caller must
+    /// independently pin the expected database identity and TLS endpoint.
+    pub fn sign_login_challenge(&self,database_id:[u8;16],nonce:[u8;32],binding:[u8;32],user:&str)->Result<[u8;SIGNATURE_BYTES]>{
+        let msg=login_message(database_id,nonce,binding,user)?;
+        let mut sig=[0;SIGNATURE_BYTES];
+        let n=self.0.sign(&msg,&mut sig).map_err(|_|Error::Invalid("login signature failed"))?;
+        if n!=SIGNATURE_BYTES{return Err(Error::Invalid("unexpected login signature size"));}
+        Ok(sig)
+    }
     /// Sign bytes of an immutable, already consistent export. The caller is
     /// responsible for snapshot consistency and independently trusted database
     /// identifier and sequence. No database file is mutated.
@@ -74,4 +83,18 @@ pub fn verify_snapshot(reader:impl Read,manifest:&[u8],trusted_public_key:&[u8],
     let (len,hash)=content_hash(reader)?;
     if len!=u64::from_be_bytes(manifest[48..56].try_into().unwrap()) || hash!=manifest[56..120]{return Err(Error::Corrupt("signed snapshot content mismatch"));}
     Ok(seq)
+}
+
+fn login_message(database_id:[u8;16],nonce:[u8;32],binding:[u8;32],user:&str)->Result<Vec<u8>>{
+    if user.is_empty()||user.len()>64||!user.is_ascii(){return Err(Error::Invalid("login identity length"));}
+    let mut msg=b"ATOMDB-MLDSA65-LOGIN-V1\0".to_vec();
+    msg.extend_from_slice(&database_id);
+    msg.extend_from_slice(&nonce);
+    msg.extend_from_slice(&binding);
+    msg.push(user.len() as u8);msg.extend_from_slice(user.as_bytes());
+    Ok(msg)
+}
+pub fn verify_login_challenge(public_key:&[u8],database_id:[u8;16],nonce:[u8;32],binding:[u8;32],user:&str,signature:&[u8])->Result<()>{
+    if public_key.len()!=PUBLIC_KEY_BYTES||signature.len()!=SIGNATURE_BYTES{return Err(Error::Invalid("invalid login key/signature length"));}
+    UnparsedPublicKey::new(&ML_DSA_65,public_key).verify(&login_message(database_id,nonce,binding,user)?,signature).map_err(|_|Error::Invalid("login proof not authenticated"))
 }

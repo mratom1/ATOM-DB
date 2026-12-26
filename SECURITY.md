@@ -54,3 +54,7 @@ See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality
 ## Post-quantum development profiles
 
 See POST_QUANTUM_SECURITY.md. Opt-in server-pq enforces TLS1.3 X25519MLKEM768 and AES-256-GCM, without classical downgrade. ML-DSA-65 detached immutable snapshot verification is available via pq-identity. This does not assert quantum-safe PKI, key-based live authorization, complete key lifecycle, or production certification. Existing XChaCha20-Poly1305 file format is unchanged.
+
+## Database-pinned application account keys
+
+Opt-in AUTH3 stores enforce Argon2id password and independently enrolled ML-DSA-65 public key proof tied to the database identity, account, fresh server nonce and TLS exporter. Strict server option rejects legacy verifier files. Raw and relational TLS tests verify no password-only bypass, cross-session proof replay, mismatched identity, wrong key, read-only and table ACL. See OWNER_KEY_AUTH.md. Live role administration, secure key-store integration, key rotation/revocation, recovery, and mandatory PQ TLS certificate policy are not complete.

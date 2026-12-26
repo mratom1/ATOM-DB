@@ -12,6 +12,10 @@ use zeroize::Zeroizing;
 
 const FORMAT:&str="ATOMDB-AUTH1";
 const FORMAT2:&str="ATOMDB-AUTH2";
+const FORMAT3:&str="ATOMDB-AUTH3";
+const LOGIN_KEY_BYTES:usize=1952;
+#[cfg(feature="server-pq")]
+const LOGIN_EXPORTER:&[u8]=b"EXPORTER-ATOMDB-MLDSA65-LOGIN-V1";
 const ALPN:&[u8]=b"atomdb-raw-v1";
 const REL_ALPN:&[u8]=b"atomdb-rel-v1";
 const MAX_USERS:usize=1024;
@@ -33,6 +37,8 @@ pub const DENIED:u8=4;
 pub const RATE_LIMITED:u8=5;
 pub const BUSY:u8=6;
 pub const SERVER_ERROR:u8=7;
+pub const KEY_PROOF_REQUIRED:u8=11;
+pub const KEY_PROOF:u8=12;
 
 fn io_other(e:impl std::fmt::Display)->Error{Error::Io(io::Error::other(e.to_string()))}
 fn username(s:&str)->bool{
@@ -73,8 +79,8 @@ impl Role{
         match command{GET|QUIT=>true,PUT|DELETE=>matches!(self,Self::Writer|Self::Admin),CHECK=>self==Self::Admin,_=>false}
     }
 }
-struct User{role:Role,phc:String,tables:BTreeSet<String>,ids:BTreeSet<u64>}
-struct Principal{role:Role,ids:BTreeSet<u64>}
+struct User{role:Role,phc:String,tables:BTreeSet<String>,ids:BTreeSet<u64>,signing_key:Option<Vec<u8>>}
+struct Principal{role:Role,ids:BTreeSet<u64>,#[cfg(feature="server-pq")] signing_key:Option<Vec<u8>>}
 fn table_name(name:&str)->Result<String>{
     if name.is_empty()||name.len()>128||
         !name.as_bytes().first().is_some_and(|c|c.is_ascii_alphabetic()||*c==b'_')||
@@ -84,18 +90,18 @@ fn table_name(name:&str)->Result<String>{
     Ok(name.to_ascii_lowercase())
 }
 /// Offline provisioning only. PHC verifier strings, not plaintext passwords.
-pub struct Users{users:BTreeMap<String,User>,dummy:String}
+pub struct Users{users:BTreeMap<String,User>,dummy:String,db_identity:Option<[u8;16]>}
 impl Users{
     pub fn new()->Result<Self>{
         let mut dummy=Zeroizing::new([0;32]);
         getrandom::getrandom(&mut *dummy).map_err(|_|Error::Invalid("secure randomness unavailable"))?;
-        Ok(Self{users:BTreeMap::new(),dummy:hash_password(&*dummy)?})
+        Ok(Self{users:BTreeMap::new(),dummy:hash_password(&*dummy)?,db_identity:None})
     }
     pub fn add(&mut self,name:&str,role:Role,password:&[u8])->Result<()>{
         if !username(name)||self.users.len()>=MAX_USERS{return Err(Error::Invalid("invalid username/user count"));}
         if self.users.contains_key(name){return Err(Error::Exists);}
         let phc=hash_password(password)?;
-        self.users.insert(name.into(),User{role,phc,tables:BTreeSet::new(),ids:BTreeSet::new()});Ok(())
+        self.users.insert(name.into(),User{role,phc,tables:BTreeSet::new(),ids:BTreeSet::new(),signing_key:None});Ok(())
     }
     pub fn add_relational(&mut self,name:&str,role:Role,password:&[u8],tables:&[String])->Result<()>{
         if tables.len()>256||role==Role::Admin&&!tables.is_empty()||role!=Role::Admin&&tables.is_empty(){
@@ -105,6 +111,29 @@ impl Users{
         for t in tables{if !acl.insert(table_name(t)?){return Err(Error::Invalid("duplicate ACL table"));}}
         self.add(name,role,password)?;
         self.users.get_mut(name).unwrap().tables=acl;
+        Ok(())
+    }
+    /// Build a new strict authentication store for one encrypted database ID.
+    /// Every account must have a distinct independently enrolled public key.
+    pub fn pin_database_identity(&mut self,identity:[u8;16])->Result<()>{
+        if !cfg!(feature="server-pq"){return Err(Error::Invalid("key authentication requires server-pq"));}
+        if identity==[0;16]||self.db_identity.is_some(){return Err(Error::Invalid("invalid/duplicate database identity pin"));}
+        self.db_identity=Some(identity);Ok(())
+    }
+    pub fn require_signing_key(&mut self,name:&str,public_key:&[u8])->Result<()>{
+        if !cfg!(feature="server-pq")||self.db_identity.is_none(){return Err(Error::Invalid("pin database identity in server-pq mode first"));}
+        if public_key.len()!=LOGIN_KEY_BYTES||public_key.iter().all(|b|*b==0){return Err(Error::Invalid("invalid login public key"));}
+        if self.users.values().any(|u|u.signing_key.as_deref()==Some(public_key)){return Err(Error::Invalid("duplicate user public key"));}
+        let user=self.users.get_mut(name).ok_or(Error::NotFound)?;
+        if user.signing_key.is_some(){return Err(Error::Invalid("user public key already enrolled"));}
+        user.signing_key=Some(public_key.to_vec());Ok(())
+    }
+    fn validate_key_store(&self,require_keys:bool)->Result<()>{
+        if self.db_identity.is_some(){
+            if !cfg!(feature="server-pq")||self.users.values().any(|u|u.signing_key.is_none()){return Err(Error::Invalid("strict key store requires every account to have an enrolled public key"));}
+        }else if require_keys||self.users.values().any(|u|u.signing_key.is_some()){
+            return Err(Error::Invalid("strict key-bound auth store required"));
+        }
         Ok(())
     }
     fn resolve_tables(&mut self,db:&SharedRelDb)->Result<()>{
@@ -119,14 +148,17 @@ impl Users{
         Ok(())
     }
     pub fn save_new(&self,path:impl AsRef<Path>)->Result<()>{
-        let p=path.as_ref();crate::backup::require_new(p)?;
+        let p=path.as_ref();crate::backup::require_new(p)?;self.validate_key_store(false)?;
         if self.users.is_empty(){return Err(Error::Invalid("no users configured"));}
         let mut f=tempfile::NamedTempFile::new_in(crate::backup::parent_of(p))?;
         let relational=self.users.values().any(|u|!u.tables.is_empty());
-        let header=if relational{FORMAT2}else{FORMAT};writeln!(f,"{header}")?;
+        let header=if let Some(id)=self.db_identity{format!("{FORMAT3}\t{}",hex_auth(&id))}else if relational{FORMAT2.into()}else{FORMAT.into()};writeln!(f,"{header}")?;
         let mut written=header.len()+1;
         for (name,u) in &self.users{
-            let line=if relational{
+            let line=if let Some(k)=&u.signing_key{
+                let acl=u.tables.iter().map(String::as_str).collect::<Vec<_>>().join(",");
+                format!("{}\t{}\t{}\t{}\t{}\n",name,u.role.name(),u.phc,acl,hex_auth(k))
+            }else if relational{
                 let acl=u.tables.iter().map(String::as_str).collect::<Vec<_>>().join(",");
                 format!("{}\t{}\t{}\t{}\n",name,u.role.name(),u.phc,acl)
             }else{format!("{}\t{}\t{}\n",name,u.role.name(),u.phc)};
@@ -146,8 +178,14 @@ impl Users{
         let mut text=String::new();File::open(p)?.take(MAX_AUTH_FILE as u64+1).read_to_string(&mut text)?;
         if text.len()>MAX_AUTH_FILE{return Err(Error::Invalid("auth file too large"));}
         let mut lines=text.lines();
-        let relational=match lines.next(){Some(FORMAT)=>false,Some(FORMAT2)=>true,_=>return Err(Error::Invalid("auth file format"))};
+        let header=lines.next().ok_or(Error::Invalid("auth file format"))?;
         let mut result=Self::new()?;
+        let relational=match header{FORMAT=>false,FORMAT2=>true,_=>{
+            let hex=header.strip_prefix("ATOMDB-AUTH3\t").ok_or(Error::Invalid("auth file format"))?;
+            let id=decode_auth_hex(hex,16)?;
+            result.pin_database_identity(id.try_into().map_err(|_|Error::Invalid("database identity length"))?)?;
+            true
+        }};
         for line in lines{
             let mut fields=line.split('\t');let name=fields.next().unwrap_or("");
             let role=Role::parse(fields.next().ok_or(Error::Invalid("missing auth role"))?)?;
@@ -164,12 +202,14 @@ impl Users{
                 }
                 if role==Role::Admin&&!tables.is_empty(){return Err(Error::Invalid("admin ACL must be empty"));}
             }
+            let signing_key=if result.db_identity.is_some(){Some(decode_auth_hex(fields.next().ok_or(Error::Invalid("missing login public key"))?,LOGIN_KEY_BYTES)?)}else{None};
             if fields.next().is_some()||!username(name)||result.users.len()>=MAX_USERS||result.users.contains_key(name){return Err(Error::Invalid("auth file record"));}
             parse_hash(phc)?;
-            result.users.insert(name.into(),User{role,phc:phc.into(),tables,ids:BTreeSet::new()});
+            result.users.insert(name.into(),User{role,phc:phc.into(),tables,ids:BTreeSet::new(),signing_key:None});
+            if let Some(k)=signing_key{result.require_signing_key(name,&k)?;}
         }
         if result.users.is_empty(){return Err(Error::Invalid("no configured users"));}
-        Ok(result)
+        result.validate_key_store(false)?;Ok(result)
     }
     fn verify(&self,name:&str,password:&[u8])->Result<Option<Principal>>{
         if password.is_empty()||password.len()>1024{return Ok(None);}
@@ -178,8 +218,13 @@ impl Users{
         let phc=user.map(|u|u.phc.as_str()).unwrap_or(&self.dummy);
         let h=parse_hash(phc)?;
         let valid=kdf()?.verify_password(password,&h).is_ok();
-        Ok(if valid{user.map(|u|Principal{role:u.role,ids:u.ids.clone()})}else{None})
+        Ok(if valid{user.map(|u|Principal{role:u.role,ids:u.ids.clone(),#[cfg(feature="server-pq")] signing_key:u.signing_key.clone()})}else{None})
     }
+}
+fn hex_auth(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
+fn decode_auth_hex(text:&str,n:usize)->Result<Vec<u8>>{
+    if text.len()!=n*2||!text.bytes().all(|b|b.is_ascii_hexdigit()){return Err(Error::Invalid("invalid auth hex length/data"));}
+    (0..n).map(|i|u8::from_str_radix(&text[2*i..2*i+2],16).map_err(|_|Error::Invalid("invalid auth hex"))).collect()
 }
 fn private_permissions(m:&fs::Metadata)->Result<()>{
     #[cfg(unix)]{
@@ -256,11 +301,12 @@ pub struct Options{
     pub query_timeout:Duration,
     pub max_query_work:u64,
     pub allow_remote:bool,
+    pub require_owner_keys:bool,
 }
 impl Default for Options{fn default()->Self{Self{
     max_connections:8,max_auth_inflight:2,max_value_bytes:1024*1024,
     attempts_per_window:5,auth_window:Duration::from_secs(60),io_timeout:Duration::from_secs(5),
-    max_audit_bytes:16*1024*1024,max_query_rows:1000,max_query_bytes:4*1024*1024,query_timeout:Duration::from_secs(30),max_query_work:10_000_000,allow_remote:false,
+    max_audit_bytes:16*1024*1024,max_query_rows:1000,max_query_bytes:4*1024*1024,query_timeout:Duration::from_secs(30),max_query_work:10_000_000,allow_remote:false,require_owner_keys:false,
 }}}
 impl Options{
     fn validate(&self)->Result<()>{
@@ -344,6 +390,11 @@ impl Server{
         options.validate()?;
         if !addr.ip().is_loopback()&&!options.allow_remote{return Err(Error::Invalid("explicit remote bind opt-in required"));}
         if users.users.is_empty(){return Err(Error::Invalid("no configured users"));}
+        users.validate_key_store(options.require_owner_keys)?;
+        if let Some(id)=users.db_identity{
+            let actual=match &db{Backend::Raw(db)=>db.capture_rollback_anchor()?.identity(),Backend::Relational(db)=>db.capture_rollback_anchor()?.identity()};
+            if id!=actual{return Err(Error::Invalid("auth store pinned to a different database"));}
+        }
         let listener=TcpListener::bind(addr)?;listener.set_nonblocking(true)?;
         let audit=Audit::open(audit_path,options.max_audit_bytes)?;
         let rate=Rate{peers:BTreeMap::new(),window:options.auth_window,limit:options.attempts_per_window};
@@ -460,6 +511,23 @@ impl State{
             _=>{self.audit.log(peer,name,"auth","denied")?;stream.sock.reset();reply(&mut stream,AUTH_REQUIRED,&[])?;return Ok(());}
         };
         let name=name.to_owned();drop(b); // zeroizes auth frame bytes
+        #[cfg(feature="server-pq")]
+        if let Some(public_key)=&role.signing_key{
+            let identity=self.users.db_identity.ok_or(Error::Invalid("missing login database identity"))?;
+            let mut nonce=[0u8;32];getrandom::getrandom(&mut nonce).map_err(|_|Error::Invalid("secure randomness unavailable"))?;
+            let binding=stream.conn.export_keying_material([0u8;32],LOGIN_EXPORTER,Some(self.protocol)).map_err(io_other)?;
+            let mut challenge=[0u8;48];challenge[..16].copy_from_slice(&identity);challenge[16..].copy_from_slice(&nonce);
+            // Exactly one proof, bounded by one absolute network phase deadline.
+            self.audit.log(peer,&name,"key_auth","challenge")?;
+            stream.sock.reset();reply(&mut stream,KEY_PROOF_REQUIRED,&challenge)?;
+            let proof=read_frame(&mut stream,1+crate::pq_identity::SIGNATURE_BYTES);
+            let valid=matches!(proof,Ok(Some(ref b)) if b.len()==1+crate::pq_identity::SIGNATURE_BYTES && b[0]==KEY_PROOF && crate::pq_identity::verify_login_challenge(public_key,identity,nonce,binding,&name,&b[1..]).is_ok());
+            if !valid{
+                self.audit.log(peer,&name,"key_auth","denied")?;
+                stream.sock.reset();let _=reply(&mut stream,AUTH_REQUIRED,&[]);return Ok(());
+            }
+            self.audit.log(peer,&name,"key_auth","ok")?;
+        }
         self.audit.log(peer,&name,"auth","ok")?;
         stream.sock.reset();reply(&mut stream,OK,&[])?;
         loop{
@@ -589,6 +657,19 @@ impl Client{
         if !username(name)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid auth input"));}
         let mut b=Zeroizing::new(vec![AUTH,name.len()as u8]);b.extend_from_slice(name.as_bytes());b.extend_from_slice(password);self.request(&b)
     }
+    #[cfg(feature="server-pq")]
+    pub fn authenticate_with_key(&mut self,name:&str,password:&[u8],expected_database_id:[u8;16],key:&crate::pq_identity::OwnerSigningKey)->Result<Reply>{
+        let challenge=self.authenticate(name,password)?;
+        if challenge.status!=KEY_PROOF_REQUIRED||challenge.data.len()!=48||challenge.data[..16]!=expected_database_id{
+            let _=self.stream.sock.inner.shutdown(std::net::Shutdown::Both);
+            return Err(Error::Invalid("required database key challenge not returned or identity mismatch"));
+        }
+        let nonce=challenge.data[16..].try_into().map_err(|_|Error::Invalid("invalid challenge nonce"))?;
+        let protocol=self.stream.conn.alpn_protocol().ok_or(Error::Invalid("missing TLS protocol"))?;
+        let binding=self.stream.conn.export_keying_material([0u8;32],LOGIN_EXPORTER,Some(protocol)).map_err(io_other)?;
+        let signature=key.sign_login_challenge(expected_database_id,nonce,binding,name)?;
+        let mut proof=vec![KEY_PROOF];proof.extend_from_slice(&signature);self.request(&proof)
+    }
     pub fn get(&mut self,key:u64)->Result<Reply>{let mut b=vec![GET];b.extend_from_slice(&key.to_le_bytes());self.request(&b)}
     pub fn put(&mut self,key:u64,value:&[u8])->Result<Reply>{
         if value.len()>MAX_VALUE{return Err(Error::Invalid("client value bound"));}
@@ -609,6 +690,11 @@ impl RelClient{
     pub fn authenticate(&mut self,name:&str,password:&[u8])->Result<Reply>{
         if self.closed{return Err(Error::Invalid("relational client closed"));}
         self.client.authenticate(name,password)
+    }
+    #[cfg(feature="server-pq")]
+    pub fn authenticate_with_key(&mut self,name:&str,password:&[u8],expected_database_id:[u8;16],key:&crate::pq_identity::OwnerSigningKey)->Result<Reply>{
+        if self.closed{return Err(Error::Invalid("relational client closed"));}
+        self.client.authenticate_with_key(name,password,expected_database_id,key)
     }
     /// Returning false closes transport, returns CLIENT_CANCELLED.
     /// For mutation transport cancellation cannot guarantee rollback if

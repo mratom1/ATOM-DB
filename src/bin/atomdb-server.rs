@@ -22,8 +22,63 @@ fn read_bounded(path:&str,max:usize)->Result<Vec<u8>>{
     if b.len()>max{return Err(Error::Invalid("parameter file too large"));}
     Ok(b)
 }
+#[cfg(feature="server-pq")]
+fn parse_identity(s:&str)->Result<[u8;16]>{
+    if s.len()!=32||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err(Error::Invalid("expected database identity (32 hex digits)"));}
+    let mut out=[0u8;16];for (i,x) in out.iter_mut().enumerate(){*x=u8::from_str_radix(&s[2*i..2*i+2],16).map_err(|_|Error::Invalid("invalid identity"))?;}Ok(out)
+}
+#[cfg(feature="server-pq")]
+fn load_signer(path:&str)->Result<atomdb::pq_identity::OwnerSigningKey>{
+    let m=std::fs::symlink_metadata(path)?;
+    if !m.is_file()||m.len()>16384{return Err(Error::Invalid("signing key file type/size"));}
+    #[cfg(unix)]{use std::os::unix::fs::PermissionsExt;if m.permissions().mode()&0o077!=0{return Err(Error::Invalid("private signing key must not be group/world accessible"));}}
+    let mut der=Zeroizing::new(Vec::new());File::open(path)?.take(16385).read_to_end(&mut *der)?;
+    atomdb::pq_identity::OwnerSigningKey::from_pkcs8(&der)
+}
 fn main_run(a:&[String])->Result<()>{
+    // Client-only prefix: private key remains local, never in credentials sent.
+    #[cfg(feature="server-pq")]
+    let (normalized,login)=if a.get(1).is_some_and(|s|s=="--key-login"){
+        let id=parse_identity(arg(a,2)?)?;let key=load_signer(arg(a,3)?)?;
+        let mut v=vec![a[0].clone()];v.extend_from_slice(a.get(4..).ok_or(Error::Invalid("missing client command"))?);
+        (v,Some((id,key)))
+    }else{(a.to_vec(),None)};
+    #[cfg(feature="server-pq")]
+    let a=normalized.as_slice();
+    #[cfg(feature="server-pq")]
+    if login.is_some()&&!arg(a,1)?.starts_with("client-"){return Err(Error::Invalid("key-login is client only"));}
     match arg(a,1)?{
+        #[cfg(feature="server-pq")]
+        "key-public"=>{
+            let key=load_signer(arg(a,2)?)?;let public=key.public_key()?;
+            let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(arg(a,3)?)?;
+            f.write_all(&public)?;f.sync_all()?;println!("public key exported");
+        }
+        #[cfg(feature="server-pq")]
+        "identity-raw"|"identity-rel"=>{
+            let pw=password(arg(a,3)?)?;let k=a.get(4).map(|s|key_file(s)).transpose()?;
+            let id=if arg(a,1)?=="identity-raw"{
+                Db::open_encrypted(arg(a,2)?,&pw,k.as_ref().map(|x|&**x))?.capture_rollback_anchor()?.identity()
+            }else{RelDb::open_encrypted(arg(a,2)?,&pw,k.as_ref().map(|x|&**x))?.capture_rollback_anchor()?.identity()};
+            for x in id{print!("{x:02x}");}println!();
+        }
+        #[cfg(feature="server-pq")]
+        "users-create-key"|"users-create-rel-key"=>{
+            let out=arg(a,2)?;let id=parse_identity(arg(a,3)?)?;
+            let relational=arg(a,1)?=="users-create-rel-key";
+            let n=if relational{5}else{4};
+            if a.len()<4+n||(a.len()-4)%n!=0{return Err(Error::Invalid("provide account role [table ACL] password-file public-key-file groups"));}
+            let mut users=Users::new()?;users.pin_database_identity(id)?;
+            for c in a[4..].chunks_exact(n){
+                let role=Role::parse(&c[1])?;
+                if relational{
+                    let tables:Vec<String>=if c[2]=="-"{vec![]}else{c[2].split(',').map(str::to_owned).collect()};
+                    users.add_relational(&c[0],role,&password(&c[3])?,&tables)?;
+                }else{users.add(&c[0],role,&password(&c[2])?)?;}
+                users.require_signing_key(&c[0],&read_bounded(&c[n-1],atomdb::pq_identity::PUBLIC_KEY_BYTES)?)?;
+            }
+            users.save_new(out)?;println!("new strict public-key verifier store created");
+        }
         "users-create"=>{
             let out=arg(a,2)?;
             if a.len()<6||(a.len()-3)%3!=0{return Err(Error::Invalid("provide username role password-file triples"));}
@@ -51,6 +106,7 @@ fn main_run(a:&[String])->Result<()>{
             let mut options=Options::default();let mut db_key=None;let mut flags=a.iter().skip(9);
             while let Some(flag)=flags.next(){match flag.as_str(){
                 "--allow-remote"=>options.allow_remote=true,
+                "--require-owner-keys"=>options.require_owner_keys=true,
                 "--query-timeout-ms"=>options.query_timeout=Duration::from_millis(flags.next().ok_or(Error::Invalid("missing query timeout"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query timeout"))?),
                 "--max-query-work"=>options.max_query_work=flags.next().ok_or(Error::Invalid("missing query work budget"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query work budget"))?,
                 "--db-key-file"=>db_key=Some(key_file(flags.next().ok_or(Error::Invalid("missing database key file"))?)?),
@@ -96,7 +152,11 @@ fn main_run(a:&[String])->Result<()>{
                 };params.push(v);
             }
             let mut client=server::RelClient::connect(addr,arg(a,3)?,arg(a,4)?,Duration::from_secs(10))?;
-            require_reply(client.authenticate(arg(a,5)?,&secret)?)?;drop(secret);
+            #[cfg(feature="server-pq")]
+            if let Some((id,key))=&login{require_reply(client.authenticate_with_key(arg(a,5)?,&secret,*id,key)?)?;}else{require_reply(client.authenticate(arg(a,5)?,&secret)?)?;}
+            #[cfg(not(feature="server-pq"))]
+            require_reply(client.authenticate(arg(a,5)?,&secret)?)?;
+            drop(secret);
             let status=client.execute(&sql,&params,1000,4*1024*1024,|event|{println!("{event:?}");Ok(true)})?;
             require_reply(server::Reply{status,data:vec![]})?;println!("statement completed");
             require_reply(client.quit()?)?;
@@ -105,7 +165,11 @@ fn main_run(a:&[String])->Result<()>{
             let cmd=arg(a,1)?;let addr=arg(a,2)?.parse::<SocketAddr>().map_err(|_|Error::Invalid("invalid server address"))?;
             let hostname=arg(a,3)?;let ca=arg(a,4)?;let user=arg(a,5)?;let secret=password(arg(a,6)?)?;
             let mut client=server::Client::connect(addr,hostname,ca,Duration::from_secs(10))?;
-            require_reply(client.authenticate(user,&secret)?)?;drop(secret);
+            #[cfg(feature="server-pq")]
+            if let Some((id,key))=&login{require_reply(client.authenticate_with_key(user,&secret,*id,key)?)?;}else{require_reply(client.authenticate(user,&secret)?)?;}
+            #[cfg(not(feature="server-pq"))]
+            require_reply(client.authenticate(user,&secret)?)?;
+            drop(secret);
             let key=||arg(a,7)?.parse::<u64>().map_err(|_|Error::Invalid("invalid record ID"));
             match cmd{
                 "client-get"=>{
@@ -126,7 +190,7 @@ fn main_run(a:&[String])->Result<()>{
             }
             require_reply(client.quit()?)?;
         }
-        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access."),
+        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command."),
         _=>return Err(Error::Invalid("unknown server command")),
     }
     Ok(())

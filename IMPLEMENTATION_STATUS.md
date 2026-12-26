@@ -138,3 +138,7 @@ See CURRENT_FEATURE_MATRIX.md and STUDIO_TEST_REPORT.md. Primary keyset paginati
 ## Post-quantum and migration checkpoint
 
 Opt-in hybrid TLS1.3 X25519MLKEM768/AES-256-GCM with classical downgrade denied, detached ML-DSA-65 signed immutable snapshot API, Python base-type native embedded SDK, strict verify-before-publish SQLite migration. Actual 219 native release tests passed, zero failed, six intentional child helpers ignored; 5 Python migration checks passed. Full PQ certificate/owner authorization lifecycle, other database adapters and non-Windows Studio runtime remain pending. See linked feature matrix and reports. No version change.
+
+## Owner-key authorization checkpoint
+
+Verified database-pinned AUTH3 login requiring independently enrolled ML-DSA-65 key proof plus Argon2id password, strict no-password-only fallback, TLS exporter and single-use nonce, raw/relational ACL enforced. Actual 221 native release tests passed, six intentional helpers ignored; real OpenSSL PKCS#8 CLI interoperability passed. See OWNER_KEY_AUTH.md and OWNER_KEY_TEST_REPORT.md. Not yet live owner/admin user-management, certificate PQ enforcement, or complete revocation/recovery.
