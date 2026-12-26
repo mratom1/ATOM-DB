@@ -103,3 +103,13 @@ relational primary-key intervals, including empty gaps, exact row bytes,
 read-your-writes, and stable table descriptors before staged publication.
 See [MVCC_RANGE_TRANSACTIONS.md](MVCC_RANGE_TRANSACTIONS.md). General SQL
 predicate MVCC, old-version GC and distributed transactions remain open.
+
+## Authenticated incremental replica archive shipping
+
+Native Unix primary archives now export bounded encrypted bundles to an
+independent enrolled read-only replica archive, authenticated against exact
+trusted predecessor/target checkpoints. Live trusted-local server export,
+independent restore and crash-prefix resumption supported; see
+[REPLICA_ARCHIVE_SHIPPING.md](REPLICA_ARCHIVE_SHIPPING.md). Operator-driven
+file transfer only, no automatic replication daemon, consensus, leader
+election or promotion. No full distributed production claim.

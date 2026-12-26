@@ -178,3 +178,12 @@ actual updates; exact data reopened and checked in both modes. At 10M
 range update stage 1.258735s, baseline 0.278746s; full range verification
 4.916507s, peak child RSS 74,796 KiB. This is conflict reduction, not
 8x throughput. See [MVCC_RANGE_TRANSACTIONS_TEST_REPORT.md](MVCC_RANGE_TRANSACTIONS_TEST_REPORT.md).
+
+## Authenticated archive replica shipping benchmark
+
+Actual encrypted 100k, 1M, 10M raw fixture export/import and exact
+pre-update/latest follower restore. For 10M 32-byte values, bootstrap
+571,147,488 bytes, suffix after 100k updates 5,722,696 bytes. Local
+export/import 6.092784/3.269467s initial, 2.107852/1.961932s suffix,
+peak child RSS 75,340 KiB; both restored versions fully verified.
+Not WAN throughput or consensus. See [REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md](REPLICA_ARCHIVE_SHIPPING_TEST_REPORT.md).

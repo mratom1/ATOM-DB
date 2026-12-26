@@ -1,0 +1,1 @@
+PASS real primary/follower CLI: bootstrap and incremental transfer, independently pinned checkpoints, rejected replay/tamper, exact historical and latest replica recovery after primary offline.

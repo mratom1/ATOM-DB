@@ -271,7 +271,7 @@ fn directory_extent(dir:&Path,base:u64)->Result<u64>{
     let mut count=0u64;let mut max=base;let mut staging=0usize;
     for e in fs::read_dir(dir)?{
         let e=e?;let n=e.file_name();let name=n.to_str().ok_or(Error::Corrupt("PITR non-UTF8 archive entry"))?;
-        if name==LOCK||name==BASE{continue;}
+        if name==LOCK||name==BASE||name==replica::REPLICA_MARKER{continue;}
         if name.starts_with(STAGE_PREFIX){
             staging+=1;if staging>MAX_STAGING{return Err(Error::Corrupt("PITR staging file bound"));}
             private_file(&e.path(),false,false)?;continue;
@@ -321,6 +321,7 @@ fn scan_select(dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,select:Opti
     let (mut prior,mut head,mut bytes)=read_segment(&mut basefile,key,Kind::Base,&mut visitor)?;
     if prior!=base_header{return Err(Error::Corrupt("PITR base changed while reading"));}
     let base_checkpoint=head;
+    replica::verify_marker_if_present(dir,key,base_checkpoint)?;
     let base_recorded_ms=prior.recorded_ms;
     if time.is_some()&&base_recorded_ms.is_none(){return Err(Error::Invalid("legacy PITR archive has no authenticated recorded times"));}
     let mut wanted=if let Some(t)=time{prior.recorded_ms.filter(|ms|*ms<=t).map(|_|(prior,head))}
@@ -424,7 +425,9 @@ impl PitrWriter{
         let base=read_association(&db.file,&marker)?;
         key_check(key)?;if db.pitr.is_some(){return Err(Error::Invalid("PITR archive already attached"));}
         let (prior,current)=source_headers(db)?;let (id,_)=db.file.anchor_metadata(current.pages)?;
-        let archive=ArchiveLock::open(dir)?;let mut compare=Zeroizing::new(vec![0u8;CHUNK]);
+        let archive=ArchiveLock::open(dir)?;
+        if replica::marker_present(&archive.dir)?{return Err(Error::Invalid("read-only replica archive cannot attach as primary writer"));}
+        let mut compare=Zeroizing::new(vec![0u8;CHUNK]);
         // The native DB file remains locked and no transaction can mutate its
         // committed COW prefix while every archived page is compared exactly.
         let chain=scan(&archive.dir,key,minimum,None,None,|h,pos,data|{
@@ -773,3 +776,9 @@ mod tests{
     }
 
 }
+
+#[path="pitr_replica.rs"]
+mod replica;
+pub use replica::{ReplicaBundleReport,MAX_BUNDLE_BYTES,MAX_BUNDLE_SEGMENTS,
+    archive_checkpoint_at,raw_archive_checkpoint_at,relational_archive_checkpoint_at,
+    export_archive_bundle,export_raw_archive_bundle,export_relational_archive_bundle,import_archive_bundle};

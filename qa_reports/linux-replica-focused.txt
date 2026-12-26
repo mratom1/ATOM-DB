@@ -1,0 +1,10 @@
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+    Finished `release` profile [optimized] target(s) in 11.51s
+     Running tests/pitr_replica.rs (target/release/deps/pitr_replica-5d2b81f79c4c721f)
+
+running 3 tests
+test wrong_pin_fork_tamper_truncation_and_budget_never_publish ... ok
+test live_relational_replica_preserves_historical_constraints_and_indexes ... ok
+test live_bootstrap_incremental_replica_and_exact_independent_restore ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.20s

@@ -81,8 +81,18 @@ Recovery destinations (including canonical aliases) must be outside the protecte
 
 ## Remaining limits
 
-Physical COW page images, not logical SQL WAL. New v2 archives support authenticated system-clock observations for time selection; legacy v1 archives retain generation-only recovery. Recorded-time selection is bounded by the archived observation interval and does not guarantee an exact externally trusted commit time. Includes obsolete COW pages in base/deltas; no automatic compaction, retention/pruning, archive key rotation, online rollover across managed DEK cutover, replication/consensus, or external durable checkpoint service. Keep archive key and exact trusted anchor backed up securely; removing either may make recovery impossible. Large streams require disk space and the source DB lock during attachment/compare. Unix file/advisory locks and directory durability required; Windows durability and arbitrary network filesystem behavior unverified. Actual process-exit and injected publication-failure tests do not certify hardware power-loss semantics or independent production security. No claim of billion-record performance without measured tests.
+Physical COW page images, not logical SQL WAL. New v2 archives support authenticated system-clock observations for time selection; legacy v1 archives retain generation-only recovery. Recorded-time selection is bounded by the archived observation interval and does not guarantee an exact externally trusted commit time. Includes obsolete COW pages in base/deltas; no automatic compaction, retention/pruning, archive key rotation, online rollover across managed DEK cutover, automated synchronous replication/consensus, or external durable checkpoint service. Keep archive key and exact trusted anchor backed up securely; removing either may make recovery impossible. Large streams require disk space and the source DB lock during attachment/compare. Unix file/advisory locks and directory durability required; Windows durability and arbitrary network filesystem behavior unverified. Actual process-exit and injected publication-failure tests do not certify hardware power-loss semantics or independent production security. No claim of billion-record performance without measured tests.
 
 Source: `src/pitr.rs` (format/crypto/chain/replay), `src/lib.rs` (COW commit hook), `src/journal.rs` (journaled raw attachment), private recovery/rotation initializers (archive-free read-only snapshots). Integration and fault tests: `tests/pitr.rs`, `pitr::tests::real_pitr_crash_and_uncertain_archive_publication_recovery`, standalone `examples/pitr_bench.rs`.
 
 See [RECORDED_TIME_PITR.md](RECORDED_TIME_PITR.md) for the v2 archive extension, clock semantics, compatibility, CLI, and evidence.
+
+## Authenticated incremental replica archive shipping
+
+Native Unix primary archives now export bounded encrypted bundles to an
+independent enrolled read-only replica archive, authenticated against exact
+trusted predecessor/target checkpoints. Live trusted-local server export,
+independent restore and crash-prefix resumption supported; see
+[REPLICA_ARCHIVE_SHIPPING.md](REPLICA_ARCHIVE_SHIPPING.md). Operator-driven
+file transfer only, no automatic replication daemon, consensus, leader
+election or promotion. No full distributed production claim.

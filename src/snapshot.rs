@@ -154,6 +154,15 @@ impl SharedRelDb{
     }
     #[cfg(unix)]
     pub fn pitr_checkpoint(&self)->Result<crate::pitr::PitrCheckpoint>{locked(&self.owner,|db|crate::pitr::relational_checkpoint(db))}
+    #[cfg(unix)]
+    pub fn pitr_checkpoint_at(&self,generation:u64)->Result<crate::pitr::PitrCheckpoint>{
+        locked(&self.owner,|db|crate::pitr::relational_archive_checkpoint_at(db,generation))
+    }
+    #[cfg(unix)]
+    pub fn export_pitr_bundle(&self,output:impl AsRef<std::path::Path>,after:Option<crate::pitr::PitrCheckpoint>,
+        target:crate::pitr::PitrCheckpoint,max_bytes:u64)->Result<crate::pitr::ReplicaBundleReport>{
+        locked(&self.owner,|db|crate::pitr::export_relational_archive_bundle(db,output,after,target,max_bytes))
+    }
     pub fn snapshot(&self)->Result<RelSnapshot>{
         let (m,logical_count)=locked(&self.owner,|db|{healthy(&db.db)?;Ok((db.db.m,db.stats()?.record_count))})?;
         Ok(RelSnapshot{owner:Arc::clone(&self.owner),m,logical_count})

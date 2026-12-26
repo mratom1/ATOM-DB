@@ -37,8 +37,12 @@ def main():
                     proc.terminate();proc.wait(timeout=15);print(proc.stderr.read());raise
             def gen(cp):return int.from_bytes(cp.read_bytes()[40:48],"big")
             proc,lines,addr=start(first,actcp)
+            replica=p/"replica-archive";bundle0=p/"base.bundle";bundle1=p/"suffix.bundle";max_bytes=64*1024*1024
             common=dict(hostname="localhost",ca_file=root,username="owner",password=owner.read_bytes(),db_identity=identity,private_key_der=der.read_bytes(),library=a.library.resolve(),require_pq_cert=True)
             try:
+                send(proc,f"pitr-export-bundle\t-\t{first}\t{bundle0}\t{max_bytes}")
+                assert f"BUNDLE generation={gen(first)} segments=1" in wait_line(lines,proc,"PITR-CONTROL ")
+                run(a.cli,"pitr-import-bundle",replica,key,"-",first,bundle0,max_bytes)
                 barrier=threading.Barrier(5);admission=threading.Lock()
                 def worker(w):
                     try:
@@ -58,17 +62,24 @@ def main():
                 send(proc,f"pitr-checkpoint\t{archive}/bad.cp");assert "ERROR" in wait_line(lines,proc,"PITR-CONTROL ");assert not (archive/"bad.cp").exists()
                 send(proc,f"pitr-checkpoint\t{latest}");assert "OK generation=" in wait_line(lines,proc,"PITR-CONTROL ")
                 assert gen(latest)==gen(first)+40
+                middle=p/"middle.cp";send(proc,f"pitr-checkpoint-at\t{gen(first)+20}\t{middle}")
+                assert f"OK generation={gen(first)+20}" in wait_line(lines,proc,"PITR-CONTROL ")
+                assert gen(middle)==gen(first)+20
+                send(proc,f"pitr-export-bundle\t{first}\t{latest}\t{bundle1}\t{max_bytes}")
+                assert f"BUNDLE generation={gen(latest)} segments=40" in wait_line(lines,proc,"PITR-CONTROL ")
+                run(a.cli,"pitr-import-bundle",replica,key,first,latest,bundle1,max_bytes)
+                assert f"head_generation={gen(latest)}" in run(a.cli,"pitr-inspect",replica,key,latest)
                 send(proc,f"checkpoint\t{actcp2}");assert "CHECKPOINT epoch=1" in wait_line(lines,proc,"AUTH3-CONTROL ")
                 with connect_remote(address=addr,**common) as client:assert len(client.query("SELECT label FROM items ORDER BY id"))==41
             finally:proc.terminate();proc.wait(timeout=15)
             # Explicit historical recover independent source credentials.
             before=hashlib.sha256(db.read_bytes()).hexdigest();history=p/"historical.atomdb";head=p/"head.atomdb"
-            info=dict(x.split("=",1) for x in run(a.cli,"pitr-inspect",archive,key,latest).split() if "=" in x)
+            info=dict(x.split("=",1) for x in run(a.cli,"pitr-inspect",replica,key,latest).split() if "=" in x)
             assert info["archive_format"]=="ATPITR02"
             base_time,head_time=info["base_recorded_ms"],info["head_recorded_ms"]
             assert int(base_time)<int(head_time)
-            run(a.cli,"--encrypted",outpw,"pitr-recover-time",archive,key,base_time,history,latest)
-            run(a.cli,"--encrypted",outpw,"pitr-recover-time",archive,key,head_time,head,latest)
+            run(a.cli,"--encrypted",outpw,"pitr-recover-time",replica,key,base_time,history,latest)
+            run(a.cli,"--encrypted",outpw,"pitr-recover-time",replica,key,head_time,head,latest)
             assert hashlib.sha256(db.read_bytes()).hexdigest()==before
             assert "verified_rows=1" in run(a.cli,"--encrypted",outpw,"rel-check",history)
             assert "verified_rows=41" in run(a.cli,"--encrypted",outpw,"rel-check",head)
@@ -79,6 +90,6 @@ def main():
             try:
                 with connect_remote(address=addr,**common) as c:assert c.query("SELECT label FROM items ORDER BY id")==[(x,) for x in expected]
             finally:proc.terminate();proc.wait(timeout=15)
-            print("PASS strict PQ native server PITR archive with 4 concurrent authenticated clients, 40 exact archived commits, local checkpoints, historical/current recorded-time recovery exact source unchanged, durable AUTH3 control and restart")
+            print("PASS strict PQ native server PITR archive with 4 concurrent authenticated clients, 40 exact archived commits, live local authenticated bundle export, independent replica import, historical/current replica recorded-time recovery exact source unchanged, durable AUTH3 control and restart")
     finally:os.umask(old)
 if __name__=="__main__":main()

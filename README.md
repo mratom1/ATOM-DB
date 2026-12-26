@@ -108,3 +108,5 @@ Experimental signed static raw partition ownership: [SIGNED_STATIC_TOPOLOGY.md](
 Authenticated recorded-time archive selection and recovery: [RECORDED_TIME_PITR.md](RECORDED_TIME_PITR.md).
 
 Bounded primary-key range MVCC and phantom validation: [MVCC_RANGE_TRANSACTIONS.md](MVCC_RANGE_TRANSACTIONS.md).
+
+Authenticated incremental archive replica shipping: [REPLICA_ARCHIVE_SHIPPING.md](REPLICA_ARCHIVE_SHIPPING.md).
