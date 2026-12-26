@@ -71,3 +71,5 @@ See [FULLTEXT_INDEX.md](FULLTEXT_INDEX.md) for the current persistent exact-toke
 See [CONSTRAINTS.md](CONSTRAINTS.md) for persisted typed DEFAULT, scalar CHECK, engine enforcement, column-list INSERT and catalog compatibility.
 
 For currently verified immediate unsigned foreign keys, typed DEFAULT/CHECK and column-list INSERT, see [FOREIGN_KEYS.md](FOREIGN_KEYS.md) and [CONSTRAINTS.md](CONSTRAINTS.md). The consolidated [current feature matrix](CURRENT_FEATURE_MATRIX.md) supersedes historical subset statements.
+
+See [SCHEMA_RENAME.md](SCHEMA_RENAME.md) for transactional metadata-only table and column rename, reserved historical table names, backward compatibility and explicit ACL re-provisioning on restart. See [actual tests and benchmark](SCHEMA_RENAME_TEST_REPORT.md).

@@ -236,3 +236,24 @@ fn foreign_key_remote_acl_blocks_existence_oracles(){
  assert_eq!(execute(&mut both,"DELETE FROM fk_p WHERE id=1",&[]).0,server::OK);
  both.quit().unwrap();drop(both);f.shutdown();
 }
+
+#[test]
+fn local_schema_rename_preserves_live_acl_and_blocks_retired_name_rebinding(){
+ let mut f=Fixture::new();
+ let mut admin=f.client("admin",ADMIN);let mut writer=f.client("writer",WRITE);
+ denied(&mut admin,"ALTER TABLE public_data RENAME TO moved",&[]);
+ denied(&mut writer,"ALTER TABLE public_data RENAME COLUMN word TO label",&[]);
+ let id=f.db.snapshot().unwrap().table("public_data").unwrap().id;
+ f.db.sql("ALTER TABLE public_data RENAME TO moved; ALTER TABLE moved RENAME COLUMN word TO label;",|_|Ok(())).unwrap();
+ assert_eq!(f.db.snapshot().unwrap().table("moved").unwrap().id,id);
+ let mut reader=f.client("reader",READ);
+ assert_eq!(execute(&mut reader,"SELECT label FROM moved WHERE id=0",&[]).0,server::OK);
+ denied(&mut reader,"SELECT word FROM private_data",&[]);
+ assert!(f.db.sql("CREATE TABLE public_data(id UNSIGNED PRIMARY KEY,secret TEXT)",|_|Ok(())).is_err());
+ assert!(f.db.sql("ALTER TABLE private_data RENAME TO public_data",|_|Ok(())).is_err());
+ drop(reader);drop(admin);drop(writer);f.shutdown();
+ // A persisted name-based legacy configuration must not silently bind a new table.
+ let restart=tempfile::tempdir().unwrap();let (_ca,crt,key)=certs(restart.path());
+ let mut users=Users::new().unwrap();users.add_relational("reader",Role::ReadOnly,READ,&["public_data".into()]).unwrap();
+ assert!(Server::bind_relational("127.0.0.1:0".parse().unwrap(),f.db.clone(),users,server::tls_config_relational(&crt,&key).unwrap(),f._dir.path().join("rename-restart-audit"),Options::default()).is_err());
+}

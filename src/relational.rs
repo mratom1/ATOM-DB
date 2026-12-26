@@ -5,6 +5,9 @@ use std::{collections::BTreeSet, path::Path};
 const MAX_COLUMNS: usize = 256;
 const MAX_NAME: usize = 128;
 const MAX_TABLES: u64 = 65536;
+const MAX_RETIRED_NAMES: usize = 64;
+const MAX_CATALOG_RETIRED: usize = 65536;
+const RENAME_MAGIC:&[u8;8]=b"ATCAT012";
 const CAT_MAGIC: &[u8; 8] = b"ATCAT002";
 const INDEX_CAT_MAGIC: &[u8; 8] = b"ATCAT003";
 const POSTING_CAT_MAGIC: &[u8;8]=b"ATCAT004";
@@ -111,6 +114,7 @@ pub struct TableInfo {
     pub constraints:TableConstraints,
     pub foreign_keys:Vec<ForeignKey>,
     pub referenced_by:Vec<u64>,
+    pub retired_names:Vec<String>,
     root: u64,
 }
 impl TableInfo{
@@ -213,7 +217,27 @@ fn predicate_bytes(columns:&[Column],p:&IndexPredicate)->Result<Vec<u8>>{
     if bytes.len()>MAX_PREDICATE_BYTES{return Err(Error::Invalid("partial predicate bytes"));}
     Ok(bytes)
 }
+fn valid_retired(t:&TableInfo)->Result<()>{
+ if t.retired_names.len()>MAX_RETIRED_NAMES||t.retired_names.windows(2).any(|x|x[0]>=x[1]){
+  return Err(Error::Invalid("retired table names order/count"));
+ }
+ for name in &t.retired_names{
+  if ident(name)?!=*name||*name==t.name{return Err(Error::Invalid("invalid retired table name"));}
+ }
+ Ok(())
+}
 fn cat_encode(t:&TableInfo)->Result<Vec<u8>>{
+ let base=cat_encode_fk(t)?;
+ if t.retired_names.is_empty(){return Ok(base);}
+ valid_retired(t)?;
+ let mut b=RENAME_MAGIC.to_vec();
+ b.extend_from_slice(&(u32::try_from(base.len()).map_err(|_|Error::Invalid("catalog length"))?).to_le_bytes());
+ b.extend(base);
+ b.extend_from_slice(&(t.retired_names.len() as u16).to_le_bytes());
+ for name in &t.retired_names{b.extend_from_slice(&(name.len() as u16).to_le_bytes());b.extend_from_slice(name.as_bytes());}
+ if b.len()>crate::MAX_VALUE{return Err(Error::Invalid("catalog limit"));}Ok(b)
+}
+fn cat_encode_fk(t:&TableInfo)->Result<Vec<u8>>{
  let base=cat_encode_constraints(t)?;
  if t.foreign_keys.is_empty()&&t.referenced_by.is_empty(){return Ok(base);}
  foreign_keys::validate(t)?;
@@ -285,6 +309,21 @@ fn cat_encode_base(t: &TableInfo) -> Result<Vec<u8>> {
     Ok(b)
 }
 fn cat_decode(id:u64,mut b:&[u8],catalog_root:u64,pages:u64)->Result<TableInfo>{
+ if b.starts_with(RENAME_MAGIC){
+  take(&mut b,8)?;let len=get_u32(&mut b)? as usize;let base=take(&mut b,len)?;
+  let mut t=cat_decode_fk(id,base,catalog_root,pages)?;
+  let n=get_u16(&mut b)? as usize;
+  if n==0||n>MAX_RETIRED_NAMES{return Err(Error::Corrupt("retired name count"));}
+  for _ in 0..n{
+   let len=get_u16(&mut b)? as usize;if len==0||len>MAX_NAME{return Err(Error::Corrupt("retired name length"));}
+   let name=std::str::from_utf8(take(&mut b,len)?).map_err(|_|Error::Corrupt("retired name UTF8"))?;
+   t.retired_names.push(name.to_owned());
+  }
+  if !b.is_empty(){return Err(Error::Corrupt("retired name trailing bytes"));}
+  valid_retired(&t).map_err(|_|Error::Corrupt("invalid retired table names"))?;Ok(t)
+ }else{cat_decode_fk(id,b,catalog_root,pages)}
+}
+fn cat_decode_fk(id:u64,mut b:&[u8],catalog_root:u64,pages:u64)->Result<TableInfo>{
  if b.starts_with(FK_MAGIC){
   take(&mut b,8)?;let len=get_u32(&mut b)? as usize;let base=take(&mut b,len)?;
   let mut t=cat_decode_constraints(id,base,catalog_root,pages)?;
@@ -418,7 +457,7 @@ fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Resu
         schema,
         rows,
         indexes,
-        constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],
+        constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],
         root,
     })
 }
@@ -659,6 +698,7 @@ impl RelDb {
         // In particular, do not retain all tables' DEFAULT/CHECK metadata.
         let n = self.db.verify_each(|id, b| {cat_decode(id,b,m.root,m.pages)?;Ok(())})?;
         let mut names = BTreeSet::new();
+        let mut retired_count=0usize;
         let mut index_names=BTreeSet::new();
         let mut roots = BTreeSet::new();
         let mut total = 0u64;
@@ -673,6 +713,9 @@ impl RelDb {
             if !names.insert(t.name.clone()) || t.root != 0 && !roots.insert(t.root) {
                 return Err(Error::Corrupt("duplicate catalog name/root"));
             }
+            retired_count=retired_count.checked_add(t.retired_names.len()).ok_or(Error::Corrupt("retired name count overflow"))?;
+            if retired_count>MAX_CATALOG_RETIRED{return Err(Error::Corrupt("catalog retired name limit"));}
+            for name in &t.retired_names{if !names.insert(name.clone()){return Err(Error::Corrupt("duplicate active/retired table name"));}}
             let rows = if t.root == 0 {
                 0
             } else {
@@ -754,7 +797,7 @@ impl RelTx<'_> {
                     .db
                     .walk(m.root, m.pages, 0, 0, u64::MAX, &mut |id, b| {
                         let t = cat_decode(id, b, m.root, m.pages)?;
-                        if t.name == name {
+                        if t.name == name || t.retired_names.binary_search(&name).is_ok() {
                             return Err(Error::Exists);
                         }
                         max = max.max(id);
@@ -780,7 +823,7 @@ impl RelTx<'_> {
                 indexes: Vec::new(),
                 constraints,
                 foreign_keys,
-                referenced_by:vec![],
+                referenced_by:vec![],retired_names:vec![],
                 root: 0,
             };
             let encoded=cat_encode(&t)?;
@@ -925,6 +968,20 @@ impl RelTx<'_> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retired_name_descriptor_and_global_collision_fail_closed(){
+        let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("retired.atomdb"),4096).unwrap();
+        let schema=Schema{columns:vec![Column{name:"v".into(),data_type:Type::Text,nullable:true}]};
+        let mut tx=db.transaction().unwrap();tx.create_table("a",schema.clone()).unwrap();tx.create_table("b",schema).unwrap();tx.rename_table("a","new_a").unwrap();tx.commit().unwrap();
+        let mut t=db.table("new_a").unwrap();let m=db.db.m;let bytes=cat_encode(&t).unwrap();
+        assert!(bytes.starts_with(RENAME_MAGIC));assert_eq!(cat_decode(t.id,&bytes,m.root,m.pages).unwrap(),t);
+        for end in 0..bytes.len(){assert!(cat_decode(t.id,&bytes[..end],m.root,m.pages).is_err());}
+        let mut invalid=t.clone();invalid.retired_names=vec!["a".into(),"a".into()];assert!(cat_encode(&invalid).is_err());
+        invalid.retired_names=vec!["new_a".into()];assert!(cat_encode(&invalid).is_err());
+        t.retired_names=vec!["b".into()];
+        let mut tx=db.db.transaction().unwrap();tx.put(t.id,&cat_encode(&t).unwrap()).unwrap();tx.commit().unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+    }
     use super::*;
     #[test]
     fn rejects_malformed_catalog_and_typed_rows() {
@@ -941,7 +998,7 @@ mod tests {
             schema: schema.clone(),
             rows: 1,
             indexes: Vec::new(),
-            constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],
+            constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],
             root: 2,
         };
         let b = cat_encode(&t).unwrap();
@@ -1293,7 +1350,7 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
         let b = destination.db.get(id)?.ok_or(Error::Corrupt("missing destination catalog record"))?;
         let a = cat_decode(id, &a, source_meta.root, source_meta.pages)?;
         let b = cat_decode(id, &b, dest_meta.root, dest_meta.pages)?;
-        if a.id != b.id || a.name != b.name || a.schema != b.schema || a.constraints!=b.constraints || a.foreign_keys!=b.foreign_keys || a.referenced_by!=b.referenced_by || a.rows != b.rows {
+        if a.id != b.id || a.name != b.name || a.schema != b.schema || a.constraints!=b.constraints || a.foreign_keys!=b.foreign_keys || a.referenced_by!=b.referenced_by || a.retired_names!=b.retired_names || a.rows != b.rows {
             return Err(Error::Corrupt("compacted table schema or identity mismatch"));
         }
         crate::compact::compare_cursors(
@@ -1506,6 +1563,47 @@ impl RelDb{
 #[derive(Clone,Copy)]
 enum Change{Insert,Update,Delete}
 impl RelTx<'_>{
+    /// Atomic metadata-only rename, preserving persistent table ID and roots.
+    pub fn rename_table(&mut self,old:&str,new:&str)->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            let mut t=self.find(old)?;
+            let name=ident(new)?;
+            if t.name==name{return Err(Error::Exists);}
+            let m=self.tx.m;
+            let mut retired=0usize;
+            self.tx.db.walk(m.root,m.pages,0,0,u64::MAX,&mut|id,b|{
+                let other=cat_decode(id,b,m.root,m.pages)?;
+                retired=retired.checked_add(other.retired_names.len()).ok_or(Error::Corrupt("retired name count overflow"))?;
+                if other.id!=t.id&&(other.name==name||other.retired_names.binary_search(&name).is_ok()){
+                    return Err(Error::Exists);
+                }
+                Ok(true)
+            })?;
+            if let Ok(pos)=t.retired_names.binary_search(&name){t.retired_names.remove(pos);}
+            else if retired>=MAX_CATALOG_RETIRED{return Err(Error::Invalid("catalog retired name limit"));}
+            t.retired_names.push(std::mem::replace(&mut t.name,name));
+            t.retired_names.sort_unstable();
+            valid_retired(&t)?;
+            self.save_table(&t)
+        })();
+        self.fail(result)
+    }
+    /// Rename a non-primary column without altering its ordinal or type.
+    pub fn rename_column(&mut self,table:&str,old:&str,new:&str)->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            let mut t=self.find(table)?;
+            let pos=t.schema.column_index(old)?;
+            let name=ident(new)?;
+            if name==t.schema.columns[pos].name{return Err(Error::Exists);}
+            t.schema.columns[pos].name=name;
+            t.schema.validate()?;
+            t.constraints.validate(&t.schema)?;
+            self.save_table(&t)
+        })();
+        self.fail(result)
+    }
     fn save_table(&mut self,t:&TableInfo)->Result<()>{
         self.tx.put(t.id,&cat_encode(t)?)?;self.tx.flush_staged()
     }
@@ -2283,7 +2381,7 @@ mod seeded_relational_fuzz{
     #[test]
     fn seeded_composite_catalog_descriptor_mutations(){
         let schema=Schema{columns:vec![Column{name:"a".into(),data_type:Type::Text,nullable:true},Column{name:"b".into(),data_type:Type::Unsigned,nullable:false},Column{name:"c".into(),data_type:Type::Boolean,nullable:false}]};
-        let table=TableInfo{id:1,name:"t".into(),schema,rows:4,root:20,constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],indexes:vec![
+        let table=TableInfo{id:1,name:"t".into(),schema,rows:4,root:20,constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],indexes:vec![
             IndexInfo{name:"single".into(),column:1,columns:vec![1],predicate:None,included:vec![],unique:false,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:3},
             IndexInfo{name:"composite".into(),column:0,columns:vec![0,1,2],predicate:None,included:vec![],unique:true,key_kind:IndexKeyKind::CompositeHash,root:22,entries:4,distinct_values:4},
         ]};
@@ -2309,7 +2407,7 @@ mod seeded_relational_fuzz{
         ]};
         let values=vec![Value::Integer(-9),Value::Unsigned(u64::MAX),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255,1]),Value::Boolean(true),Value::Real(3.25)];
         let row=encode_row(&schema,&values).unwrap();
-        let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],indexes:vec![
+        let table=TableInfo{id:1,name:"words".into(),schema:schema.clone(),rows:4,root:20,constraints:TableConstraints::default(),foreign_keys:vec![],referenced_by:vec![],retired_names:vec![],indexes:vec![
             IndexInfo{name:"ix_u".into(),column:1,columns:vec![1],predicate:None,included:vec![],unique:true,key_kind:IndexKeyKind::Numeric,root:21,entries:4,distinct_values:4},
             IndexInfo{name:"ix_word".into(),column:2,columns:vec![2],predicate:None,included:vec![],unique:false,key_kind:IndexKeyKind::TextHash,root:22,entries:4,distinct_values:2},
         ]};

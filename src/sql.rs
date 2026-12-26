@@ -160,6 +160,8 @@ enum Stmt {
     CreatePartial(String,String,String,String,Literal,bool),
     CreateCovering(String,String,String,Vec<String>),
     CreateFullText(String,String,String),
+    RenameTable(String,String),
+    RenameColumn(String,String,String),
     DropIndex(String),
     RebuildIndex(String),
     Explain(Box<Stmt>),
@@ -349,6 +351,14 @@ impl Parser {
         if self.kw("explain"){
             if !matches!(self.peek(),Some(Tok::Word(w)) if w=="select"){return Err(Error::Invalid("EXPLAIN requires SELECT"));}
             return Ok(Stmt::Explain(Box::new(self.statement()?)));
+        }
+        if self.kw("alter"){
+            self.need("table")?;let table=self.ident()?;self.need("rename")?;
+            if self.kw("column"){
+                let old=self.ident()?;self.need("to")?;
+                return Ok(Stmt::RenameColumn(table,old,self.ident()?));
+            }
+            self.need("to")?;return Ok(Stmt::RenameTable(table,self.ident()?));
         }
         if self.kw("drop"){self.need("index")?;return Ok(Stmt::DropIndex(self.ident()?));}
         if self.kw("reindex"){return Ok(Stmt::RebuildIndex(self.ident()?));}
@@ -741,6 +751,8 @@ fn execute(
         Stmt::CreateComposite(name,table,cols,unique)=>{tx.create_composite_index(&name,&table,&cols,unique)?;out(Event::Affected(0))}
         Stmt::CreateIndex(name,table,col)=>{tx.create_index(&name,&table,&col)?;out(Event::Affected(0))}
         Stmt::CreateUnique(name,table,col)=>{tx.create_unique_index(&name,&table,&col)?;out(Event::Affected(0))}
+        Stmt::RenameTable(old,new)=>{tx.rename_table(&old,&new)?;out(Event::Affected(0))}
+        Stmt::RenameColumn(table,old,new)=>{tx.rename_column(&table,&old,&new)?;out(Event::Affected(0))}
         Stmt::DropIndex(name)=>{tx.drop_index(&name)?;out(Event::Affected(0))}
         Stmt::RebuildIndex(name)=>{tx.rebuild_index(&name)?;out(Event::Affected(0))}
         Stmt::Analytics(a)=>analytics::execute(tx,a,out),
