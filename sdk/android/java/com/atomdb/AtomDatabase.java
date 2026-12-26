@@ -1,6 +1,7 @@
 package com.atomdb;
 
 import java.math.BigInteger;
+import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -10,7 +11,7 @@ import java.nio.charset.StandardCharsets;
 
 /** Synchronous native ATOM DB embedded binding. Close explicitly. */
 public final class AtomDatabase implements AutoCloseable {
-    public static final int NULL=0, INTEGER=1, UNSIGNED=2, REAL=3, BOOLEAN=4, TEXT=5, BLOB=6, UUID=7;
+    public static final int NULL=0, INTEGER=1, UNSIGNED=2, REAL=3, BOOLEAN=4, TEXT=5, BLOB=6, UUID=7, DECIMAL=8;
     public static final int COLUMNS=1, ROW=2, AFFECTED=3, TRANSACTION=4;
     private static final BigInteger U64_MAX=BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
     static {
@@ -42,6 +43,23 @@ public final class AtomDatabase implements AutoCloseable {
         public static Value blob(byte[] b){return new Value(BLOB,0,0,b.clone());}
         public static Value uuid(byte[] b){if(b==null||b.length!=16)throw new IllegalArgumentException("UUID requires 16 bytes");return new Value(UUID,0,0,b.clone());}
         public byte[] asUuid(){if(tag!=UUID||bytes==null||bytes.length!=16)throw new IllegalStateException("not UUID");return bytes.clone();}
+        public static Value decimal(BigDecimal input){
+            BigDecimal d=input.stripTrailingZeros();
+            long digits=(long)d.precision()-Math.min(0,d.scale());
+            if(d.scale()>38||digits>38)throw new IllegalArgumentException("DECIMAL precision or scale exceeds 38");
+            if(d.scale()<0)d=d.setScale(0);
+            byte[] big=d.unscaledValue().toByteArray();
+            byte[] little=new byte[17];byte sign=(byte)(d.signum()<0?255:0);
+            java.util.Arrays.fill(little,0,16,sign);
+            for(int i=0;i<big.length;i++)little[i]=big[big.length-1-i];
+            little[16]=(byte)d.scale();return new Value(DECIMAL,0,0,little);
+        }
+        public BigDecimal asDecimal(){
+            if(tag!=DECIMAL||bytes==null||bytes.length!=17||Byte.toUnsignedInt(bytes[16])>38)throw new IllegalStateException("not DECIMAL");
+            byte[] big=new byte[16];for(int i=0;i<16;i++)big[i]=bytes[15-i];
+            return new BigDecimal(new BigInteger(big),Byte.toUnsignedInt(bytes[16]));
+        }
+
         public BigInteger asUnsigned(){if(tag!=UNSIGNED)throw new IllegalStateException("not unsigned");return unsignedBits(bits);}
         public String asText(){if(tag!=TEXT)throw new IllegalStateException("not text");return decode(bytes);}
     }

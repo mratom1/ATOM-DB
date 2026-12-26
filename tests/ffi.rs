@@ -118,3 +118,28 @@ fn uuid_extended_abi_exact_bytes_and_legacy_fail_closed(){
  let mut bad=u;bad.bytes=ptr::null();let q="INSERT INTO t VALUES(2,?)";assert_eq!(unsafe{atomdb_sql_v2(h,q.as_ptr(),q.len(),&bad,1,None,ptr::null_mut())},INVALID);
  let (mut tables,mut records)=(0,0);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!((tables,records),(1,1));assert_eq!(atomdb_close(h),OK);
 }
+
+#[test]
+fn decimal_type_capabilities_and_legacy_abi_stays_fail_closed(){
+ use atomdb::relational::Decimal;
+ unsafe extern "C" fn capture(user:*mut c_void,event:*const AtomEvent)->i32{
+  let e=unsafe{&*event};if e.kind==ROW{
+   let v=unsafe{&*e.values};assert_eq!(e.count,1);assert_eq!(v.tag,DECIMAL);assert_eq!(v.len,17);
+   let out=unsafe{&mut *(user as *mut Vec<Vec<u8>>)};out.push(unsafe{slice::from_raw_parts(v.bytes,v.len)}.to_vec());
+  }0
+ }
+ let d=tempfile::tempdir().unwrap();let p=d.path().join("decimal.atomdb");
+ let(rc,h)=open(p.to_str().unwrap(),CREATE|RELATIONAL,b"",b"");assert_eq!(rc,OK);
+ assert_eq!(sql(h,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,d DECIMAL)",&[],None,ptr::null_mut()),OK);
+ let value=Decimal::parse("12345678901234567890.123456789").unwrap();let mut param=val(DECIMAL);param.bytes=value.as_bytes().as_ptr();param.len=17;
+ let q="INSERT INTO t VALUES(1,?)";
+ assert_eq!(unsafe{atomdb_sql_v2(h,q.as_ptr(),q.len(),&param,1,None,ptr::null_mut())},INVALID);
+ assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),&param,1,SUPPORTED_TYPES,None,ptr::null_mut())},OK);
+ let mut out:Vec<Vec<u8>>=vec![];let user=&mut out as *mut _ as *mut c_void;let q="SELECT d FROM t";
+ assert_eq!(unsafe{atomdb_sql_v2(h,q.as_ptr(),q.len(),ptr::null(),0,Some(capture),user)},INVALID);assert!(out.is_empty());
+ assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),ptr::null(),0,SUPPORTED_TYPES,Some(capture),user)},OK);assert_eq!(out,vec![value.as_bytes().to_vec()]);
+ let q="INSERT INTO t VALUES(2,?)";let mut malformed=[0u8;17];malformed[16]=1;
+ for len in [16,17,18]{let mut bad=param;bad.bytes=malformed.as_ptr();bad.len=len;assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),&bad,1,SUPPORTED_TYPES,None,ptr::null_mut())},INVALID);}
+ assert_eq!(unsafe{atomdb_sql_with_types(h,q.as_ptr(),q.len(),&param,1,1<<63,None,ptr::null_mut())},INVALID);
+ let(mut tables,mut records)=(0,0);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!((tables,records),(1,1));assert_eq!(atomdb_close(h),OK);
+}

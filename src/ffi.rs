@@ -36,6 +36,11 @@ pub const BOOLEAN:u32=4;
 pub const TEXT:u32=5;
 pub const BLOB:u32=6;
 pub const UUID:u32=7;
+pub const DECIMAL:u32=8;
+pub const BASE_TYPES:u64=0x7f;
+pub const UUID_TYPES:u64=0xff;
+pub const SUPPORTED_TYPES:u64=0x1ff;
+fn allowed(mask:u64,tag:u32)->bool{1u64.checked_shl(tag).is_some_and(|bit|mask&bit!=0)}
 pub const COLUMNS:u32=1;
 pub const ROW:u32=2;
 pub const AFFECTED:u32=3;
@@ -71,6 +76,7 @@ impl AtomValue{
             Value::Text(s)=>Self::text(s),
             Value::Blob(b)=>Self::bytes(BLOB,b),
             Value::Uuid(b)=>Self::bytes(UUID,b),
+            Value::Decimal(d)=>Self::bytes(DECIMAL,d.as_bytes()),
         }
     }
 }
@@ -255,7 +261,7 @@ pub unsafe extern "C" fn atomdb_check(handle:u64,tables:*mut u64,records:*mut u6
         })
     })
 }
-unsafe fn convert_params(params:*const AtomValue,count:usize,extended:bool)->FResult<Vec<Value>>{
+unsafe fn convert_params(params:*const AtomValue,count:usize,mask:u64)->FResult<Vec<Value>>{
     if count>MAX_PARAMS||count>isize::MAX as usize/std::mem::size_of::<AtomValue>(){return Err(failure(INVALID,"too many SQL bindings"));}
     if count==0{return Ok(Vec::new());}
     if params.is_null(){return Err(failure(INVALID,"null SQL bindings"));}
@@ -263,7 +269,8 @@ unsafe fn convert_params(params:*const AtomValue,count:usize,extended:bool)->FRe
     let mut total=0usize;let mut values=Vec::with_capacity(count);
     for v in input{
         if v.reserved!=0{return Err(failure(INVALID,"SQL value reserved field must be zero"));}
-        let n=if matches!(v.tag,TEXT|BLOB|UUID){v.len}else{8};
+        if !allowed(mask,v.tag){return Err(failure(INVALID,"SQL parameter type not negotiated"));}
+        let n=if matches!(v.tag,TEXT|BLOB|UUID|DECIMAL){v.len}else{8};
         total=total.checked_add(n).ok_or_else(||failure(INVALID,"SQL binding length overflow"))?;
         if total>MAX_VALUE{return Err(failure(INVALID,"SQL binding bytes exceed 16 MiB"));}
         values.push(match v.tag{
@@ -271,14 +278,15 @@ unsafe fn convert_params(params:*const AtomValue,count:usize,extended:bool)->FRe
             REAL if v.real.is_finite()=>Value::Real(v.real),BOOLEAN if v.unsigned<=1=>Value::Boolean(v.unsigned==1),
             TEXT=>Value::Text(unsafe{read_utf8(v.bytes,v.len,MAX_VALUE)?}.to_owned()),
             BLOB=>Value::Blob(unsafe{read_bytes(v.bytes,v.len,MAX_VALUE)?}.to_vec()),
-            UUID if extended&&v.len==16=>Value::Uuid(unsafe{read_bytes(v.bytes,v.len,16)?}.try_into().unwrap()),
+            UUID if v.len==16=>Value::Uuid(unsafe{read_bytes(v.bytes,v.len,16)?}.try_into().unwrap()),
+            DECIMAL if v.len==17=>Value::Decimal(crate::relational::Decimal::from_bytes(unsafe{read_bytes(v.bytes,v.len,17)?}.try_into().unwrap())?),
             _=>return Err(failure(INVALID,"invalid SQL value tag or scalar")),
         });
     }
     Ok(values)
 }
-fn deliver_sql(callback:SqlCallback,user:*mut c_void,event:Event,cancelled:&mut bool,extended:bool)->crate::Result<()>{
-    if !extended&&matches!(&event,Event::Row(row) if row.iter().any(|v|matches!(v,Value::Uuid(_)))){return Err(Error::Invalid("UUID result requires atomdb_sql_v2"));}
+fn deliver_sql(callback:SqlCallback,user:*mut c_void,event:Event,cancelled:&mut bool,mask:u64)->crate::Result<()>{
+    if matches!(&event,Event::Row(row) if row.iter().any(|v|!allowed(mask,AtomValue::from_value(v).tag))){return Err(Error::Invalid("SQL result type not negotiated"));}
     let Some(cb)=callback else{return Ok(());};
     let kind;let affected;
     let mut values=Vec::new();
@@ -303,23 +311,31 @@ fn deliver_sql(callback:SqlCallback,user:*mut c_void,event:Event,cancelled:&mut 
 pub unsafe extern "C" fn atomdb_sql(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     callback:SqlCallback,user:*mut c_void
-)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,false)}}
+)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,BASE_TYPES)}}
 /// Same struct layout as ABI v1, with explicitly opted-in extended typed values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn atomdb_sql_v2(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     callback:SqlCallback,user:*mut c_void
-)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,true)}}
+)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,UUID_TYPES)}}
+/// Explicit type capability negotiation: bit N accepts tag N. Old entry
+/// points remain fixed to their historical supported type masks.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_sql_with_types(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    accepted_type_mask:u64,callback:SqlCallback,user:*mut c_void
+)->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,accepted_type_mask)}}
 unsafe fn sql_impl(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
-    callback:SqlCallback,user:*mut c_void,extended:bool
+    callback:SqlCallback,user:*mut c_void,mask:u64
 )->i32{
     boundary(||{
         let sql_text=unsafe{read_utf8(sql_text,sql_len,MAX_SQL)?};
-        let values=unsafe{convert_params(params,param_count,extended)?};
+        if mask&BASE_TYPES!=BASE_TYPES||mask&!SUPPORTED_TYPES!=0{return Err(failure(INVALID,"unsupported type capability mask"));}
+        let values=unsafe{convert_params(params,param_count,mask)?};
         with_rel(handle,|db|{
             let mut cancelled=false;
-            let out=|event|deliver_sql(callback,user,event,&mut cancelled,extended);
+            let out=|event|deliver_sql(callback,user,event,&mut cancelled,mask);
             let result=if param_count==0{sql::execute_script(db,sql_text,out)}else{sql::execute_prepared(db,sql_text,&values,out)};
             if cancelled{return Err(failure(CANCELLED,"SQL callback cancelled; provisional transaction rolled back"));}
             result?;Ok(())

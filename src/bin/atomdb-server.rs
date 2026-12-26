@@ -79,6 +79,7 @@ fn main_run(a:&[String])->Result<()>{
                         "real"=>Value::Real(x.parse().map_err(|_|Error::Invalid("invalid real"))?),
                         "bool"=>Value::Boolean(x.parse().map_err(|_|Error::Invalid("invalid bool"))?),
                         "uuid"=>Value::Uuid(atomdb::relational::parse_uuid(x)?),
+                        "decimal"=>Value::Decimal(atomdb::relational::Decimal::parse(x)?),
                         "text-file"|"blob-file"=>{
                             let b=read_bounded(x,(16*1024*1024usize).saturating_sub(budget))?;
                             budget+=b.len();
@@ -119,7 +120,7 @@ fn main_run(a:&[String])->Result<()>{
             }
             require_reply(client.quit()?)?;
         }
-        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access."),
+        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access."),
         _=>return Err(Error::Invalid("unknown server command")),
     }
     Ok(())

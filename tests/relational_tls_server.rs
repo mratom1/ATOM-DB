@@ -291,3 +291,17 @@ fn actual_tls_uuid_typed_bind_roundtrip_and_acl(){
  assert_eq!(execute(&mut reader,"SELECT id FROM public_data WHERE uid=?",&[val]).0,server::OK);
  drop(reader);drop(writer);f.shutdown();
 }
+
+#[test]
+fn actual_tls_decimal_exact_value_and_hash_route(){
+ use atomdb::relational::Decimal;
+ let mut f=Fixture::new();
+ f.db.sql("ALTER TABLE public_data ADD COLUMN money DECIMAL; CREATE INDEX ix_money ON public_data(money);",|_|Ok(())).unwrap();
+ let mut writer=f.client("writer",WRITE);let mut reader=f.client("reader",READ);
+ let val=Value::Decimal(Decimal::parse("12345678901234567890.123456789").unwrap());
+ assert_eq!(execute(&mut writer,"UPDATE public_data SET money=? WHERE id=0",&[val.clone()]).0,server::OK);
+ let(status,ev)=execute(&mut reader,"SELECT money FROM public_data WHERE money=?",&[val.clone()]);assert_eq!(status,server::OK);assert_eq!(ev.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![val]);
+ invalid(&mut writer,"UPDATE public_data SET money=? WHERE id=0",&[Value::Real(1.0)]);
+ denied(&mut reader,"SELECT money FROM private_data",&[]);
+ drop(reader);drop(writer);f.shutdown();
+}

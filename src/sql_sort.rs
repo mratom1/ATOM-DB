@@ -46,7 +46,7 @@ fn check(q:&SortQuery,s:&Schema)->Result<Checked>{
     }else{Order{key:None,descending:false}};
     Ok(Checked{indices,names,order})
 }
-fn value_payload(v:&Value)->usize{match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,_=>0}}
+fn value_payload(v:&Value)->usize{match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>0}}
 fn row_cost(values:&[Value])->Result<usize>{
     values.iter().try_fold(128usize,|n,v|n.checked_add(64).and_then(|x|x.checked_add(value_payload(v))).ok_or(Error::Invalid("sort row size overflow")))
 }
@@ -75,6 +75,7 @@ fn pack(row:&SortRow)->Result<Zeroizing<Vec<u8>>>{
             Value::Text(s)=>{b.push(5);field(&mut b,s.as_bytes())?;},
             Value::Blob(s)=>{b.push(6);field(&mut b,s)?;},
             Value::Uuid(s)=>{b.push(7);b.extend_from_slice(s);},
+            Value::Decimal(s)=>{b.push(8);b.extend_from_slice(s.as_bytes());},
         }
     }
     if b.len()>ROW_BYTES{return Err(Error::Invalid("encoded sort row too large"));}
@@ -102,6 +103,7 @@ fn unpack(mut b:&[u8])->Result<SortRow>{
                 if ty==5{Value::Text(std::str::from_utf8(raw).map_err(|_|Error::Corrupt("sort UTF8"))?.to_owned())}else{Value::Blob(raw.to_vec())}
             },
             7=>Value::Uuid(take(&mut b,16)?.try_into().unwrap()),
+            8=>Value::Decimal(crate::relational::Decimal::from_bytes(take(&mut b,17)?.try_into().unwrap()).map_err(|_|Error::Corrupt("invalid sort decimal"))?),
             _=>return Err(Error::Corrupt("sort value type")),
         };values.push(v);
     }
@@ -384,7 +386,7 @@ mod tests{
     }
     #[test]
     fn typed_sort_codec_exact_and_mutated_frames_bounded(){
-        let row=SortRow{id:u64::MAX,values:vec![Value::Null,Value::Integer(-99),Value::Unsigned(u64::MAX),Value::Real(2.5),Value::Boolean(true),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255]),Value::Uuid([0xfe;16])]};
+        let row=SortRow{id:u64::MAX,values:vec![Value::Null,Value::Integer(-99),Value::Unsigned(u64::MAX),Value::Real(2.5),Value::Boolean(true),Value::Text("မြန်မာ😀".into()),Value::Blob(vec![0,255]),Value::Uuid([0xfe;16]),Value::Decimal(crate::relational::Decimal::parse("123456789.0123456789").unwrap())]};
         let packed=pack(&row).unwrap();assert_eq!(unpack(&packed).unwrap(),row);
         use crate::fuzz_regression::{Rng,mutate};
         let mut rng=Rng(0x12edb192fcad1234);let mut valid=0;

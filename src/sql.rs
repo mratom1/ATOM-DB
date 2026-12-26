@@ -125,6 +125,7 @@ impl Literal {
             }
             (Self::Text(s), Type::Text) => Ok(Value::Text(s.clone())),
             (Self::Text(s), Type::Uuid) => Ok(Value::Uuid(crate::relational::parse_uuid(s)?)),
+            (Self::Num(s)|Self::Text(s), Type::Decimal) => Ok(Value::Decimal(crate::relational::Decimal::parse(s)?)),
             (Self::Bool(b), Type::Boolean) => Ok(Value::Boolean(*b)),
             (Self::Blob(b), Type::Blob) => Ok(Value::Blob(b.clone())),
             (Self::Bound(Value::Null), _) => Ok(Value::Null),
@@ -135,6 +136,7 @@ impl Literal {
             (Self::Bound(Value::Text(v)), Type::Text) => Ok(Value::Text(v.clone())),
             (Self::Bound(Value::Blob(v)), Type::Blob) => Ok(Value::Blob(v.clone())),
             (Self::Bound(Value::Uuid(v)), Type::Uuid) => Ok(Value::Uuid(*v)),
+            (Self::Bound(Value::Decimal(v)), Type::Decimal)=>Ok(Value::Decimal(*v)),
             _ => Err(Error::Invalid("SQL literal type mismatch")),
         }
     }
@@ -362,7 +364,7 @@ impl Parser {
                 self.kw("column");let name=self.ident()?;
                 let ty=match self.ident()?.as_str(){
                     "int"|"integer"=>Type::Integer,"unsigned"=>Type::Unsigned,"real"=>Type::Real,
-                    "bool"|"boolean"=>Type::Boolean,"text"=>Type::Text,"blob"=>Type::Blob,"uuid"=>Type::Uuid,
+                    "bool"|"boolean"=>Type::Boolean,"text"=>Type::Text,"blob"=>Type::Blob,"uuid"=>Type::Uuid,"decimal"=>Type::Decimal,
                     _=>return Err(Error::Invalid("unsupported column type")),
                 };
                 let mut nullable=true;let mut seen_null=false;let mut default=None;let mut checks=Vec::new();
@@ -448,6 +450,7 @@ impl Parser {
                     "text" => Type::Text,
                     "blob" => Type::Blob,
                     "uuid" => Type::Uuid,
+                    "decimal" => Type::Decimal,
                     _ => return Err(Error::Invalid("unsupported column type")),
                 };
                 if columns.len()>=256{return Err(Error::Invalid("column count limit"));}
@@ -608,6 +611,9 @@ fn predicate_ref(schema:&Schema,row:&Row,filter:Option<&Filter>)->Result<bool>{
                 let i=schema.column_index(c)?;let ty=schema.columns[i].data_type;
                 let v=l.typed(ty)?;
                 if matches!(row.values[i],Value::Null)||matches!(v,Value::Null){return Ok(false);}
+                if let (Value::Decimal(a),Value::Decimal(b))=(&row.values[i],&v){
+                    let ord=a.cmp(b);return Ok(match op{Comparison::Lt=>ord.is_lt(),Comparison::Le=>!ord.is_gt(),Comparison::Gt=>ord.is_gt(),Comparison::Ge=>!ord.is_lt()});
+                }
                 (crate::relational::encode_index_bound(&row.values[i],ty)?,crate::relational::encode_index_bound(&v,ty)?)
             };
             Ok(match op{Comparison::Lt=>a<b,Comparison::Le=>a<=b,Comparison::Gt=>a>b,Comparison::Ge=>a>=b})
@@ -650,7 +656,7 @@ fn validate_filter_ref(schema:&Schema,f:Option<&Filter>)->Result<()>{
         Some(Filter::Range(c,l,_))=>{
             if c=="id"{l.id()?;}else{
                 let i=schema.column_index(c)?;let ty=schema.columns[i].data_type;
-                if !matches!(ty,Type::Integer|Type::Unsigned){return Err(Error::Invalid("range requires numeric INTEGER/UNSIGNED"));}
+                if !matches!(ty,Type::Integer|Type::Unsigned|Type::Decimal){return Err(Error::Invalid("range requires INTEGER/UNSIGNED/DECIMAL"));}
                 l.typed(ty)?;
             }
             Ok(())
@@ -751,7 +757,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
         }
         Some(Filter::Range(c,l,op)) if c!="id"&&(!order_by_id||count)=>{
             let idx=t.schema.column_index(c)?;
-            if let Some(i)=t.indexes.iter().find(|i|i.key_kind!=crate::relational::IndexKeyKind::FullTextHash&&i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1&&i.column as usize==idx){
+            if let Some(i)=t.indexes.iter().find(|i|i.key_kind==crate::relational::IndexKeyKind::Numeric&&i.predicate.is_none()&&i.included.is_empty()&&i.columns.len()==1&&i.column as usize==idx){
                 let v=l.typed(t.schema.columns[idx].data_type)?;
                 let range=if matches!(v,Value::Null){None}else{
                     let k=crate::relational::encode_index_bound(&v,t.schema.columns[idx].data_type)?;
@@ -765,7 +771,7 @@ fn choose_plan(t:&crate::relational::TableInfo,filter:&Option<Filter>,count:bool
     }
 }
 fn plan_label(p:&Plan)->String{
-    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,values)=>if values.len()==1{format!("UUID HASH B+ EQUALITY LOOKUP {n}")}else{format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}")},Plan::PartialEq(n,_,unique)=>format!("PARTIAL {} B+ EQUALITY LOOKUP {n}",if *unique{"UNIQUE"}else{"POSTING"}),Plan::FullTextEq(n,_,_)=>format!("FULLTEXT TOKEN HASH B+ POSTING LOOKUP {n}")}
+    match p{Plan::Scan=>"TABLE SCAN".into(),Plan::MetadataCount=>"CATALOG ROW COUNT".into(),Plan::Primary(_)=>"PRIMARY B+ TREE LOOKUP".into(),Plan::UniqueEq(n,_,_)=>format!("UNIQUE B+ TREE LOOKUP {n}"),Plan::UniqueRange(n,_,_)=>format!("UNIQUE B+ TREE RANGE {n}"),Plan::PostingEq(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE LOOKUP {n}"),Plan::PostingRange(n,_,_)=>format!("NONUNIQUE B+ POSTING TREE RANGE {n}"),Plan::TextEq(n,_,_)=>format!("TEXT HASH B+ EQUALITY LOOKUP {n}"),Plan::CompositeEq(n,values)=>if values.len()==1{match &values[0]{Value::Uuid(_)=>format!("UUID HASH B+ EQUALITY LOOKUP {n}"),Value::Decimal(_)=>format!("DECIMAL HASH B+ EQUALITY LOOKUP {n}"),_=>format!("TYPED HASH B+ EQUALITY LOOKUP {n}")}}else{format!("COMPOSITE HASH B+ EQUALITY LOOKUP {n}")},Plan::PartialEq(n,_,unique)=>format!("PARTIAL {} B+ EQUALITY LOOKUP {n}",if *unique{"UNIQUE"}else{"POSTING"}),Plan::FullTextEq(n,_,_)=>format!("FULLTEXT TOKEN HASH B+ POSTING LOOKUP {n}")}
 }
 fn execute(
     tx: &mut RelTx<'_>,
@@ -1029,6 +1035,7 @@ impl PreparedStatement {
                 Value::Text(s) => s.len(),
                 Value::Blob(b) => b.len(),
                 Value::Uuid(_) => 16,
+                Value::Decimal(_) => 17,
                 Value::Real(n) if !n.is_finite() => {
                     return Err(Error::Invalid("nonfinite real parameter"));
                 }

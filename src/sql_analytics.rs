@@ -49,8 +49,8 @@ fn check(a:&Analytics,schema:&Schema)->Result<Checked>{
                     Aggregate::Count=>Type::Unsigned,
                     Aggregate::Sum|Aggregate::Avg=>{
                         let t=col.ok_or(Error::Invalid("aggregate column required"))?.ty;
-                        if !matches!(t,Type::Integer|Type::Unsigned|Type::Real){return Err(Error::Invalid("SUM/AVG requires numeric column"));}
-                        if *fun==Aggregate::Avg{Type::Real}else{t}
+                        if !matches!(t,Type::Integer|Type::Unsigned|Type::Real|Type::Decimal){return Err(Error::Invalid("SUM/AVG requires numeric column"));}
+                        if *fun==Aggregate::Avg&&t!=Type::Decimal{Type::Real}else{t}
                     },
                     _=>col.ok_or(Error::Invalid("aggregate column required"))?.ty,
                 };
@@ -68,7 +68,7 @@ fn check(a:&Analytics,schema:&Schema)->Result<Checked>{
     }else{None};
     Ok(Checked{group,specs,outputs,names,having,descending:a.order.as_ref().is_some_and(|x|x.1)})
 }
-fn tag(v:&Value)->u8{match v{Value::Null=>0,Value::Integer(_)=>1,Value::Unsigned(_)=>2,Value::Real(_)=>3,Value::Boolean(_)=>4,Value::Text(_)=>5,Value::Blob(_)=>6,Value::Uuid(_)=>7}}
+fn tag(v:&Value)->u8{match v{Value::Null=>0,Value::Integer(_)=>1,Value::Unsigned(_)=>2,Value::Real(_)=>3,Value::Boolean(_)=>4,Value::Text(_)=>5,Value::Blob(_)=>6,Value::Uuid(_)=>7,Value::Decimal(_)=>8}}
 pub(super) fn cmp(a:&Value,b:&Value)->Ordering{
     match (a,b){
         (Value::Integer(a),Value::Integer(b))=>a.cmp(b),
@@ -78,6 +78,7 @@ pub(super) fn cmp(a:&Value,b:&Value)->Ordering{
         (Value::Text(a),Value::Text(b))=>a.cmp(b),
         (Value::Blob(a),Value::Blob(b))=>a.cmp(b),
         (Value::Uuid(a),Value::Uuid(b))=>a.cmp(b),
+        (Value::Decimal(a),Value::Decimal(b))=>a.cmp(b),
         _=>tag(a).cmp(&tag(b)),
     }
 }
@@ -86,7 +87,7 @@ impl PartialEq for Key{fn eq(&self,o:&Self)->bool{cmp(&self.0,&o.0)==Ordering::E
 impl Eq for Key{}
 impl PartialOrd for Key{fn partial_cmp(&self,o:&Self)->Option<Ordering>{Some(self.cmp(o))}}
 impl Ord for Key{fn cmp(&self,o:&Self)->Ordering{cmp(&self.0,&o.0)}}
-fn payload(v:&Value)->usize{match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,_=>0}}
+fn payload(v:&Value)->usize{match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>0}}
 fn charge(bytes:&mut usize,n:usize)->Result<()>{
     *bytes=bytes.checked_add(n).ok_or(Error::Invalid("aggregation memory overflow"))?;
     if *bytes>MAX_STATE_BYTES{return Err(Error::Invalid("aggregation memory budget exceeded"));}Ok(())
@@ -95,7 +96,7 @@ fn bounded_value(v:&Value)->Result<usize>{
     let n=payload(v);if n>MAX_STATE_VALUE{return Err(Error::Invalid("aggregation state value exceeds 1 MiB"));}Ok(n)
 }
 #[derive(Default)]
-struct State{count:u64,signed:i128,unsigned:u128,real:f64,extreme:Option<Value>}
+struct State{count:u64,signed:i128,unsigned:u128,real:f64,extreme:Option<Value>,decimal:Option<Box<crate::relational::DecimalAccumulator>>}
 impl State{
     fn update(&mut self,spec:Spec,row:&Row,id:&Value,bytes:&mut usize)->Result<()>{
         let v=spec.col.map(|c|c.value(row,id));
@@ -107,6 +108,13 @@ impl State{
                 Value::Integer(x)=>self.signed=self.signed.checked_add(i128::from(*x)).ok_or(Error::Invalid("aggregate integer overflow"))?,
                 Value::Unsigned(x)=>self.unsigned=self.unsigned.checked_add(u128::from(*x)).ok_or(Error::Invalid("aggregate unsigned overflow"))?,
                 Value::Real(x)=>{self.real+=x;if !self.real.is_finite(){return Err(Error::Invalid("aggregate real overflow"));}},
+                Value::Decimal(x)=>{
+                    if self.decimal.is_none(){
+                        charge(bytes,std::mem::size_of::<crate::relational::DecimalAccumulator>()+32)?;
+                        self.decimal=Some(Box::new(crate::relational::DecimalAccumulator::default()));
+                    }
+                    self.decimal.as_mut().unwrap().push(*x)?;
+                },
                 _=>return Err(Error::Corrupt("non-numeric aggregate input")),
             },
             Aggregate::Min|Aggregate::Max=>{
@@ -129,9 +137,11 @@ impl State{
                 Type::Integer=>Ok(Value::Integer(i64::try_from(self.signed).map_err(|_|Error::Invalid("SUM exceeds signed 64-bit result"))?)),
                 Type::Unsigned=>Ok(Value::Unsigned(u64::try_from(self.unsigned).map_err(|_|Error::Invalid("SUM exceeds unsigned 64-bit result"))?)),
                 Type::Real=>Ok(Value::Real(self.real)),
+                Type::Decimal=>Ok(Value::Decimal(self.decimal.as_ref().ok_or(Error::Corrupt("missing decimal SUM"))?.sum()?)),
                 _=>Err(Error::Corrupt("invalid SUM type")),
             },
             Aggregate::Avg=>{
+                if spec.ty==Type::Decimal{return Ok(Value::Decimal(self.decimal.as_ref().ok_or(Error::Corrupt("missing decimal AVG"))?.avg(self.count)?));}
                 let total=match spec.col.unwrap().ty{Type::Integer=>self.signed as f64,Type::Unsigned=>self.unsigned as f64,Type::Real=>self.real,_=>return Err(Error::Corrupt("invalid AVG type"))};
                 Ok(Value::Real(total/self.count as f64))
             },
@@ -142,7 +152,7 @@ impl State{
 }
 fn state_new(n:usize,bytes:&mut usize,key:usize)->Result<Vec<State>>{
     // Conservative per entry BTree and vector allocator overhead, plus exact variable payload.
-    charge(bytes,512+n.checked_mul(128).ok_or(Error::Invalid("aggregation memory overflow"))?+key)?;
+    charge(bytes,512+n.checked_mul(128usize.max(std::mem::size_of::<State>()+32)).ok_or(Error::Invalid("aggregation memory overflow"))?+key)?;
     Ok((0..n).map(|_|State::default()).collect())
 }
 fn have(row:&[Value],c:&Checked)->bool{

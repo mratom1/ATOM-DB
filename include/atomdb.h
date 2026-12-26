@@ -14,7 +14,7 @@ enum atomdb_status { ATOMDB_OK=0, ATOMDB_NOT_FOUND=1, ATOMDB_INVALID=2,
  ATOMDB_PANIC=7, ATOMDB_CANCELLED=8, ATOMDB_POISONED=9 };
 enum atomdb_open_flags { ATOMDB_CREATE=1, ATOMDB_RELATIONAL=2, ATOMDB_ENCRYPTED=4 };
 enum atomdb_tag { ATOMDB_NULL=0, ATOMDB_INTEGER=1, ATOMDB_UNSIGNED=2,
- ATOMDB_REAL=3, ATOMDB_BOOLEAN=4, ATOMDB_TEXT=5, ATOMDB_BLOB=6, ATOMDB_UUID=7 };
+ ATOMDB_REAL=3, ATOMDB_BOOLEAN=4, ATOMDB_TEXT=5, ATOMDB_BLOB=6, ATOMDB_UUID=7, ATOMDB_DECIMAL=8 };
 enum atomdb_event_kind { ATOMDB_COLUMNS=1, ATOMDB_ROW=2, ATOMDB_AFFECTED=3, ATOMDB_TRANSACTION=4 };
 typedef uint64_t atomdb_handle;
 typedef struct atomdb_value {
@@ -59,6 +59,15 @@ int32_t atomdb_sql(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
  * Legacy atomdb_sql refuses UUID parameters and row results. */
 int32_t atomdb_sql_v2(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
  const atomdb_value *params,size_t param_count,atomdb_sql_callback callback,void *user);
+/* Opt in to known typed values; bit N accepts value tag N. Base bits 0..6
+ * mandatory. UUID 16 bytes; DECIMAL 17 canonical little-endian coefficient
+ * and scale bytes. Legacy entries remain fixed masks 0x7f / 0xff. */
+#define ATOMDB_BASE_TYPES UINT64_C(0x7f)
+#define ATOMDB_UUID_TYPES UINT64_C(0xff)
+#define ATOMDB_DECIMAL_TYPES UINT64_C(0x1ff)
+int32_t atomdb_sql_with_types(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
+ const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,
+ atomdb_sql_callback callback,void *user);
 #ifdef __cplusplus
 }
 #endif

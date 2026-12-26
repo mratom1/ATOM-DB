@@ -16,7 +16,8 @@ const int _null = 0,
     _boolean = 4,
     _text = 5,
     _blob = 6,
-    _uuid = 7;
+    _uuid = 7,
+    _decimal = 8;
 
 final class AtomUuid {
   final Uint8List _value;
@@ -42,6 +43,50 @@ final class AtomUuid {
     for (var i=0;i<16;i++) { if (i==4||i==6||i==8||i==10) s.write('-'); s.write(_value[i].toRadixString(16).padLeft(2,'0')); }
     return s.toString();
   }
+}
+
+/// Exact signed coefficient and normalized decimal scale, never a double.
+final class AtomDecimal {
+  final Uint8List _wire;
+  AtomDecimal._(this._wire);
+  factory AtomDecimal(BigInt coefficient,int scale) {
+    if (scale<0||scale>38) throw ArgumentError('DECIMAL scale 0..38');
+    final ten=BigInt.from(10);
+    while(scale>0 && coefficient.remainder(ten)==BigInt.zero){coefficient=coefficient~/ten;scale--;}
+    if(coefficient.abs()>=ten.pow(38))throw ArgumentError('DECIMAL precision exceeds 38');
+    final wire=Uint8List(17);
+    var bits=coefficient< BigInt.zero?coefficient+(BigInt.one<<128):coefficient;
+    for(var i=0;i<16;i++){wire[i]=(bits&BigInt.from(255)).toInt();bits >>= 8;}
+    wire[16]=scale;return AtomDecimal._(wire);
+  }
+  factory AtomDecimal.fromWire(List<int> wire) {
+    if(wire.length!=17||wire.any((v)=>v<0||v>255))throw ArgumentError('DECIMAL requires 17 bytes');
+    var n=BigInt.zero;
+    for(var i=15;i>=0;i--){n=(n<<8)|BigInt.from(wire[i]);}
+    if((wire[15]&128)!=0)n-=BigInt.one<<128;
+    final value=AtomDecimal(n,wire[16]);
+    for(var i=0;i<17;i++){if(value._wire[i]!=wire[i])throw ArgumentError('noncanonical DECIMAL');}
+    return value;
+  }
+  Uint8List get bytes=>Uint8List.fromList(_wire);
+  int get scale=>_wire[16];
+  BigInt get coefficient {
+    var n=BigInt.zero;for(var i=15;i>=0;i--){n=(n<<8)|BigInt.from(_wire[i]);}
+    return (_wire[15]&128)!=0?n-(BigInt.one<<128):n;
+  }
+  @override
+  String toString(){
+    final n=coefficient;
+    final sign=n<BigInt.zero?'-':'';
+    final digits=n.abs().toString().padLeft(scale+1,'0');
+    if(scale==0)return '$sign$digits';
+    final at=digits.length-scale;
+    return '$sign${digits.substring(0,at)}.${digits.substring(at)}';
+  }
+  @override
+  bool operator ==(Object other)=>other is AtomDecimal && coefficient==other.coefficient && scale==other.scale;
+  @override
+  int get hashCode=>Object.hash(coefficient,scale);
 }
 
 final BigInt _two64 = BigInt.one << 64;
@@ -195,6 +240,7 @@ final class AtomDbLibrary {
           Size,
           Pointer<_Value>,
           Size,
+          Uint64,
           Pointer<NativeFunction<_SqlCb>>,
           Pointer<Void>,
         ),
@@ -204,10 +250,11 @@ final class AtomDbLibrary {
           int,
           Pointer<_Value>,
           int,
+          int,
           Pointer<NativeFunction<_SqlCb>>,
           Pointer<Void>,
         )
-      >('atomdb_sql_v2') {
+      >('atomdb_sql_with_types') {
     final actual = _version();
     if (actual != atomdbAbi) throw StateError('Unsupported native ABI $actual');
   }
@@ -259,6 +306,7 @@ final class AtomDbLibrary {
     Pointer<Uint8>,
     int,
     Pointer<_Value>,
+    int,
     int,
     Pointer<NativeFunction<_SqlCb>>,
     Pointer<Void>,
@@ -523,6 +571,9 @@ final class AtomDatabase {
         } else if (value is String) {
           a.tag = _text;
           data = utf8.encode(value);
+        } else if (value is AtomDecimal) {
+          a.tag = _decimal;
+          data = value.bytes;
         } else if (value is AtomUuid) {
           a.tag = _uuid;
           data = value.bytes;
@@ -562,6 +613,7 @@ final class AtomDatabase {
                 _text => utf8.decode(_bytes(v.bytes, v.len)),
                 _blob => _bytes(v.bytes, v.len),
                 _uuid => AtomUuid(_bytes(v.bytes, v.len)),
+                _decimal => AtomDecimal.fromWire(_bytes(v.bytes, v.len)),
                 _ => throw StateError('unknown native value tag'),
               });
             }
@@ -587,6 +639,7 @@ final class AtomDatabase {
         text.length,
         args,
         params.length,
+        0x1ff,
         cb?.nativeFunction ?? nullptr,
         nullptr,
       );

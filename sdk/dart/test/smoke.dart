@@ -115,6 +115,13 @@ void main(List<String> args) {
     final uuidEvents=<AtomEvent>[];
     expect(db.sql('SELECT uid FROM terms',visit:(e){uuidEvents.add(e);return true;}),'uuid query');
     expect(uuidEvents.singleWhere((e)=>e.kind==AtomEventKind.row).values.single==uuid,'uuid bytes');
+    final decimal = AtomDecimal(BigInt.parse('12345678901234567890123456789'),9);
+    expect(db.sql('ALTER TABLE terms ADD COLUMN money DECIMAL'),'decimal column');
+    expect(db.sql('UPDATE terms SET money=? WHERE id=?',params:[decimal,AtomUnsigned(max)]),'decimal bind');
+    final decimalEvents=<AtomEvent>[];
+    expect(db.sql('SELECT money FROM terms',visit:(e){decimalEvents.add(e);return true;}),'decimal query');
+    expect(decimalEvents.singleWhere((e)=>e.kind==AtomEventKind.row).values.single==decimal,'decimal bytes');
+
 
     expect(
       events.last.kind == AtomEventKind.transaction &&

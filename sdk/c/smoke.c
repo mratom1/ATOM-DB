@@ -21,6 +21,13 @@ static int32_t uuid_cb(void *u,const atomdb_event *e){
  if(e->kind==ATOMDB_ROW){assert(e->count==1&&e->values[0].tag==ATOMDB_UUID&&e->values[0].len==16);assert(memcmp(e->values[0].bytes,uuid_fixture,16)==0);uuid_rows++;}
  return 0;
 }
+static unsigned decimal_rows;
+static const uint8_t decimal_fixture[17]={0x39,0x30,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2};
+static int32_t decimal_cb(void *u,const atomdb_event *e){
+ (void)u;
+ if(e->kind==ATOMDB_ROW){assert(e->count==1&&e->values[0].tag==ATOMDB_DECIMAL&&e->values[0].len==17);assert(memcmp(e->values[0].bytes,decimal_fixture,17)==0);decimal_rows++;}
+ return 0;
+}
 static int32_t cancel(void *u,const atomdb_event *e){(void)u;return e->kind==ATOMDB_AFFECTED;}
 static void ok(int32_t rc){if(rc){uint8_t buf[512];atomdb_last_error(buf,sizeof(buf));fprintf(stderr,"%d: %s\n",rc,buf);assert(!rc);}}
 int main(int argc,char **argv){
@@ -44,6 +51,12 @@ int main(int argc,char **argv){
  ok(atomdb_sql_v2(h,B("UPDATE words SET uid=? WHERE id=18446744073709551615"),&uv,1,NULL,NULL));
  assert(atomdb_sql(h,B("SELECT uid FROM words"),NULL,0,uuid_cb,NULL)==ATOMDB_INVALID);
  ok(atomdb_sql_v2(h,B("SELECT uid FROM words"),NULL,0,uuid_cb,NULL));assert(uuid_rows==1);
+ ok(atomdb_sql_with_types(h,B("ALTER TABLE words ADD COLUMN money DECIMAL"),NULL,0,ATOMDB_DECIMAL_TYPES,NULL,NULL));
+ atomdb_value dv={.tag=ATOMDB_DECIMAL,.bytes=decimal_fixture,.len=17};
+ assert(atomdb_sql_v2(h,B("UPDATE words SET money=? WHERE id=18446744073709551615"),&dv,1,NULL,NULL)==ATOMDB_INVALID);
+ ok(atomdb_sql_with_types(h,B("UPDATE words SET money=? WHERE id=18446744073709551615"),&dv,1,ATOMDB_DECIMAL_TYPES,NULL,NULL));
+ assert(atomdb_sql_v2(h,B("SELECT money FROM words"),NULL,0,decimal_cb,NULL)==ATOMDB_INVALID);
+ ok(atomdb_sql_with_types(h,B("SELECT money FROM words"),NULL,0,ATOMDB_DECIMAL_TYPES,decimal_cb,NULL));assert(decimal_rows==1);
  ok(atomdb_check(h,&t,&r)); assert(t==1&&r==1);ok(atomdb_close(h));
  puts("C ABI smoke passed");return 0;
 }

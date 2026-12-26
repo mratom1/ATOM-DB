@@ -65,6 +65,13 @@ public final class Smoke {
                 List<Event> uuids=new ArrayList<>();
                 expect(db.sql("SELECT uid FROM words",null,e->{uuids.add(e);return true;}),"uuid select");
                 expect(Arrays.equals(uuids.stream().filter(e->e.kind==ROW).findFirst().orElseThrow().values[0].asUuid(),uuid),"UUID bytes");
+                expect(db.sql("ALTER TABLE words ADD COLUMN money DECIMAL",null,null),"decimal column");
+                java.math.BigDecimal money=new java.math.BigDecimal("12345678901234567890.123456789");
+                expect(db.sql("UPDATE words SET money=? WHERE id=?",new Value[]{Value.decimal(money),Value.unsigned(max)},null),"decimal bind");
+                List<Event> decimals=new ArrayList<>();
+                expect(db.sql("SELECT money FROM words",null,e->{decimals.add(e);return true;}),"decimal select");
+                expect(decimals.stream().filter(e->e.kind==ROW).findFirst().orElseThrow().values[0].asDecimal().compareTo(money)==0,"decimal exact");
+
 
             }
             try(AtomDatabase db=AtomDatabase.open(rel,false,true,true,0,password,key)){

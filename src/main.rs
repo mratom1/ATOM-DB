@@ -371,6 +371,7 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
                                         .replace('\r', "\\r")
                                 )?,
                                 Value::Uuid(b)=>write!(out,"{}",atomdb::relational::format_uuid(&b))?,
+                                Value::Decimal(d)=>write!(out,"{d}")?,
                                 Value::Blob(b) => {
                                     write!(out, "0x")?;
                                     for x in b {
