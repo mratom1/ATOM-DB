@@ -1,0 +1,78 @@
+Combined E2E (exit 0)
+PASS: strict PQ live DEK cutover + authenticated durable AUTH3 live key revocation; exact data, old live session denied, old config startup denied, latest store/checkpoint restart and new account successful; four concurrently authenticated clients committed 200 exact rows across second rekey.
+PASS: managed native C ABI and Python fresh data-key rotation, stale epoch denial, exact u64/Unicode, old credential rejected and reopened.
+PASS: real strict PQ owner-auth remote session survives fresh DEK rotation, exact rows, source unchanged, stale epoch denied, old credential rejected on managed restart, new credential reopened.
+
+Language remote E2E (exit 0)
+Python remote: real hybrid TLS, ML-DSA login, CRUD, reader ACL, wrong key and read-only query gate passed
+=== RUN   TestRemoteStrictKeyLogin
+--- PASS: TestRemoteStrictKeyLogin (1.04s)
+PASS
+ok  	github.com/mratom1/ATOM-DB/sdk/go	1.055s
+Node remote: real hybrid TLS and ML-DSA key login, CRUD, reader ACL and native read-only gate passed
+C# remote: strict TLS ML-DSA owner/reader, native SQL, read-only gate and ACL verified
+HTTP backend: bearer gate, remote strict TLS key auth, real POST/GET/PATCH/DELETE verified
+
+Feature check (exit 0)
+    Checking atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 15.25s
+    Checking atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+warning: variable does not need to be mutable
+   --> src/bin/atomdb-server.rs:425:17
+    |
+425 |             let mut manager=if let Some(key)=managed_key{
+    |                 ----^^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` on by default
+
+warning: `atomdb` (bin "atomdb-server") generated 1 warning (run `cargo fix --bin "atomdb-server"` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.89s
+
+Coverage feedback (exit 0)
+   Compiling libc v0.2.192
+   Compiling cfg-if v1.0.5
+   Compiling version_check v0.9.5
+   Compiling typenum v1.20.1
+   Compiling subtle v2.6.1
+   Compiling zeroize v1.8.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling shlex v2.0.1
+   Compiling cpufeatures v0.2.17
+   Compiling rustix v1.1.7
+   Compiling getrandom v0.3.4
+   Compiling untrusted v0.9.0
+   Compiling rustls-pki-types v1.16.0
+   Compiling cc v1.16.0
+   Compiling rustls v0.23.49
+   Compiling base64ct v1.8.3
+   Compiling opaque-debug v0.3.1
+   Compiling generic-array v0.14.7
+   Compiling linux-raw-sys v0.12.1
+   Compiling once_cell v1.21.4
+   Compiling bitflags v2.13.2
+   Compiling fastrand v2.5.0
+   Compiling rustls-pemfile v2.2.0
+   Compiling inout v0.1.4
+   Compiling block-buffer v0.10.4
+   Compiling getrandom v0.2.16
+   Compiling rand_core v0.6.4
+   Compiling crypto-common v0.1.7
+   Compiling password-hash v0.5.0
+   Compiling universal-hash v0.5.1
+   Compiling digest v0.10.7
+   Compiling cipher v0.4.4
+   Compiling aead v0.5.2
+   Compiling poly1305 v0.8.0
+   Compiling ring v0.17.14
+   Compiling blake2 v0.10.6
+   Compiling chacha20 v0.9.1
+   Compiling argon2 v0.5.3
+   Compiling chacha20poly1305 v0.10.1
+   Compiling tempfile v3.20.0
+   Compiling rustls-webpki v0.103.17
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+   Compiling atomdb-coverage-fuzz v0.1.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB/fuzz)
+    Finished `release` profile [optimized + debuginfo] target(s) in 3m 09s
+seed=9f3ce1a7842bd650 iterations=50000 guards=27612 novel_edges=2448 retained_corpus=130 retained_bytes=1456657 modes=[7142, 7142, 7142, 7142, 7142, 7148, 7142] elapsed_s=54.721 crashes=0

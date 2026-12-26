@@ -230,7 +230,7 @@ pub struct RelJournalInspection{
 }
 #[derive(Clone,Copy,Debug)]
 pub struct RelJournalRecoveryReport{pub inspection:RelJournalInspection,pub copy:crate::compact::EncryptedCompactReport}
-fn selected_relational(source:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<(crate::relational::RelDb,RelJournalInspection)>{
+pub(crate) fn selected_relational(source:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<(crate::relational::RelDb,RelJournalInspection)>{
     let (db,report)=selected(source,password,key,crate::recovery::DatabaseMode::Relational)?;
     let mut rel=crate::relational::RelDb::from_db(db)?;
     let (tables,records)=rel.check()?;

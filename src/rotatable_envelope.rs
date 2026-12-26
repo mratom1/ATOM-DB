@@ -66,12 +66,16 @@ pub(crate) fn build_slot(index:u8,meta:SlotMeta,dek:&[u8;32],password:&[u8],key:
 }
 pub(crate) fn new_envelope(mode:u32,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<([u8;4096],SlotMeta,RotationState)>{
     let mut identity=[0;16];random(&mut identity)?;
+    new_envelope_identity(mode,ps,identity,0,password,key)
+}
+/// Internal-only fresh DEK generation preserving managed database identity.
+pub(crate) fn new_envelope_identity(mode:u32,ps:u32,identity:[u8;16],generation:u64,password:&[u8],key:Option<&[u8;32]>)->Result<([u8;4096],SlotMeta,RotationState)>{
     let mut dek=Zeroizing::new([0;32]);random(&mut *dek)?;
-    let meta=SlotMeta{mode,ps,identity,generation:0,key_file:key.is_some()};
+    let meta=SlotMeta{mode,ps,identity,generation,key_file:key.is_some()};
     let mut envelope=[0u8;4096];
     envelope[..SLOT_SIZE].copy_from_slice(&build_slot(0,meta,&*dek,password,key)?);
     envelope[SLOT_SIZE..].copy_from_slice(&build_slot(1,meta,&*dek,password,key)?);
-    Ok((envelope,meta,RotationState{dek,status:CredentialStatus{generation:0,redundant:true},active:1}))
+    Ok((envelope,meta,RotationState{dek,status:CredentialStatus{generation,redundant:true},active:1}))
 }
 fn verify_metadata(a:SlotMeta,b:SlotMeta)->Result<()>{
     if a.mode!=b.mode||a.ps!=b.ps||a.identity!=b.identity||

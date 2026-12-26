@@ -120,15 +120,18 @@ class Database(_Handle):
     def __init__(self,library,path,*,create=False,password=None,key=None,journaled=False):
         self._init(library);L=self.lib
         L.atomdb_open.argtypes=[c.c_char_p,c.c_size_t,c.c_uint32,c.c_uint32,c.c_char_p,c.c_size_t,c.c_char_p,c.c_size_t,c.POINTER(c.c_uint64)];L.atomdb_open.restype=c.c_int32
-        L.atomdb_check.argtypes=[c.c_uint64,c.POINTER(c.c_uint64),c.POINTER(c.c_uint64)];L.atomdb_check.restype=c.c_int32
-        L.atomdb_sql.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,Callback,c.c_void_p];L.atomdb_sql.restype=c.c_int32
-        L.atomdb_sql_read_only.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,c.c_uint64,Callback,c.c_void_p];L.atomdb_sql_read_only.restype=c.c_int32
+        self._bind_local_sql(L)
         p=str(Path(path).resolve()).encode("utf-8");pw=password or b"";k=key or b""
         if key is not None and (not password or len(k)!=32):raise AtomError("key file requires password and exact 32 bytes")
         flags=2|int(create)|(4 if password is not None else 0)|(8 if journaled else 0)
         if journaled and password is None:raise AtomError("journaled mode requires encryption")
         if password is not None and not pw:raise AtomError("empty encrypted database password")
         self._check(L.atomdb_open(p,len(p),flags,0,pw,len(pw),k,len(k),c.byref(self.handle)))
+    @staticmethod
+    def _bind_local_sql(L):
+        L.atomdb_check.argtypes=[c.c_uint64,c.POINTER(c.c_uint64),c.POINTER(c.c_uint64)];L.atomdb_check.restype=c.c_int32
+        L.atomdb_sql.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,Callback,c.c_void_p];L.atomdb_sql.restype=c.c_int32
+        L.atomdb_sql_read_only.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,c.c_uint64,Callback,c.c_void_p];L.atomdb_sql_read_only.restype=c.c_int32
     def check(self):
         self._enter()
         try:
@@ -140,6 +143,44 @@ class Database(_Handle):
     def each(self,sql,params,on_row,*,max_rows=None,max_bytes=None):
         # Embedded streaming; caller may return False to cancel.
         self._sql(sql,params,on_row,self.lib.atomdb_sql_read_only,(BASE_MASK,))
+
+class ManagedDatabase(Database):
+    """Unix-only authenticated managed journaled database with fresh-DEK cutover."""
+    def __init__(self,library,path,*,password,management_key,key=None,create=False,minimum_checkpoint=None,page_size=0):
+        self._init(library);L=self.lib
+        try:
+            L.atomdb_managed_capability.restype=c.c_uint32
+            if L.atomdb_managed_capability()!=1:raise AtomError("managed rotation not supported by this native platform")
+            L.atomdb_managed_open.argtypes=[c.c_char_p,c.c_size_t,c.c_uint32,c.c_uint32]+[c.c_char_p,c.c_size_t]*4+[c.POINTER(c.c_uint64)];L.atomdb_managed_open.restype=c.c_int32
+            L.atomdb_managed_checkpoint.argtypes=[c.c_uint64,c.POINTER(c.c_uint8),c.c_size_t];L.atomdb_managed_checkpoint.restype=c.c_int32
+            L.atomdb_managed_rotate.argtypes=[c.c_uint64,c.c_uint64,c.c_char_p,c.c_size_t,c.c_char_p,c.c_size_t,c.POINTER(c.c_uint64)];L.atomdb_managed_rotate.restype=c.c_int32
+            self._bind_local_sql(L)
+        except AttributeError as e:raise AtomError("native library lacks managed DB capability") from e
+        if not isinstance(password,bytes) or not password:raise AtomError("password must be nonempty bytes")
+        if not isinstance(management_key,bytes) or len(management_key)!=32:raise AtomError("management key must be 32 bytes")
+        k=key or b"";cp=minimum_checkpoint or b""
+        if key is not None and len(k)!=32:raise AtomError("database key must be 32 bytes")
+        if cp and (len(cp)!=24 or create):raise AtomError("invalid managed minimum checkpoint")
+        p=str(Path(path).resolve()).encode("utf-8")
+        self._check(L.atomdb_managed_open(p,len(p),int(create),page_size,password,len(password),k,len(k),management_key,len(management_key),cp,len(cp),c.byref(self.handle)))
+    def checkpoint(self):
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            out=(c.c_uint8*24)();self._check(self.lib.atomdb_managed_checkpoint(self.handle,out,24));return bytes(out)
+        finally:self._mutex.release()
+    def rotate_data_key(self,expected_epoch,password,*,key=None):
+        if not isinstance(password,bytes) or not password:raise AtomError("password must be nonempty bytes")
+        if not 0<=expected_epoch<2**64:raise AtomError("invalid expected managed epoch")
+        k=key or b""
+        if key is not None and len(k)!=32:raise AtomError("database key must be 32 bytes")
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            out=c.c_uint64()
+            self._check(self.lib.atomdb_managed_rotate(self.handle,expected_epoch,password,len(password),k,len(k),c.byref(out)))
+            return out.value
+        finally:self._mutex.release()
 
 class RemoteDatabase(_Handle):
     """Verified TLS native remote SQL; no private key goes over the network."""
@@ -183,3 +224,6 @@ def connect(path,*,library=None,**options):
     return Database(library,path,**options)
 def connect_remote(address,hostname,ca_file,username,password,*,library=None,**options):
     return RemoteDatabase(library,address,hostname,ca_file,username,password,**options)
+
+def connect_managed(path,*,library=None,**options):
+    return ManagedDatabase(library,path,**options)

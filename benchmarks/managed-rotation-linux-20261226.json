@@ -1,0 +1,13 @@
+{
+  "version": "0.4.0",
+  "workload": "managed relational, journaled encrypted 64-byte BLOB rows, independent fresh DEK, exact page comparison and exact row verification after restart",
+  "host": "shared Linux x86_64 Intel Xeon Platinum 8573C virtual host, ext4, 10,206,444 KiB visible RAM; concurrent builds/tests; no controlled cache/device parameters",
+  "rust": "1.90.0 release, server-pq, LTO false, codegen units 8",
+  "quiesced": true,
+  "results": [
+    {"records":100000,"exact_verified":100000,"committed_pages":2513,"source_physical_bytes":10406136,"new_physical_bytes":10406136,"insert_s":0.173325,"quiesced_rotation_s":2.263158,"reopen_s":0.831418,"post_reopen_exact_verify_s":0.220998,"wall_s":4.521,"peak_child_rss_kib":67208},
+    {"records":1000000,"exact_verified":1000000,"committed_pages":25102,"source_physical_bytes":103834240,"new_physical_bytes":103834240,"insert_s":2.430830,"quiesced_rotation_s":7.586679,"reopen_s":1.149680,"post_reopen_exact_verify_s":3.136518,"wall_s":15.789,"peak_child_rss_kib":67424},
+    {"records":10000000,"exact_verified":10000000,"committed_pages":250988,"source_physical_bytes":1038098736,"new_physical_bytes":1038098736,"insert_s":21.266035,"quiesced_rotation_s":42.181541,"reopen_s":0.813505,"post_reopen_exact_verify_s":20.349343,"wall_s":87.277,"peak_child_rss_kib":67424}
+  ],
+  "limits":"Peak child RSS cumulative maximum (not OS page cache); 100M/1B rekey not executed because retaining previous and new full-size files exceeds available disk; maintenance-window copy, not lock-free."
+}

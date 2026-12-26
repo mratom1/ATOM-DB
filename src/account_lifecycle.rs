@@ -1,5 +1,5 @@
-//! Offline, operator-authorized AUTH3 changes. The replacement store is
-//! staged using Users::save_new; never silently modify the running store.
+//! Operator-authorized AUTH3 changes. The replacement store is staged using
+//! Users::save_new; activation requires explicit restart or AccountReloadHandle.
 use super::{Users,Role,Result,Error,hash_password,parse_hash,kdf,table_name,username,MAX_USERS,LOGIN_KEY_BYTES};
 use super::User;
 use argon2::PasswordVerifier;
@@ -26,7 +26,7 @@ impl Users {
     // Canonical fingerprint of the configuration, independent of file order
     // and any runtime table-ID resolution. Changing any credential/ACL/role
     // invalidates all pending enrollment requests from the old store.
-    fn lifecycle_fingerprint(&self)->Result<[u8;32]> {
+    pub fn configuration_fingerprint(&self)->Result<[u8;32]> {
         self.validate_key_store(true)?;
         let id=self.db_identity.ok_or(Error::Invalid("strict AUTH3 store required"))?;
         let mut h=Context::new(&SHA256);
@@ -42,7 +42,7 @@ impl Users {
         Ok(h.finish().as_ref().try_into().unwrap())
     }
     fn lifecycle_prefix(&self,change:AccountKeyChange,name:&str,new_public:&[u8])->Result<Vec<u8>> {
-        let state=self.lifecycle_fingerprint()?;
+        let state=self.configuration_fingerprint()?;
         if !username(name)||new_public.len()!=LOGIN_KEY_BYTES||new_public.iter().all(|b|*b==0) {
             return Err(Error::Invalid("invalid lifecycle account or public key"));
         }
@@ -126,11 +126,11 @@ impl Users {
         self.users.insert(name.into(),User{role,phc,tables:acl,ids:BTreeSet::new(),signing_key:Some(new_public.to_vec())});
         Ok(())
     }
-    /// Revoke an account after a trusted offline operator decision. Its
-    /// credentials cease working when the fully stopped server starts with
-    /// this newly saved store. Never remove the last administrator.
+    /// Stage a revocation after a trusted offline operator decision.
+    /// Credentials cease working after explicit activation via the live
+    /// reload barrier or complete stop/restart. Never remove the last admin.
     pub fn revoke_account_key(&mut self,name:&str)->Result<()> {
-        self.lifecycle_fingerprint()?;
+        self.configuration_fingerprint()?;
         let user=self.users.get(name).ok_or(Error::NotFound)?;
         if self.users.len()==1||user.role==Role::Admin&&self.users.values().filter(|u|u.role==Role::Admin).count()==1{
             return Err(Error::Invalid("cannot revoke the last administrator or account"));

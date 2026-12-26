@@ -136,7 +136,7 @@ fn boundary(op:impl FnOnce()->FResult<()>)->i32{
 /// never dereferences caller-provided handle values. In-flight operations keep
 /// their Arc when close removes a token; concurrent use of the same handle
 /// is refused with BUSY, including callback re-entry.
-enum Database{Raw(Db),Rel(RelDb),#[cfg(feature="server")] Remote(crate::server::RelClient)}
+enum Database{Raw(Db),Rel(RelDb),#[cfg(unix)] Managed(crate::managed_rotation::ManagedRelDb),#[cfg(feature="server")] Remote(crate::server::RelClient)}
 type Shared=Arc<Mutex<Database>>;
 static REGISTRY:OnceLock<Mutex<BTreeMap<u64,Shared>>>=OnceLock::new();
 static NEXT:AtomicU64=AtomicU64::new(1);
@@ -159,7 +159,7 @@ fn with_raw<T>(handle:u64,op:impl FnOnce(&mut Db)->FResult<T>)->FResult<T>{
     with_db(handle,|db|match db{Database::Raw(d)=>op(d),_=>Err(failure(INVALID,"raw database handle required"))})
 }
 fn with_rel<T>(handle:u64,op:impl FnOnce(&mut RelDb)->FResult<T>)->FResult<T>{
-    with_db(handle,|db|match db{Database::Rel(d)=>op(d),_=>Err(failure(INVALID,"relational database handle required"))})
+    with_db(handle,|db|match db{Database::Rel(d)=>op(d),#[cfg(unix)] Database::Managed(m)=>m.shared().managed_access_fallible(op),_=>Err(failure(INVALID,"relational database handle required"))})
 }
 unsafe fn read_bytes<'a>(p:*const u8,n:usize,max:usize)->FResult<&'a [u8]>{
     if n>max||n>isize::MAX as usize{return Err(failure(INVALID,"input byte length exceeds bound"));}
@@ -225,6 +225,84 @@ pub unsafe extern "C" fn atomdb_open(
         Ok(())
     })
 }
+/// Managed Unix relational storage capability (1 supported, 0 unavailable).
+#[unsafe(no_mangle)]
+pub extern "C" fn atomdb_managed_capability()->u32{u32::from(cfg!(unix))}
+/// Open/create a journaled managed directory. Management key is distinct from
+/// data credentials; optional 24-byte independently trusted minimum checkpoint.
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_managed_open(
+    path:*const u8,path_len:usize,create:u32,page_size:u32,
+    password:*const u8,password_len:usize,key:*const u8,key_len:usize,
+    manager:*const u8,manager_len:usize,minimum:*const u8,minimum_len:usize,out:*mut u64
+)->i32{
+    boundary(||{
+        if out.is_null(){return Err(failure(INVALID,"null output handle"));}
+        unsafe{out.write(0);}
+        #[cfg(not(unix))]
+        {Err(failure(INVALID,"managed rotation requires Unix directory durability"))}
+        #[cfg(unix)]
+        {
+            let path=unsafe{read_utf8(path,path_len,MAX_PATH)?};
+            if path.is_empty()||path.contains('\0')||create>1||create==0&&page_size!=0{return Err(failure(INVALID,"invalid managed open arguments"));}
+            let pw=unsafe{read_bytes(password,password_len,1024)?};
+            let db_key=unsafe{read_bytes(key,key_len,32)?};
+            let db_key=if db_key.is_empty(){None}else{Some(<&[u8;32]>::try_from(db_key).map_err(|_|failure(INVALID,"database key length"))?)};
+            let manager=<&[u8;32]>::try_from(unsafe{read_bytes(manager,manager_len,32)?}).map_err(|_|failure(INVALID,"management key length"))?;
+            let minimum=unsafe{read_bytes(minimum,minimum_len,24)?};
+            let c=if minimum.is_empty(){None}else{
+                if minimum.len()!=24||create!=0{return Err(failure(INVALID,"invalid minimum managed checkpoint"));}
+                Some(crate::managed_rotation::ManagedCheckpoint::from_bytes(minimum)?)
+            };
+            let db=if create==1{crate::managed_rotation::ManagedRelDb::create(path,if page_size==0{4096}else{page_size},pw,db_key,manager)?}
+                else{crate::managed_rotation::ManagedRelDb::open_with_checkpoint(path,pw,db_key,manager,c)?};
+            let h=register(Database::Managed(db))?;unsafe{out.write(h);}Ok(())
+        }
+    })
+}
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_managed_checkpoint(handle:u64,out:*mut u8,out_len:usize)->i32{
+    boundary(||{
+        if out.is_null()||out_len!=24{return Err(failure(INVALID,"checkpoint output must be 24 bytes"));}
+        #[cfg(not(unix))]
+        {Err(failure(INVALID,"managed rotation requires Unix directory durability"))}
+        #[cfg(unix)]
+        with_db(handle,|db|{
+            let Database::Managed(m)=db else{return Err(failure(INVALID,"managed handle required"));};
+            m.shared().stats()?;let c=m.checkpoint();
+            unsafe{ptr::copy_nonoverlapping(c.to_bytes().as_ptr(),out,24);}
+            Ok(())
+        })
+    })
+}
+/// Fresh data key, quiesced authenticated generation cutover. Expected epoch
+/// makes uncertain caller retries explicit; failure can poison the active handle.
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_managed_rotate(handle:u64,expected_epoch:u64,
+    password:*const u8,password_len:usize,key:*const u8,key_len:usize,new_epoch:*mut u64)->i32{
+    boundary(||{
+        if new_epoch.is_null(){return Err(failure(INVALID,"null output epoch"));}
+        unsafe{new_epoch.write(0);}
+        #[cfg(not(unix))]
+        {Err(failure(INVALID,"managed rotation requires Unix directory durability"))}
+        #[cfg(unix)]
+        {
+            let pw=unsafe{read_bytes(password,password_len,1024)?};
+            let k=unsafe{read_bytes(key,key_len,32)?};
+            let k=if k.is_empty(){None}else{Some(<&[u8;32]>::try_from(k).map_err(|_|failure(INVALID,"database key length"))?)};
+            with_db(handle,|db|{
+                let Database::Managed(m)=db else{return Err(failure(INVALID,"managed handle required"));};
+                if m.checkpoint().epoch!=expected_epoch{return Err(failure(INVALID,"managed epoch changed; inspect before retry"));}
+                let r=m.rotate_data_key(pw,k)?;
+                unsafe{new_epoch.write(r.current.epoch);}Ok(())
+            })
+        }
+    })
+}
+
 /// Write a consistent authenticated archive to a new destination. The
 /// archive password/key are independent of live database credentials.
 #[unsafe(no_mangle)]
@@ -302,7 +380,7 @@ pub unsafe extern "C" fn atomdb_check(handle:u64,tables:*mut u64,records:*mut u6
         if tables.is_null()||records.is_null()||tables==records{return Err(failure(INVALID,"invalid count output pointers"));}
         unsafe{tables.write(0);records.write(0);}
         with_db(handle,|db|{
-            let (t,r)=match db{Database::Raw(d)=>(0,d.check()?),Database::Rel(d)=>d.check()?,#[cfg(feature="server")] Database::Remote(_)=>return Err(failure(INVALID,"local integrity check requires a local database handle"))};
+            let (t,r)=match db{Database::Raw(d)=>(0,d.check()?),Database::Rel(d)=>d.check()?,#[cfg(unix)] Database::Managed(d)=>d.shared().check()?,#[cfg(feature="server")] Database::Remote(_)=>return Err(failure(INVALID,"local integrity check requires a local database handle"))};
             unsafe{tables.write(t);records.write(r);}Ok(())
         })
     })

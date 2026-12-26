@@ -149,3 +149,7 @@ mkdir -p /path/to/disposable-benchmark
 TMPDIR=/path/to/disposable-benchmark target/release/examples/journal_scale 100000000
 ```
 No hardware power-cut proof, mixed analytical comparison or billion-record claim.
+
+## Managed actual fresh-DEK rotation (unreleased 0.4.0)
+
+See MANAGED_DEK_ROTATION_TEST_REPORT.md; native journaled relational encrypted 100k, 1M, 10M rows, exact rekey and reopen checks. On shared Linux ext4 VM the 10M 64-byte BLOB workload rotated 1,038,098,736-byte active file to same-size new physical epoch in 42.181541s, verified all 10M after reopen (20.349343s). Peak child RSS 67,424 KiB; old file retained. This is a serialized maintenance window, not lock-free zero-time cutover. 100M/1B actual rekey not executed due disk limits; the separate earlier 100M journal workload is not a rekey benchmark.

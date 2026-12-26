@@ -139,12 +139,176 @@ fn run(a:&[String])->atomdb::Result<()>{
         let password=arg(a,2)?;
         let with_key=a.get(3).map(String::as_str)==Some("--key-file");
         let key=if with_key{Some(arg(a,4)?)}else{None};
+        #[cfg(unix)]
+        if a.get(if with_key{5}else{3}).is_some_and(|s|s.starts_with("managed-rel-")){
+            private_managed_secret(password)?;
+            if let Some(p)=key{private_managed_secret(p)?;}
+        }
         let secrets=Secrets::read(password,key)?;
         let mut shortened=vec![a[0].clone()];
         shortened.extend_from_slice(a.get(if with_key{5..}else{3..}).ok_or(invalid("missing encrypted command"))?);
         run_command(&shortened,Some(&secrets))
     }else{run_command(a,None)}
 }
+fn render_sql_event(out:&mut impl Write,ev:atomdb::sql::Event)->atomdb::Result<()>{
+    use atomdb::relational::Value;
+    use atomdb::sql::Event;
+    match ev {
+        Event::Columns(c) => writeln!(out, "{}", c.join("\t"))?,
+        Event::Affected(n) => writeln!(out, "affected={n}")?,
+        Event::Transaction(s) => writeln!(out, "transaction={s}")?,
+        Event::Row(v) => {
+            for (i, v) in v.into_iter().enumerate() {
+                if i > 0 {
+                    write!(out, "\t")?;
+                }
+                match v {
+                    Value::Null => write!(out, "NULL")?,
+                    Value::Integer(x) => write!(out, "{x}")?,
+                    Value::Unsigned(x) => write!(out, "{x}")?,
+                    Value::Real(x) => write!(out, "{x}")?,
+                    Value::Boolean(x) => write!(out, "{x}")?,
+                    Value::Text(s) => write!(
+                        out,
+                        "{}",
+                        s.replace('\\', "\\\\")
+                            .replace('\t', "\\t")
+                            .replace('\n', "\\n")
+                            .replace('\r', "\\r")
+                    )?,
+                    Value::Uuid(b)=>write!(out,"{}",atomdb::relational::format_uuid(&b))?,
+                    Value::Decimal(d)=>write!(out,"{d}")?,
+                    Value::Date(d)=>write!(out,"{d}")?,
+                    Value::Time(d)=>write!(out,"{d}")?,
+                    Value::Timestamp(d)=>write!(out,"{d}")?,
+                    Value::Json(j)=>write!(out,"{j}")?,
+                    Value::Blob(b) => {
+                        write!(out, "0x")?;
+                        for x in b {
+                            write!(out, "{x:02x}")?;
+                        }
+                    }
+                }
+            }
+            writeln!(out)?;
+        }
+    }
+    Ok(())
+}
+#[cfg(unix)]
+fn private_managed_secret(path:&str)->atomdb::Result<()>{
+    use std::os::unix::fs::{MetadataExt,PermissionsExt};
+    let m=std::fs::symlink_metadata(path)?;
+    if !m.is_file()||m.file_type().is_symlink()||m.nlink()!=1||m.permissions().mode()&0o077!=0{
+        return Err(invalid("managed secret must be a private regular single-link file"));
+    }
+    Ok(())
+}
+#[cfg(unix)]
+fn managed_key_generate(path:&str)->atomdb::Result<()>{
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut key=zeroize::Zeroizing::new([0u8;32]);
+    getrandom::getrandom(&mut *key).map_err(|_|invalid("secure randomness unavailable"))?;
+    let mut f=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    f.write_all(&*key)?;f.sync_all()?;
+    let parent=Path::new(path).parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::File::open(parent)?.sync_all()?;
+    println!("created private management key file; retain independently from database credentials");
+    Ok(())
+}
+#[cfg(unix)]
+fn managed_command(a:&[String],live:&Secrets)->atomdb::Result<()>{
+    use atomdb::managed_rotation::ManagedRelDb;
+    use std::io::Read;
+    use zeroize::Zeroizing;
+    let cmd=arg(a,1)?;let dir=arg(a,2)?;
+    let key_path=arg(a,3)?;private_managed_secret(key_path)?;
+    let mut management=Zeroizing::new([0u8;32]);
+    let mut f=std::fs::File::open(key_path)?;
+    f.read_exact(&mut *management)?;
+    if f.read(&mut [0u8;1])?!=0{return Err(invalid("management key file must contain exactly 32 bytes"));}
+    if cmd=="managed-rel-inspect"{
+        if a.len()!=4{return Err(invalid("managed-rel-inspect DIR MANAGEMENT_KEY_FILE"));}
+        let i=ManagedRelDb::inspect_pending(dir,&live.password,live.key(),&management)?;
+        let identity=i.checkpoint.identity.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        println!("identity={identity} epoch={} intended_generation={} records={} tables={} state={:?}",i.checkpoint.epoch,i.intent.intended_generation,i.intent.records,i.intent.tables,i.intent.state);
+        return Ok(());
+    }
+    if cmd=="managed-rel-recover"{
+        if !(8..=9).contains(&a.len()){return Err(invalid("managed-rel-recover DIR MANAGEMENT_KEY_FILE IDENTITY EXPECTED_EPOCH INTENDED_GENERATION NEW_PASSWORD_FILE [NEW_KEY_FILE]"));}
+        let hex=arg(a,4)?;if hex.len()!=32||!hex.bytes().all(|b|b.is_ascii_hexdigit()){return Err(invalid("expected 16-byte identity hex"));}
+        let mut identity=[0;16];for(i,b)in identity.iter_mut().enumerate(){*b=u8::from_str_radix(&hex[2*i..2*i+2],16).map_err(|_|invalid("invalid identity"))?;}
+        let epoch=num(a.get(5))?;let generation=num(a.get(6))?;
+        private_managed_secret(arg(a,7)?)?;if let Some(p)=a.get(8){private_managed_secret(p)?;}
+        let new=Secrets::read(arg(a,7)?,a.get(8).map(String::as_str))?;
+        let r=ManagedRelDb::recover_pending(dir,atomdb::managed_rotation::ManagedCheckpoint{identity,epoch},generation,&live.password,live.key(),&management,&new.password,new.key())?;
+        println!("recovered_intended_generation={} new_epoch={} new_generation={} verified_tables={} verified_records={} identity_preserved=true; previous database and WAL preserved",r.inspection.intent.intended_generation,r.rotation.current.epoch,r.rotation.generation,r.inspection.intent.tables,r.inspection.intent.records);
+        return Ok(());
+    }
+    if cmd=="managed-rel-verify-checkpoint"{
+        if a.len()!=5{return Err(invalid("managed-rel-verify-checkpoint DIR MANAGEMENT_KEY_FILE TRUSTED_MINIMUM_FILE"));}
+        let mut b=Vec::new();std::fs::File::open(arg(a,4)?)?.take(25).read_to_end(&mut b)?;
+        let min=atomdb::managed_rotation::ManagedCheckpoint::from_bytes(&b)?;
+        let db=ManagedRelDb::open_with_checkpoint(dir,&live.password,live.key(),&management,Some(min))?;
+        let (t,r)=db.shared().check()?;println!("verified_epoch={} verified_tables={t} verified_rows={r}",db.checkpoint().epoch);
+        return Ok(());
+    }
+    let mut db=match cmd{
+        "managed-rel-create"=>{
+            if !(4..=5).contains(&a.len()){return Err(invalid("managed-rel-create DIR MANAGEMENT_KEY_FILE [PAGE_SIZE]"));}
+            let ps=a.get(4).map(|v|v.parse::<u32>().map_err(|_|invalid("invalid page size"))).transpose()?.unwrap_or(4096);
+            ManagedRelDb::create(dir,ps,&live.password,live.key(),&management)?
+        },
+        "managed-rel-import"=>{
+            if !(6..=7).contains(&a.len()){return Err(invalid("managed-rel-import SOURCE MANAGEMENT_KEY_FILE NEW_DIR NEW_PASSWORD_FILE [NEW_KEY_FILE]"));}
+            private_managed_secret(arg(a,5)?)?;if let Some(p)=a.get(6){private_managed_secret(p)?;}
+            let new=Secrets::read(arg(a,5)?,a.get(6).map(String::as_str))?;
+            ManagedRelDb::import_existing(dir,arg(a,4)?,&live.password,live.key(),&new.password,new.key(),&management)?
+        },
+        _=>ManagedRelDb::open(dir,&live.password,live.key(),&management)?,
+    };
+    match cmd{
+        "managed-rel-create"|"managed-rel-import"|"managed-rel-status"=>{
+            if cmd=="managed-rel-status"&&a.len()!=4{return Err(invalid("managed-rel-status DIR MANAGEMENT_KEY_FILE"));}
+            let checkpoint=db.checkpoint();
+            let identity=checkpoint.identity.iter().map(|b|format!("{b:02x}")).collect::<String>();
+            println!("identity={identity} epoch={} active={}",checkpoint.epoch,db.active_path().display());
+        },
+        "managed-rel-checkpoint"=>{
+            use std::os::unix::fs::OpenOptionsExt;
+            if a.len()!=5{return Err(invalid("managed-rel-checkpoint DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE"));}
+            let path=arg(a,4)?;db.shared().stats()?;
+            let mut f=std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+            f.write_all(&db.checkpoint().to_bytes())?;f.sync_all()?;
+            let parent=Path::new(path).parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            std::fs::File::open(parent)?.sync_all()?;
+            println!("checkpoint_epoch={}; retain independently",db.checkpoint().epoch);
+        },
+        "managed-rel-check"=>{
+            if a.len()!=4{return Err(invalid("managed-rel-check DIR MANAGEMENT_KEY_FILE"));}
+            let (tables,rows)=db.shared().check()?;
+            println!("verified_tables={tables} verified_rows={rows}");
+        },
+        "managed-rel-sql"|"managed-rel-sql-file"=>{
+            if a.len()!=5{return Err(invalid("managed-rel-sql DIR MANAGEMENT_KEY_FILE SQL"));}
+            let script=if cmd=="managed-rel-sql"{arg(a,4)?.to_owned()}else{
+                let mut s=String::new();std::fs::File::open(arg(a,4)?)?.take(1024*1024+1).read_to_string(&mut s)?;s
+            };
+            let stdout=io::stdout();let mut out=stdout.lock();
+            db.shared().sql(&script,|ev|render_sql_event(&mut out,ev))?;
+        },
+        "managed-rel-rekey"=>{
+            if !(5..=6).contains(&a.len()){return Err(invalid("managed-rel-rekey DIR MANAGEMENT_KEY_FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]"));}
+            private_managed_secret(arg(a,4)?)?;if let Some(p)=a.get(5){private_managed_secret(p)?;}
+            let new=Secrets::read(arg(a,4)?,a.get(5).map(String::as_str))?;
+            let r=db.rotate_data_key(&new.password,new.key())?;
+            println!("rotated_data_key identity_preserved=true epoch={} old_generation={} new_generation={} credential_generation={} pages={} physical_bytes={}\nactive={}\nretired={}",r.current.epoch,r.previous_generation,r.generation,r.credential_generation,r.pages,r.physical_bytes,r.active_path.display(),r.previous_path.display());
+        },
+        _=>return Err(invalid("unknown managed command")),
+    }
+    Ok(())
+}
+
 fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
     let open_raw=|file:&str| match live {Some(s)=>Db::open_encrypted(file,&s.password,s.key()),None=>Db::open(file)};
     let create_raw=|file:&str,ps:u32| match live{Some(s)=>Db::create_encrypted(file,ps,&s.password,s.key()),None=>Db::create(file,ps)};
@@ -154,9 +318,20 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
     let cmd = arg(a, 1)?;
     if cmd == "help" || cmd == "--help" {
         println!(
-            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrotatable-create FILE [PAGE_SIZE]\nrel-rotatable-create FILE [PAGE_SIZE]\ncredential-status FILE\nrel-credential-status FILE\nrotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrel-rotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-rotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncredential-inspect FILE\ncredential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-credential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\njournal-create FILE [PAGE_SIZE]\njournal-put FILE KEY UTF8_VALUE\njournal-delete FILE KEY\njournal-inspect FILE\njournal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-journal-create FILE [PAGE_SIZE]\nrel-journal-sql FILE SQL_SCRIPT\nrel-journal-sql-file FILE SCRIPT_PATH\nrel-journal-inspect FILE\nrel-journal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nanchor-capture FILE\nrel-anchor-capture FILE\nanchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\nrel-anchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
+            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\nUnix managed journaled DEK rotation: managed-key-generate NEW_KEY_FILE (no encrypted prefix); managed-rel-create DIR MANAGEMENT_KEY_FILE [PAGE_SIZE]; managed-rel-import SOURCE MANAGEMENT_KEY_FILE NEW_DIR NEW_PASSWORD_FILE [NEW_KEY_FILE]; managed-rel-status/check DIR MANAGEMENT_KEY_FILE; managed-rel-checkpoint DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; managed-rel-verify-checkpoint DIR MANAGEMENT_KEY_FILE TRUSTED_MINIMUM_FILE; managed-rel-sql DIR MANAGEMENT_KEY_FILE SQL; managed-rel-rekey DIR MANAGEMENT_KEY_FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]; managed-rel-inspect DIR MANAGEMENT_KEY_FILE; managed-rel-recover DIR MANAGEMENT_KEY_FILE IDENTITY EXPECTED_EPOCH INTENDED_GENERATION NEW_PASSWORD_FILE [NEW_KEY_FILE]\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrotatable-create FILE [PAGE_SIZE]\nrel-rotatable-create FILE [PAGE_SIZE]\ncredential-status FILE\nrel-credential-status FILE\nrotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrel-rotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-rotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncredential-inspect FILE\ncredential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-credential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\njournal-create FILE [PAGE_SIZE]\njournal-put FILE KEY UTF8_VALUE\njournal-delete FILE KEY\njournal-inspect FILE\njournal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-journal-create FILE [PAGE_SIZE]\nrel-journal-sql FILE SQL_SCRIPT\nrel-journal-sql-file FILE SCRIPT_PATH\nrel-journal-inspect FILE\nrel-journal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nanchor-capture FILE\nrel-anchor-capture FILE\nanchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\nrel-anchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
         );
         return Ok(());
+    }
+    if cmd=="managed-key-generate"{
+        #[cfg(unix)] {
+            if a.len()!=3||live.is_some(){return Err(invalid("managed-key-generate NEW_KEY_FILE"));}
+            return managed_key_generate(arg(a,2)?);
+        }
+        #[cfg(not(unix))] {return Err(invalid("managed DEK rotation requires Unix directory durability"));}
+    }
+    if cmd.starts_with("managed-rel-"){
+        #[cfg(unix)] {return managed_command(a,live.ok_or(invalid("encrypted prefix required"))?);}
+        #[cfg(not(unix))] {return Err(invalid("managed DEK rotation requires Unix directory durability"));}
     }
     let file = arg(a, 2)?;
     if cmd != "verify-backup" && Path::new(file).extension().and_then(|s| s.to_str()) != Some("atomdb") {
@@ -366,49 +541,7 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
             let stdout = io::stdout();
             let mut out = stdout.lock();
             atomdb::sql::execute_script(&mut db, &script, |ev| {
-                use atomdb::relational::Value;
-                use atomdb::sql::Event;
-                match ev {
-                    Event::Columns(c) => writeln!(out, "{}", c.join("\t"))?,
-                    Event::Affected(n) => writeln!(out, "affected={n}")?,
-                    Event::Transaction(s) => writeln!(out, "transaction={s}")?,
-                    Event::Row(v) => {
-                        for (i, v) in v.into_iter().enumerate() {
-                            if i > 0 {
-                                write!(out, "\t")?;
-                            }
-                            match v {
-                                Value::Null => write!(out, "NULL")?,
-                                Value::Integer(x) => write!(out, "{x}")?,
-                                Value::Unsigned(x) => write!(out, "{x}")?,
-                                Value::Real(x) => write!(out, "{x}")?,
-                                Value::Boolean(x) => write!(out, "{x}")?,
-                                Value::Text(s) => write!(
-                                    out,
-                                    "{}",
-                                    s.replace('\\', "\\\\")
-                                        .replace('\t', "\\t")
-                                        .replace('\n', "\\n")
-                                        .replace('\r', "\\r")
-                                )?,
-                                Value::Uuid(b)=>write!(out,"{}",atomdb::relational::format_uuid(&b))?,
-                                Value::Decimal(d)=>write!(out,"{d}")?,
-                                Value::Date(d)=>write!(out,"{d}")?,
-                                Value::Time(d)=>write!(out,"{d}")?,
-                                Value::Timestamp(d)=>write!(out,"{d}")?,
-                                Value::Json(j)=>write!(out,"{j}")?,
-                                Value::Blob(b) => {
-                                    write!(out, "0x")?;
-                                    for x in b {
-                                        write!(out, "{x:02x}")?;
-                                    }
-                                }
-                            }
-                        }
-                        writeln!(out)?;
-                    }
-                }
-                Ok(())
+                render_sql_event(&mut out,ev)
             })?;
         }
         "create" => {

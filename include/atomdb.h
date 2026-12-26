@@ -43,6 +43,17 @@ size_t atomdb_last_error(uint8_t *out,size_t capacity);
  * JOURNALED requires RELATIONAL + ENCRYPTED; supported Unix platforms only. */
 int32_t atomdb_open(const uint8_t *path,size_t path_len,uint32_t flags,uint32_t page_size,
  const uint8_t *password,size_t password_len,const uint8_t *key,size_t key_len,atomdb_handle *out);
+/* Managed encrypted journaled relational directory (Unix only). Capability 1
+ * if compiled; 0 unavailable. create=0/1, open page_size=0. Minimum trusted
+ * checkpoint optional exact 24 bytes: identity[16] + uint64 epoch LE. */
+uint32_t atomdb_managed_capability(void);
+int32_t atomdb_managed_open(const uint8_t *path,size_t path_len,uint32_t create,uint32_t page_size,
+ const uint8_t *password,size_t password_len,const uint8_t *key,size_t key_len,
+ const uint8_t *manager,size_t manager_len,const uint8_t *minimum,size_t minimum_len,atomdb_handle *out);
+int32_t atomdb_managed_checkpoint(atomdb_handle handle,uint8_t *out,size_t out_len);
+int32_t atomdb_managed_rotate(atomdb_handle handle,uint64_t expected_epoch,
+ const uint8_t *password,size_t password_len,const uint8_t *key,size_t key_len,uint64_t *new_epoch);
+
 /* Consistent authenticated archive; restore verifies before publishing a new
  * encrypted database. Existing destinations never overwritten. */
 int32_t atomdb_rel_backup(atomdb_handle handle,const uint8_t *path,size_t path_len,

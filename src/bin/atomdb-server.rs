@@ -45,6 +45,140 @@ fn write_new_public(path:&str,data:&[u8])->Result<()>{
     #[cfg(unix)] File::open(parent)?.sync_all()?;
     Ok(())
 }
+#[cfg(feature="server-pq")]
+fn parse_fingerprint(s:&str)->Result<[u8;32]>{
+    if s.len()!=64||!s.bytes().all(|b|b.is_ascii_hexdigit()){return Err(Error::Invalid("expected AUTH3 fingerprint (64 hex digits)"));}
+    let mut out=[0u8;32];for (i,x) in out.iter_mut().enumerate(){*x=u8::from_str_radix(&s[2*i..2*i+2],16).map_err(|_|Error::Invalid("invalid AUTH3 fingerprint"))?;}Ok(out)
+}
+#[cfg(feature="server-pq")]
+fn fingerprint_text(bytes:[u8;32])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
+#[cfg(all(unix,feature="server-pq"))]
+fn read_activation_checkpoint(p:&str)->Result<server::AccountActivationCheckpoint>{
+    server::AccountActivationCheckpoint::from_bytes(&read_bounded(p,server::ACCOUNT_ACTIVATION_CHECKPOINT_BYTES)?)
+}
+#[cfg(all(unix,feature="server-pq"))]
+fn export_activation_checkpoint(handle:&server::AccountReloadHandle,path:&str)->Result<u64>{
+    let c=handle.durable_checkpoint()?.ok_or(Error::Invalid("durable account activation not enabled"))?;
+    write_new_public(path,&c.to_bytes())?;Ok(c.epoch)
+}
+/// Explicitly trusted local process control stream; never accessible to a
+/// remote client. Only enabled by the local operator's start-up flag.
+#[cfg(feature="server-pq")]
+fn account_control_loop(handle:server::AccountReloadHandle)->Result<()>{
+    use std::io::BufRead;
+    const MAX_LINE:usize=8192;
+    let stdin=std::io::stdin();let mut input=stdin.lock();let mut line=Vec::new();
+    loop{
+        line.clear();
+        let n=input.by_ref().take((MAX_LINE+1) as u64).read_until(b'\n',&mut line)?;
+        if n==0{return Ok(());}
+        if n>MAX_LINE||line.last()!=Some(&b'\n'){return Err(Error::Invalid("account control line bound or missing newline"));}
+        line.pop();if line.last()==Some(&b'\r'){line.pop();}
+        #[cfg(unix)]
+        if let Ok(command)=std::str::from_utf8(&line){
+            if let Some(path)=command.strip_prefix("checkpoint\t"){
+                match export_activation_checkpoint(&handle,path){
+                    Ok(epoch)=>println!("AUTH3-CONTROL CHECKPOINT epoch={epoch}"),
+                    Err(e)=>println!("AUTH3-CONTROL ERROR {e}"),
+                }
+                std::io::stdout().flush()?;continue;
+            }
+        }
+        let result=(||{
+            let command=std::str::from_utf8(&line).map_err(|_|Error::Invalid("account control command UTF8"))?;
+            if command=="status"{return handle.status();}
+            let mut fields=command.splitn(3,'\t');
+            if fields.next()!=Some("reload"){return Err(Error::Invalid("use status or reload<TAB>fingerprint<TAB>new-store-path"));}
+            let expected=parse_fingerprint(fields.next().ok_or(Error::Invalid("missing expected fingerprint"))?)?;
+            let path=fields.next().filter(|s|!s.is_empty()).ok_or(Error::Invalid("missing replacement AUTH3 path"))?;
+            handle.reload_from_file(expected,path)
+        })();
+        match result{
+            Ok(status)=>println!("AUTH3-CONTROL OK epoch={} fingerprint={}",status.epoch,fingerprint_text(status.fingerprint)),
+            Err(e)=>println!("AUTH3-CONTROL ERROR {e}"),
+        }
+        std::io::stdout().flush()?;
+    }
+}
+#[cfg(unix)]
+fn private_operator_file(path:&str)->Result<()>{
+    use std::os::unix::fs::{MetadataExt,PermissionsExt};
+    let m=std::fs::symlink_metadata(path)?;
+    if !m.is_file()||m.file_type().is_symlink()||m.nlink()!=1||m.permissions().mode()&0o077!=0{
+        return Err(Error::Invalid("managed operator secret must be a private regular single-link file"));
+    }
+    Ok(())
+}
+/// Trusted local process control for managed DEK rotation. Optionally shares
+/// stdin with strict AUTH3 account reload; never accepts remote control frames.
+#[cfg(all(unix,feature="server-pq"))]
+fn managed_control_loop(mut manager:atomdb::managed_rotation::ManagedRelDb,accounts:Option<server::AccountReloadHandle>)->Result<()>{
+    use std::io::BufRead;
+    const MAX_LINE:usize=8192;
+    let stdin=std::io::stdin();let mut input=stdin.lock();let mut line=Vec::new();
+    loop{
+        line.clear();
+        let n=input.by_ref().take((MAX_LINE+1) as u64).read_until(b'\n',&mut line)?;
+        if n==0{return Ok(());}
+        if n>MAX_LINE||line.last()!=Some(&b'\n'){return Err(Error::Invalid("managed control line bound or missing newline"));}
+        line.pop();if line.last()==Some(&b'\r'){line.pop();}
+        let cmd=std::str::from_utf8(&line).map_err(|_|Error::Invalid("managed control command UTF8"))?;
+        let mut fields=cmd.split('\t');
+        let op=fields.next().unwrap_or("");
+        if op=="checkpoint"{
+            let result=(||{
+                let h=accounts.as_ref().ok_or(Error::Invalid("account reload not enabled"))?;
+                let path=fields.next().filter(|s|!s.is_empty()).ok_or(Error::Invalid("missing checkpoint output path"))?;
+                if fields.next().is_some(){return Err(Error::Invalid("unexpected checkpoint field"));}
+                export_activation_checkpoint(h,path)
+            })();
+            match result{Ok(epoch)=>println!("AUTH3-CONTROL CHECKPOINT epoch={epoch}"),Err(e)=>println!("AUTH3-CONTROL ERROR {e}"),}
+        }else if matches!(op,"status"|"reload"){
+            let result=(||{
+                let h=accounts.as_ref().ok_or(Error::Invalid("account reload not enabled"))?;
+                if op=="status"&&fields.next().is_none(){return h.status();}
+                if op!="reload"{return Err(Error::Invalid("invalid status command"));}
+                let expected=parse_fingerprint(fields.next().ok_or(Error::Invalid("missing expected fingerprint"))?)?;
+                let path=fields.next().filter(|s|!s.is_empty()).ok_or(Error::Invalid("missing AUTH3 path"))?;
+                if fields.next().is_some(){return Err(Error::Invalid("unexpected account reload field"));}
+                h.reload_from_file(expected,path)
+            })();
+            match result{
+                Ok(s)=>println!("AUTH3-CONTROL OK epoch={} fingerprint={}",s.epoch,fingerprint_text(s.fingerprint)),
+                Err(e)=>println!("AUTH3-CONTROL ERROR {e}"),
+            }
+        }else{
+            let result=(||{
+                if op=="rekey-checkpoint"{
+                    let path=fields.next().filter(|s|!s.is_empty()).ok_or(Error::Invalid("missing checkpoint path"))?;
+                    if fields.next().is_some(){return Err(Error::Invalid("unexpected checkpoint field"));}
+                    manager.shared().stats()?;
+                    let c=manager.checkpoint();write_new_public(path,&c.to_bytes())?;
+                    return Ok(format!("checkpoint_epoch={}",c.epoch));
+                }
+                if op=="rekey-status"&&fields.next().is_none(){
+                    manager.shared().stats()?; // fail closed after uncertain publication
+                    return Ok(format!("epoch={}",manager.checkpoint().epoch));
+                }
+                if op!="rekey"{return Err(Error::Invalid("use rekey-status or rekey<TAB>expected-epoch<TAB>new-password-file[<TAB>new-key-file]"));}
+                let expected=fields.next().ok_or(Error::Invalid("missing expected epoch"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid expected epoch"))?;
+                if expected!=manager.checkpoint().epoch{return Err(Error::Invalid("managed epoch changed; inspect before retry"));}
+                let pw=fields.next().filter(|s|!s.is_empty()).ok_or(Error::Invalid("missing replacement password file"))?;
+                private_operator_file(pw)?;
+                let secret=password(pw)?;
+                let external=fields.next().map(|p|{private_operator_file(p)?;key_file(p)}).transpose()?;
+                if fields.next().is_some(){return Err(Error::Invalid("unexpected data rekey field"));}
+                let r=manager.rotate_data_key(&secret,external.as_ref().map(|k|&**k))?;
+                Ok(format!("epoch={} data_generation={} credential_generation={} pages={} identity_preserved=true",r.current.epoch,r.generation,r.credential_generation,r.pages))
+            })();
+            match result{
+                Ok(s)=>println!("DEK-CONTROL OK {s}"),
+                Err(e)=>println!("DEK-CONTROL ERROR {e}"),
+            }
+        }
+        std::io::stdout().flush()?;
+    }
+}
 fn main_run(a:&[String])->Result<()>{
     // Client-only PQ PKI prefix, before optional key-login. A strict
     // certificate request never silently selects the legacy provider.
@@ -127,7 +261,7 @@ fn main_run(a:&[String])->Result<()>{
             if recover{users.recover_account_key(arg(a,4)?,&password(arg(a,5)?)?,&public,&request,&proof)?;}
             else{users.rotate_account_key(arg(a,4)?,&public,&request,&proof)?;}
             users.save_new(arg(a,3)?)?;
-            println!("new verifier store staged; fully stop the old server before starting with this store");
+            println!("new verifier store staged; activate explicitly via local account control or full stop/restart");
         }
         #[cfg(feature="server-pq")]
         "users-add-key"|"users-add-rel-key"=>{
@@ -141,7 +275,7 @@ fn main_run(a:&[String])->Result<()>{
             let proof=read_bounded(arg(a,i+3)?,atomdb::pq_identity::SIGNATURE_BYTES)?;
             users.add_account_key(arg(a,4)?,role,&password(arg(a,i)?)?,acl.as_deref(),&public,&request,&proof)?;
             users.save_new(arg(a,3)?)?;
-            println!("new verifier store staged; fully stop the old server before starting with this store");
+            println!("new verifier store staged; activate explicitly via local account control or full stop/restart");
         }
         #[cfg(feature="server-pq")]
         "users-revoke-key"=>{
@@ -149,9 +283,14 @@ fn main_run(a:&[String])->Result<()>{
             let mut users=Users::load(arg(a,2)?)?;
             users.revoke_account_key(arg(a,4)?)?;
             users.save_new(arg(a,3)?)?;
-            println!("new verifier store staged; revocation only takes effect after the old server fully stops");
+            println!("new verifier store staged; revocation takes effect only after explicit activation");
         }
-        "users-key-help"=>println!("AUTH3 offline lifecycle (server-pq only)\nusers-key-request SOURCE_USERS add|rotate|recover USER NEW_PUBLIC NEW_REQUEST\nkey-sign-request PRIVATE_DER REQUEST NEW_PROOF\nusers-rotate-key SOURCE_USERS NEW_USERS USER NEW_PUBLIC REQUEST PROOF\nusers-recover-key SOURCE_USERS NEW_USERS USER NEW_PASSWORD_FILE NEW_PUBLIC REQUEST PROOF\nusers-add-key SOURCE_USERS NEW_USERS USER ROLE PASSWORD_FILE NEW_PUBLIC REQUEST PROOF\nusers-add-rel-key SOURCE_USERS NEW_USERS USER ROLE TABLES_CSV PASSWORD_FILE NEW_PUBLIC REQUEST PROOF\nusers-revoke-key SOURCE_USERS NEW_USERS USER\nAll replacement stores are staged, never overwritten. Stop the old server and use the new store with --require-owner-keys."),
+        #[cfg(feature="server-pq")]
+        "users-config-fingerprint"=>{
+            if a.len()!=3{return Err(Error::Invalid("users-config-fingerprint SOURCE_USERS"));}
+            println!("{}",fingerprint_text(Users::load(arg(a,2)?)?.configuration_fingerprint()?));
+        }
+        "users-key-help"=>println!("AUTH3 offline lifecycle (server-pq only)\nusers-key-request SOURCE_USERS add|rotate|recover USER NEW_PUBLIC NEW_REQUEST\nkey-sign-request PRIVATE_DER REQUEST NEW_PROOF\nusers-rotate-key SOURCE_USERS NEW_USERS USER NEW_PUBLIC REQUEST PROOF\nusers-recover-key SOURCE_USERS NEW_USERS USER NEW_PASSWORD_FILE NEW_PUBLIC REQUEST PROOF\nusers-add-key SOURCE_USERS NEW_USERS USER ROLE PASSWORD_FILE NEW_PUBLIC REQUEST PROOF\nusers-add-rel-key SOURCE_USERS NEW_USERS USER ROLE TABLES_CSV PASSWORD_FILE NEW_PUBLIC REQUEST PROOF\nusers-revoke-key SOURCE_USERS NEW_USERS USER\nusers-config-fingerprint SOURCE_USERS\nAll replacement stores are staged, never overwritten. Either activate using --account-reload-stdin (trusted operator stream) or stop and restart with the new store and --require-owner-keys."),
         "users-create"=>{
             let out=arg(a,2)?;
             if a.len()<6||(a.len()-3)%3!=0{return Err(Error::Invalid("provide username role password-file triples"));}
@@ -169,6 +308,25 @@ fn main_run(a:&[String])->Result<()>{
             }
             users.save_new(out)?;println!("new private relational verifier store created");
         }
+        #[cfg(all(unix,feature="server-pq"))]
+        "account-activation-init"=>{
+            if a.len()!=6{return Err(Error::Invalid("account-activation-init NEW_DIR USERS_FILE MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE"));}
+            private_operator_file(arg(a,4)?)?;
+            let key=key_file(arg(a,4)?)?;
+            let cp=server::create_account_activation_journal(arg(a,2)?,arg(a,3)?,&key)?;
+            write_new_public(arg(a,5)?,&cp.to_bytes())?;
+            println!("activation_journal_created=true epoch={} fingerprint={}",cp.epoch,fingerprint_text(cp.fingerprint));
+        }
+        #[cfg(all(unix,feature="server-pq"))]
+        "account-activation-inspect"=>{
+            if !(5..=6).contains(&a.len()){return Err(Error::Invalid("account-activation-inspect DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE [TRUSTED_MINIMUM_CHECKPOINT_FILE]"));}
+            private_operator_file(arg(a,3)?)?;
+            let key=key_file(arg(a,3)?)?;
+            let minimum=a.get(5).map(|p|read_activation_checkpoint(p)).transpose()?;
+            let cp=server::inspect_account_activation_journal(arg(a,2)?,&key,minimum)?;
+            write_new_public(arg(a,4)?,&cp.to_bytes())?;
+            println!("activation_verified=true epoch={} fingerprint={}",cp.epoch,fingerprint_text(cp.fingerprint));
+        }
         "serve"|"serve-rel"=>{
             let dbfile=arg(a,2)?;let pw=password(arg(a,3)?)?;
             let users=Users::load(arg(a,4)?)?;let relational=arg(a,1)?=="serve-rel";
@@ -177,20 +335,67 @@ fn main_run(a:&[String])->Result<()>{
             // final --allow-remote argument; no implicit public binding.
             let addr=a.get(8).map(String::as_str).unwrap_or("127.0.0.1:7040").parse::<SocketAddr>().map_err(|_|Error::Invalid("invalid listen address"))?;
             let mut options=Options::default();let mut db_key=None;let mut rel_journal=false;let mut flags=a.iter().skip(9);
+            #[cfg(unix)]
+            let mut managed_key=None;
+            #[cfg(unix)]
+            let mut managed_minimum=None;
+            #[cfg(unix)]
+            let mut db_key_path=None;
+            #[cfg(all(unix,feature="server-pq"))]
+            let mut dek_control=false;
             #[cfg(feature="server-pq")]
             let mut strict_server=false;
+            #[cfg(feature="server-pq")]
+            let mut account_control=false;
+            #[cfg(all(unix,feature="server-pq"))]
+            let(mut activation_dir,mut activation_key,mut activation_minimum)=(None,None,None);
             while let Some(flag)=flags.next(){match flag.as_str(){
                 "--allow-remote"=>options.allow_remote=true,
                 "--require-owner-keys"=>options.require_owner_keys=true,
                 #[cfg(feature="server-pq")]
                 "--strict-pq-certs"=>strict_server=true,
+                #[cfg(feature="server-pq")]
+                "--account-reload-stdin"=>account_control=true,
+                #[cfg(all(unix,feature="server-pq"))]
+                "--account-activation-dir"=>activation_dir=Some(flags.next().ok_or(Error::Invalid("missing activation directory"))?),
+                #[cfg(all(unix,feature="server-pq"))]
+                "--account-activation-key-file"=>{
+                    let path=flags.next().ok_or(Error::Invalid("missing activation key file"))?;
+                    private_operator_file(path)?;activation_key=Some(key_file(path)?);
+                },
+                #[cfg(all(unix,feature="server-pq"))]
+                "--account-activation-minimum-file"=>activation_minimum=Some(read_activation_checkpoint(flags.next().ok_or(Error::Invalid("missing activation checkpoint file"))?)?),
                 "--rel-journal"=>rel_journal=true,
+                #[cfg(unix)]
+                "--managed-key-file"=>{
+                    let path=flags.next().ok_or(Error::Invalid("missing management key file"))?;
+                    private_operator_file(path)?;managed_key=Some(key_file(path)?);
+                },
+                #[cfg(unix)]
+                "--managed-minimum-checkpoint-file"=>{
+                    let path=flags.next().ok_or(Error::Invalid("missing managed minimum checkpoint file"))?;
+                    managed_minimum=Some(atomdb::managed_rotation::ManagedCheckpoint::from_bytes(&read_bounded(path,24)?)?);
+                },
+                #[cfg(all(unix,feature="server-pq"))]
+                "--data-key-rotation-stdin"=>dek_control=true,
                 "--query-timeout-ms"=>options.query_timeout=Duration::from_millis(flags.next().ok_or(Error::Invalid("missing query timeout"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query timeout"))?),
                 "--max-query-work"=>options.max_query_work=flags.next().ok_or(Error::Invalid("missing query work budget"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query work budget"))?,
-                "--db-key-file"=>db_key=Some(key_file(flags.next().ok_or(Error::Invalid("missing database key file"))?)?),
+                "--db-key-file"=>{
+                    let path=flags.next().ok_or(Error::Invalid("missing database key file"))?;
+                    db_key=Some(key_file(path)?);
+                    #[cfg(unix)] {db_key_path=Some(path.clone());}
+                },
                 _=>return Err(Error::Invalid("unknown server option")),
             }}
             if rel_journal&&!relational{return Err(Error::Invalid("--rel-journal requires serve-rel"));}
+            #[cfg(unix)]
+            if managed_key.is_some()&&!relational||managed_minimum.is_some()&&managed_key.is_none(){return Err(Error::Invalid("managed database requires serve-rel and management key"));}
+            #[cfg(all(unix,feature="server-pq"))]
+            if dek_control&&(managed_key.is_none()||!options.require_owner_keys||!strict_server){
+                return Err(Error::Invalid("live DEK operator control requires managed relational, strict owner keys and strict PQ certificates"));
+            }
+            #[cfg(feature="server-pq")]
+            if account_control&&!options.require_owner_keys{return Err(Error::Invalid("--account-reload-stdin requires --require-owner-keys"));}
             #[cfg(feature="server-pq")]
             let tls=match (relational,strict_server){
                 (true,true)=>server::tls_config_relational_strict_pq(arg(a,5)?,arg(a,6)?)?,
@@ -204,17 +409,72 @@ fn main_run(a:&[String])->Result<()>{
             let profile=if strict_server{atomdb::pq_tls_policy::PROFILE}else{server::TLS_SECURITY_PROFILE};
             #[cfg(not(feature="server-pq"))]
             let profile=server::TLS_SECURITY_PROFILE;
-            let server=if relational{
-                let native=if rel_journal{
-                    RelDb::open_encrypted_journaled(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?
-                }else{RelDb::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?};
-                let db=SharedRelDb::new(native)?;
+            #[cfg(all(unix,feature="server-pq"))]
+            {
+                if activation_dir.is_some()!=activation_key.is_some()||activation_minimum.is_some()&&activation_dir.is_none(){
+                    return Err(Error::Invalid("activation directory and independent key required; minimum optional"));
+                }
+                if activation_dir.is_some()&&!options.require_owner_keys{
+                    return Err(Error::Invalid("durable activation requires strict owner keys"));
+                }
+                if activation_key.as_ref().is_some_and(|a|db_key.as_ref().is_some_and(|b|**a==**b)||managed_key.as_ref().is_some_and(|b|**a==**b)){
+                    return Err(Error::Invalid("activation key must be distinct from database and managed DEK keys"));
+                }
+            }
+            #[cfg(unix)]
+            let mut manager=if let Some(key)=managed_key{
+                private_operator_file(arg(a,3)?)?;if let Some(p)=&db_key_path{private_operator_file(p)?;}
+                Some(atomdb::managed_rotation::ManagedRelDb::open_with_checkpoint(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k),&key,managed_minimum)?)
+            }else{None};
+            #[allow(unused_mut)]
+            let mut server=if relational{
+                #[cfg(unix)]
+                let managed=manager.as_ref().map(|m|m.shared());
+                #[cfg(not(unix))]
+                let managed:Option<SharedRelDb>=None;
+                let db=if let Some(db)=managed{db}else{
+                    let native=if rel_journal{
+                        RelDb::open_encrypted_journaled(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?
+                    }else{RelDb::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?};
+                    SharedRelDb::new(native)?
+                };
                 Server::bind_relational(addr,db,users,tls,audit,options)?
             }else{
                 let db=SharedDb::new(Db::open_encrypted(Path::new(dbfile),&pw,db_key.as_ref().map(|k|&**k))?)?;
                 Server::bind(addr,db,users,tls,audit,options)?
             };drop(pw);drop(db_key);
+            #[cfg(all(unix,feature="server-pq"))]
+            let activation=if let (Some(dir),Some(key))=(activation_dir,activation_key){
+                Some(server.enable_durable_account_activation(dir,&key,activation_minimum)?)
+            }else{None};
+            // Validate account control before announcing listener.
+            #[cfg(feature="server-pq")]
+            let mut account_handle=if account_control{Some(server.account_reload_handle()?)}else{None};
             println!("ATOM DB TLS server listening at {} ({}, authentication required)",server.local_addr()?,profile);
+            #[cfg(all(unix,feature="server-pq"))]
+            if let Some(cp)=activation{println!("AUTH3-ACTIVATION READY epoch={} fingerprint={}",cp.epoch,fingerprint_text(cp.fingerprint));}
+            #[cfg(feature="server-pq")]
+            if let Some(handle)=&account_handle{
+                let status=handle.status()?;
+                println!("AUTH3-CONTROL READY epoch={} fingerprint={}",status.epoch,fingerprint_text(status.fingerprint));
+            }
+            #[cfg(all(unix,feature="server-pq"))]
+            if dek_control{
+                let m=manager.take().ok_or(Error::Invalid("missing managed owner"))?;
+                println!("DEK-CONTROL READY epoch={}",m.checkpoint().epoch);
+                let accounts=account_handle.take();
+                std::thread::Builder::new().name("atomdb-local-managed-control".into()).spawn(move||{
+                    if let Err(e)=managed_control_loop(m,accounts){eprintln!("DEK-CONTROL stopped: {e}");}
+                })?;
+            }
+            #[cfg(feature="server-pq")]
+            if let Some(handle)=account_handle{
+                std::thread::Builder::new().name("atomdb-local-account-control".into()).spawn(move||{
+                    if let Err(e)=account_control_loop(handle){eprintln!("AUTH3-CONTROL stopped: {e}");}
+                })?;
+            }
+            std::io::stdout().flush()?;
+
             server.serve(Arc::new(AtomicBool::new(false)))?;
         }
         "client-sql"=>{
@@ -291,7 +551,7 @@ fn main_run(a:&[String])->Result<()>{
             }
             require_reply(client.quit()?)?;
         }
-        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in]\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command. Strict PQ certificate policy: serve/serve-rel [LISTEN_ADDR] --strict-pq-certs; client prefix --strict-pq-certs before optional --key-login."),
+        "help"|"--help"=>println!("ATOM DB 0.4.0 experimental raw/relational TLS server\nusers-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]\nserve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]\nclient-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE\nclient-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY\nclient-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE\nusers-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]\nserve-rel same arguments as serve [--rel-journal Unix-only opt-in] [--managed-key-file MANAGEMENT_KEY_FILE] [--managed-minimum-checkpoint-file TRUSTED_CHECKPOINT] (DIR instead of DB.atomdb; managed mode always journaled). Strict PQ managed operator: --data-key-rotation-stdin --require-owner-keys --strict-pq-certs (Unix only).\nclient-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]\nDefault 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.\nserver-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command. Unix durable account activation: account-activation-init NEW_DIR USERS_FILE MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; account-activation-inspect DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE [TRUSTED_MINIMUM]; serve flags --account-activation-dir DIR --account-activation-key-file FILE [--account-activation-minimum-file CHECKPOINT] --require-owner-keys. Trusted stdin checkpoint<TAB>NEW_FILE. Strict PQ certificate policy: serve/serve-rel [LISTEN_ADDR] --strict-pq-certs; client prefix --strict-pq-certs before optional --key-login."),
         _=>return Err(Error::Invalid("unknown server command")),
     }
     Ok(())

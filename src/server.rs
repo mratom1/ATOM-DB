@@ -5,7 +5,7 @@ use rustls::{ClientConfig,ClientConnection,RootCertStore,ServerConfig as TlsConf
 use std::{
     collections::{BTreeMap,BTreeSet},fs::{self,File,OpenOptions},io::{self,Read,Write,BufReader},
     net::{IpAddr,SocketAddr,TcpListener,TcpStream},path::Path,
-    sync::{Arc,Mutex,atomic::{AtomicBool,AtomicUsize,Ordering}},
+    sync::{Arc,Mutex,RwLock,RwLockReadGuard,atomic::{AtomicBool,AtomicUsize,Ordering}},
     thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
@@ -94,6 +94,17 @@ fn table_name(name:&str)->Result<String>{
 mod account_lifecycle;
 #[cfg(feature="server-pq")]
 pub use account_lifecycle::AccountKeyChange;
+#[cfg(feature="server-pq")]
+#[path="account_reload.rs"]
+mod account_reload;
+#[cfg(feature="server-pq")]
+pub use account_reload::{AccountConfigurationStatus,AccountReloadHandle};
+#[cfg(all(unix,feature="server-pq"))]
+#[path="account_activation.rs"]
+mod account_activation;
+#[cfg(all(unix,feature="server-pq"))]
+pub use account_activation::{AccountActivationCheckpoint,ACCOUNT_ACTIVATION_CHECKPOINT_BYTES,
+    create_account_activation_journal,inspect_account_activation_journal};
 /// Offline provisioning only. PHC verifier strings, not plaintext passwords.
 pub struct Users{users:BTreeMap<String,User>,dummy:String,db_identity:Option<[u8;16]>}
 impl Users{
@@ -180,7 +191,14 @@ impl Users{
         let p=path.as_ref();let m=fs::symlink_metadata(p)?;
         if !m.file_type().is_file()||m.len()>MAX_AUTH_FILE as u64{return Err(Error::Invalid("auth file type/size"));}
         private_permissions(&m)?;
-        let mut text=String::new();File::open(p)?.take(MAX_AUTH_FILE as u64+1).read_to_string(&mut text)?;
+        let file=File::open(p)?;let opened=file.metadata()?;
+        if !opened.is_file()||opened.len()>MAX_AUTH_FILE as u64{return Err(Error::Invalid("auth file type/size"));}
+        private_permissions(&opened)?;
+        #[cfg(unix)]{
+            use std::os::unix::fs::MetadataExt;
+            if (m.dev(),m.ino())!=(opened.dev(),opened.ino()){return Err(Error::Invalid("auth file changed during open"));}
+        }
+        let mut text=String::new();file.take(MAX_AUTH_FILE as u64+1).read_to_string(&mut text)?;
         if text.len()>MAX_AUTH_FILE{return Err(Error::Invalid("auth file too large"));}
         let mut lines=text.lines();
         let header=lines.next().ok_or(Error::Invalid("auth file format"))?;
@@ -402,8 +420,61 @@ impl Monitor{
     pub fn rejected(&self)->usize{self.rejected.load(Ordering::Acquire)}
 }
 enum Backend{Raw(SharedDb),Relational(SharedRelDb)}
+/// Auth snapshots are cheap Arc clones. Admission locks guard one complete
+/// operation (including durable commit and response); never hold them while
+/// waiting for a new network request or while computing an auth challenge.
+struct AuthGeneration{
+    users:Arc<Users>,epoch:u64,
+    #[cfg(feature="server-pq")]
+    previous:BTreeSet<[u8;32]>,
+    #[cfg(feature="server-pq")]
+    retired_keys:BTreeSet<[u8;32]>,
+    #[cfg(all(unix,feature="server-pq"))]
+    durable:Option<account_activation::AccountActivationJournal>,
+}
+struct AuthState{
+    current:RwLock<AuthGeneration>,pending:AtomicBool,active:AtomicUsize,stopped:AtomicBool,failed_closed:AtomicBool,
+    #[cfg(feature="server-pq")]
+    reload_lock:Mutex<()>,
+}
+struct StopFlag<'a>(&'a AtomicBool);
+impl Drop for StopFlag<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
+struct AuthPermit<'a>{_generation:RwLockReadGuard<'a,AuthGeneration>,active:&'a AtomicUsize}
+impl Drop for AuthPermit<'_>{fn drop(&mut self){self.active.fetch_sub(1,Ordering::AcqRel);}}
+impl AuthState{
+    fn new(users:Users)->Self{
+        Self{current:RwLock::new(AuthGeneration{
+            users:Arc::new(users),epoch:1,
+            #[cfg(feature="server-pq")]
+            previous:BTreeSet::new(),
+            #[cfg(feature="server-pq")]
+            retired_keys:BTreeSet::new(),
+            #[cfg(all(unix,feature="server-pq"))]
+            durable:None,
+        }),pending:AtomicBool::new(false),active:AtomicUsize::new(0),stopped:AtomicBool::new(false),failed_closed:AtomicBool::new(false),
+            #[cfg(feature="server-pq")]
+            reload_lock:Mutex::new(()),
+        }
+    }
+    fn snapshot(&self)->Result<Option<(u64,Arc<Users>)>>{
+        if self.pending.load(Ordering::Acquire)||self.failed_closed.load(Ordering::Acquire){return Ok(None);}
+        let g=self.current.read().map_err(|_|Error::Poisoned)?;
+        if self.pending.load(Ordering::Acquire)||self.failed_closed.load(Ordering::Acquire){return Ok(None);}
+        Ok(Some((g.epoch,g.users.clone())))
+    }
+    fn admit(&self,epoch:u64)->Result<Option<AuthPermit<'_>>>{
+        // Reject rather than queue old sessions behind pending activation.
+        // Double-check after locking closes the race with a new reload.
+        if self.pending.load(Ordering::Acquire)||self.failed_closed.load(Ordering::Acquire){return Ok(None);}
+        let g=self.current.read().map_err(|_|Error::Poisoned)?;
+        if g.epoch!=epoch||self.pending.load(Ordering::Acquire)||self.failed_closed.load(Ordering::Acquire){return Ok(None);}
+        self.active.fetch_add(1,Ordering::AcqRel);
+        Ok(Some(AuthPermit{_generation:g,active:&self.active}))
+    }
+}
+
 struct State{
-    db:Backend,protocol:&'static [u8],users:Users,tls:Arc<TlsConfig>,audit:Audit,
+    db:Backend,protocol:&'static [u8],auth:AuthState,tls:Arc<TlsConfig>,audit:Audit,
     rate:Mutex<Rate>,auth_active:Arc<AtomicUsize>,options:Options,
 }
 pub struct Server{listener:TcpListener,state:Arc<State>,monitor:Monitor}
@@ -430,12 +501,32 @@ impl Server{
         let listener=TcpListener::bind(addr)?;listener.set_nonblocking(true)?;
         let audit=Audit::open(audit_path,options.max_audit_bytes)?;
         let rate=Rate{peers:BTreeMap::new(),window:options.auth_window,limit:options.attempts_per_window};
-        let state=Arc::new(State{db,protocol,users,tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options});
+        let state=Arc::new(State{db,protocol,auth:AuthState::new(users),tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options});
         Ok(Self{listener,state,monitor:Monitor{active:Arc::new(AtomicUsize::new(0)),rejected:Arc::new(AtomicUsize::new(0))}})
     }
     pub fn local_addr(&self)->Result<SocketAddr>{Ok(self.listener.local_addr()?)}
     pub fn monitor(&self)->Monitor{self.monitor.clone()}
+    /// Explicit trusted local operator handle; no remote admin protocol.
+    /// Does not keep the listener or database alive after shutdown.
+    #[cfg(feature="server-pq")]
+    pub fn account_reload_handle(&self)->Result<AccountReloadHandle>{
+        AccountReloadHandle::new(&self.state)
+    }
+    /// Opt in before serve() to the authenticated durable activation journal.
+    /// Startup refuses a verifier store that does not match its exact head.
+    /// An attachment error poisons this bound listener; callers cannot
+    /// accidentally ignore the error and fall back to ephemeral auth.
+    #[cfg(all(unix,feature="server-pq"))]
+    pub fn enable_durable_account_activation(&mut self,dir:impl AsRef<Path>,management_key:&[u8;32],
+        minimum:Option<AccountActivationCheckpoint>)->Result<AccountActivationCheckpoint>{
+        let result=account_reload::attach_durable(&self.state,dir.as_ref(),management_key,minimum);
+        if result.is_err(){self.state.auth.failed_closed.store(true,Ordering::Release);}
+        result
+    }
+
     pub fn serve(self,stop:Arc<AtomicBool>)->Result<()>{
+        if self.state.auth.failed_closed.load(Ordering::Acquire){return Err(Error::Poisoned);}
+        let stop_flag=StopFlag(&self.state.auth.stopped);
         let mut threads:Vec<thread::JoinHandle<()>>=Vec::new();
         let result=loop{
             let mut i=0;
@@ -458,7 +549,12 @@ impl Server{
                 Err(e)=>break Err(e.into()),
             }
         };
+        drop(stop_flag); // No new live activation after accept loop stops.
         for t in threads{let _=t.join();}
+        // Wait for any trusted operator reload that began before stop; its
+        // final gate checks stopped and returns without late publication.
+        #[cfg(feature="server-pq")]
+        let _reload=self.state.auth.reload_lock.lock().map_err(|_|Error::Poisoned)?;
         result
     }
 }
@@ -536,7 +632,11 @@ impl State{
         let Some(guard)=reserve(&self.auth_active,self.options.max_auth_inflight)else{
             self.audit.log(peer,name,"auth","busy")?;stream.sock.reset();reply(&mut stream,BUSY,&[])?;return Ok(());
         };
-        let role=self.users.verify(name,password);
+        let Some((auth_epoch,auth_users))=self.auth.snapshot()? else{
+            self.audit.log(peer,name,"auth","configuration_pending")?;
+            stream.sock.reset();reply(&mut stream,BUSY,&[])?;return Ok(());
+        };
+        let role=auth_users.verify(name,password);
         drop(guard);
         let role=match role{
             Ok(Some(role))=>role,
@@ -545,7 +645,7 @@ impl State{
         let name=name.to_owned();drop(b); // zeroizes auth frame bytes
         #[cfg(feature="server-pq")]
         if let Some(public_key)=&role.signing_key{
-            let identity=self.users.db_identity.ok_or(Error::Invalid("missing login database identity"))?;
+            let identity=auth_users.db_identity.ok_or(Error::Invalid("missing login database identity"))?;
             let mut nonce=[0u8;32];getrandom::getrandom(&mut nonce).map_err(|_|Error::Invalid("secure randomness unavailable"))?;
             let binding=stream.conn.export_keying_material([0u8;32],LOGIN_EXPORTER,Some(self.protocol)).map_err(io_other)?;
             let mut challenge=[0u8;48];challenge[..16].copy_from_slice(&identity);challenge[16..].copy_from_slice(&nonce);
@@ -560,14 +660,29 @@ impl State{
             }
             self.audit.log(peer,&name,"key_auth","ok")?;
         }
+        // A successful password/key proof from an old snapshot never gains
+        // authority if a reload began or completed during authentication.
+        let Some(auth_permit)=self.auth.admit(auth_epoch)? else{
+            self.audit.log(peer,&name,"auth","configuration_changed")?;
+            stream.sock.reset();reply(&mut stream,AUTH_REQUIRED,&[])?;return Ok(());
+        };
         self.audit.log(peer,&name,"auth","ok")?;
         stream.sock.reset();reply(&mut stream,OK,&[])?;
+        drop(auth_permit);drop(auth_users);
         loop{
             if stop.load(Ordering::Acquire){break;}
             stream.sock.reset();
             let b=match read_frame(&mut stream,self.options.max_value_bytes+9){
                 Ok(Some(b))=>b,Ok(None)=>break,
                 Err(e)=>{self.audit.log(peer,&name,"frame","malformed")?;return Err(e);}
+            };
+            if stop.load(Ordering::Acquire){break;}
+            // Admission spans validation, SQL/raw execution, any durable
+            // write, audit and response. Reload cannot acknowledge until all
+            // these guards drain; an old session cannot begin a later write.
+            let Some(_command_permit)=self.auth.admit(auth_epoch)? else{
+                self.audit.log(peer,&name,"auth","session_configuration_changed")?;
+                stream.sock.reset();reply(&mut stream,AUTH_REQUIRED,&[])?;break;
             };
             let cmd=b[0];
             if let Backend::Relational(db)=&self.db{

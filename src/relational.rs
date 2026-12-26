@@ -742,6 +742,20 @@ impl RelDb {
         crate::journal::guard_relational_journal(&db.db,&side)?;
         db.journal_path=Some(side);Ok(db)
     }
+    /// Attach existing locked encrypted handle to a prepared durable journal
+    /// path, without reopening and losing the lock during managed cutover.
+    #[cfg(unix)]
+    pub(crate) fn enable_managed_journal(mut self,path:&Path)->Result<Self>{
+        let side=crate::journal::prepare_relational_journal(path)?;
+        crate::journal::guard_relational_journal(&self.db,&side)?;
+        self.journal_path=Some(side);
+        Ok(self)
+    }
+    #[cfg(unix)]
+    pub(crate) fn guard_managed_journal(&self)->Result<()>{
+        let side=self.journal_path.as_ref().ok_or(Error::Invalid("managed rotation requires journaled handle"))?;
+        crate::journal::guard_relational_journal(&self.db,side)
+    }
     pub fn create_encrypted_rotatable(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         Self::from_db(Db::create_rotatable_mode(path,ps,REL_VERSION,password,key)?)
     }

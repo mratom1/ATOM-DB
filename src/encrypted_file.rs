@@ -75,6 +75,13 @@ impl EncryptedFile {
         file.seek(SeekFrom::Start(0))?;file.write_all(&envelope)?;
         Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only:false,rotation:Some(state)})
     }
+    #[cfg(unix)]
+    fn create_rekeyed(mut file:File,mode:u32,ps:u32,identity:[u8;16],generation:u64,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        let (envelope,meta,state)=crate::rotatable_envelope::new_envelope_identity(mode,ps,identity,generation,password,key)?;
+        let cipher=XChaCha20Poly1305::new_from_slice(&*state.dek).map_err(|_|crypto_error())?;
+        file.seek(SeekFrom::Start(0))?;file.write_all(&envelope)?;
+        Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only:false,rotation:Some(state)})
+    }
     fn open(mut file:File,expected_mode:u32,password:&[u8],key:Option<&[u8;32]>,recovery_read_only:bool)->Result<Self>{
         let mut h=[0;ENVELOPE as usize];
         file.read_exact(&mut h)?;
@@ -220,6 +227,11 @@ impl Backing {
         lock_file(&f)?;
         Ok(Self::Encrypted(EncryptedFile::create_rotatable(f,mode,ps,password,key)?))
     }
+    #[cfg(unix)]
+    pub(crate) fn init_rekeyed(f:File,mode:u32,ps:u32,identity:[u8;16],generation:u64,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
+        lock_file(&f)?;
+        Ok(Self::Encrypted(EncryptedFile::create_rekeyed(f,mode,ps,identity,generation,password,key)?))
+    }
     pub(crate) fn init_encrypted(f:File,mode:u32,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         lock_file(&f)?;
         Ok(Self::Encrypted(EncryptedFile::create(f,mode,ps,password,key)?))
@@ -292,6 +304,10 @@ impl Backing {
         let mut body=Zeroizing::new(bytes[56..56+body_len].to_vec());
         f.cipher.decrypt_in_place_detached(XNonce::from_slice(&bytes[32..56]),&header,&mut body,Tag::from_slice(&bytes[56+body_len..])).map_err(|_|Error::Corrupt("encrypted journal authentication failed"))?;
         Ok(body)
+    }
+    #[cfg(unix)]
+    pub(crate) fn managed_identity(&self)->Result<[u8;16]>{
+        match self{Self::Encrypted(f)=>Ok(f.identity),_=>Err(Error::Invalid("managed encrypted identity required"))}
     }
     pub(crate) fn anchor_metadata(&self,pages:u64)->Result<([u8;16],u64)>{
         match self{

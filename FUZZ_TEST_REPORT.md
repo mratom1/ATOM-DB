@@ -56,3 +56,7 @@ The normal Cargo focused test invocation was canceled while waiting for the
 shared repository build lock (no test failure); the repository-wide final
 regression should include `tests/hostile_files.rs` with its regular engine
 configuration. No claim is made for other operating systems from these runs.
+
+## Managed/durable checkpoint regression
+
+Executed `cd fuzz && ./run.sh 50000 9f3ce1a7842bd650` against current source; exit 0. 50,000 balanced inputs, 27,612 instrumented guards, 2,448 distinct reached guards, retained corpus 130 / 1,456,657 bytes, modes [7142, 7142, 7142, 7142, 7142, 7148, 7142], 54.721s, zero crashes; fresh offline build 3m09s. Same existing seven targets, not direct comprehensive fuzzing of new managed manifest or durable account journal (targeted hostile/crash tests cover those). See QA transcript.

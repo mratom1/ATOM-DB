@@ -139,6 +139,17 @@ pub struct SharedRelDb{owner:Arc<Mutex<RelDb>>}
 pub struct RelSnapshot{owner:Arc<Mutex<RelDb>>,m:Meta,logical_count:u64}
 impl SharedRelDb{
     pub fn new(db:RelDb)->Result<Self>{healthy(&db.db)?;Ok(Self{owner:Arc::new(Mutex::new(db))})}
+    /// Internal managed cutover is serialized with all readers/writers.
+    #[cfg(unix)]
+    pub(crate) fn managed_access<T>(&self,op:impl FnOnce(&mut RelDb)->Result<T>)->Result<T>{
+        locked(&self.owner,op)
+    }
+    #[cfg(unix)]
+    pub(crate) fn managed_access_fallible<T,E:From<Error>>(&self,op:impl FnOnce(&mut RelDb)->std::result::Result<T,E>)->std::result::Result<T,E>{
+        let _active=Active::enter().map_err(E::from)?;
+        let mut db=self.owner.lock().map_err(|_|E::from(Error::Poisoned))?;
+        op(&mut db)
+    }
     pub fn snapshot(&self)->Result<RelSnapshot>{
         let (m,logical_count)=locked(&self.owner,|db|{healthy(&db.db)?;Ok((db.db.m,db.stats()?.record_count))})?;
         Ok(RelSnapshot{owner:Arc::clone(&self.owner),m,logical_count})

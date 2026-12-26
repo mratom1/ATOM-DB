@@ -22,7 +22,7 @@ def main():
     # intentionally excluded by the general native ignore, so copy it explicitly.
     shutil.copytree(ROOT/"sdk/android/native",out/"sdk/android/native",dirs_exist_ok=True)
     copy(ROOT/"examples/sdk_quickstart.rs",out/"examples/sdk_quickstart.rs")
-    for name in ["SDK_GUIDE.md","DEVELOPER_QUICKSTART.md","DEVELOPER_QUICKSTART_MM.md","SQL_COMPATIBILITY.md","OWNER_KEY_AUTH.md","RELATIONAL_JOURNAL.md","SAVEPOINTS.md","SECURITY.md","SDK_INTEGRATION_TEST_REPORT.md","CURRENT_FEATURE_MATRIX.md","NATIVE_ABI.md","REPOSITORY_AUDIT.md","REMOTE_ATOMIC_BATCH.md","ACCOUNT_KEY_LIFECYCLE.md","ACCOUNT_KEY_LIFECYCLE_TEST_REPORT.md","PQ_CERTIFICATE_POLICY.md","PQ_CERTIFICATE_POLICY_TEST_REPORT.md","FUZZ_TEST_REPORT.md"]:
+    for name in ["SDK_GUIDE.md","DEVELOPER_QUICKSTART.md","DEVELOPER_QUICKSTART_MM.md","SQL_COMPATIBILITY.md","OWNER_KEY_AUTH.md","RELATIONAL_JOURNAL.md","SAVEPOINTS.md","SECURITY.md","SDK_INTEGRATION_TEST_REPORT.md","CURRENT_FEATURE_MATRIX.md","NATIVE_ABI.md","REPOSITORY_AUDIT.md","REMOTE_ATOMIC_BATCH.md","ACCOUNT_KEY_LIFECYCLE.md","ACCOUNT_KEY_LIFECYCLE_TEST_REPORT.md","PQ_CERTIFICATE_POLICY.md","PQ_CERTIFICATE_POLICY_TEST_REPORT.md","FUZZ_TEST_REPORT.md","MANAGED_DEK_ROTATION.md","MANAGED_DEK_ROTATION_TEST_REPORT.md","ACCOUNT_LIVE_RELOAD.md","ACCOUNT_DURABLE_ACTIVATION.md","ACCOUNT_ACTIVATION_TEST_REPORT.md","WINDOWS_HARDENING_QA.md"]:
         if (ROOT/name).exists():copy(ROOT/name,out/name)
     nd=out/"sdk/node/native/linux-x64";nd.mkdir(parents=True);copy(P(o.node_addon),nd/"atomdb.node");copy(library,nd/"libatomdb.so")
     # Node package with actual N-API binary + shared native dependency.

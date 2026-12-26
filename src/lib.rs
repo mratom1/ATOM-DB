@@ -13,6 +13,8 @@ pub mod encryption;
 pub mod recovery;
 use encrypted_file::Backing;
 pub mod compact;
+#[cfg(unix)]
+pub mod managed_rotation;
 pub mod record_stream;
 pub mod relational;
 pub mod sql;
