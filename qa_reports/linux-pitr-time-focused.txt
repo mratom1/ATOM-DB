@@ -1,0 +1,46 @@
+   Compiling libc v0.2.192
+   Compiling cfg-if v1.0.5
+   Compiling version_check v0.9.5
+   Compiling typenum v1.20.1
+   Compiling subtle v2.6.1
+   Compiling cpufeatures v0.2.17
+   Compiling generic-array v0.14.7
+   Compiling zeroize v1.8.1
+   Compiling getrandom v0.3.4
+   Compiling rustix v1.1.7
+   Compiling opaque-debug v0.3.1
+   Compiling bitflags v2.13.2
+   Compiling base64ct v1.8.3
+   Compiling linux-raw-sys v0.12.1
+   Compiling once_cell v1.21.4
+   Compiling fastrand v2.5.0
+   Compiling block-buffer v0.10.4
+   Compiling inout v0.1.4
+   Compiling getrandom v0.2.16
+   Compiling rand_core v0.6.4
+   Compiling crypto-common v0.1.7
+   Compiling password-hash v0.5.0
+   Compiling universal-hash v0.5.1
+   Compiling digest v0.10.7
+   Compiling cipher v0.4.4
+   Compiling blake2 v0.10.6
+   Compiling chacha20 v0.9.1
+   Compiling poly1305 v0.8.0
+   Compiling aead v0.5.2
+   Compiling chacha20poly1305 v0.10.1
+   Compiling argon2 v0.5.3
+   Compiling tempfile v3.20.0
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+    Finished `release` profile [optimized] target(s) in 13.00s
+     Running unittests src/lib.rs (target/release/deps/atomdb-babf57fece7ae129)
+
+running 7 tests
+test pitr::tests::authenticated_time_chain_rejects_regression_and_mixed_versions ... ok
+test pitr::tests::legacy_v1_archive_read_append_recover_without_invented_times ... ok
+test pitr::tests::pitr_crash_child ... ignored, real PITR publication crash child
+test pitr::tests::pitr_initialization_child ... ignored, PITR association initialization crash child
+test pitr::tests::association_initialization_publication_crash_windows ... ok
+test pitr::tests::recorded_time_selection_restore_and_clock_regression ... ok
+test pitr::tests::real_pitr_crash_and_uncertain_archive_publication_recovery ... ok
+
+test result: ok. 5 passed; 0 failed; 2 ignored; 0 measured; 61 filtered out; finished in 6.92s

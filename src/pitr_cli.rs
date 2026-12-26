@@ -64,7 +64,7 @@ fn independent(live:&Secrets,archive:&[u8;32])->Result<()>{
     Ok(())
 }
 
-pub(super) const HELP:&str="Unix generation PITR (physical authenticated redo, not logical SQL WAL):\n  pitr-key-generate NEW_ARCHIVE_KEY_FILE\n  pitr-inspect ARCHIVE KEY_FILE TRUSTED_MINIMUM_OR_-\n  pitr-checkpoint ARCHIVE KEY_FILE TRUSTED_MINIMUM_OR_- NEW_CHECKPOINT\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] pitr-init FILE ARCHIVE KEY_FILE NEW_CHECKPOINT\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] rel-pitr-init FILE ARCHIVE KEY_FILE NEW_CHECKPOINT\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] pitr-put FILE ARCHIVE KEY_FILE MINIMUM NEW_CHECKPOINT KEY UTF8_VALUE\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] pitr-delete FILE ARCHIVE KEY_FILE MINIMUM NEW_CHECKPOINT KEY\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] rel-pitr-sql FILE ARCHIVE KEY_FILE MINIMUM NEW_CHECKPOINT SQL\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] rel-pitr-sql-file FILE ARCHIVE KEY_FILE MINIMUM NEW_CHECKPOINT SCRIPT_FILE\n  --encrypted DEST_PASSWORD_FILE [--key-file DEST_KEY_FILE] pitr-recover ARCHIVE KEY_FILE GENERATION NEW_FILE TRUSTED_MINIMUM_OR_-\nMinimum checkpoint is an independently saved trusted file; '-' explicitly disables rollback detection on read/recover only. Never mutate an archive-enabled source through non-PITR commands. Recovery always creates a new independently encrypted database.";
+pub(super) const HELP:&str="Unix generation/recorded-time PITR (physical authenticated redo, not logical SQL WAL):\n  pitr-key-generate NEW_ARCHIVE_KEY_FILE\n  pitr-inspect ARCHIVE KEY_FILE TRUSTED_MINIMUM_OR_-\n  pitr-select-time ARCHIVE KEY_FILE UNIX_MILLISECONDS TRUSTED_MINIMUM_OR_-\n  pitr-checkpoint ARCHIVE KEY_FILE TRUSTED_MINIMUM_OR_- NEW_CHECKPOINT\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] pitr-init FILE ARCHIVE KEY_FILE NEW_CHECKPOINT\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] rel-pitr-init FILE ARCHIVE KEY_FILE NEW_CHECKPOINT\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] pitr-put FILE ARCHIVE KEY_FILE MINIMUM NEW_CHECKPOINT KEY UTF8_VALUE\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] pitr-delete FILE ARCHIVE KEY_FILE MINIMUM NEW_CHECKPOINT KEY\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] rel-pitr-sql FILE ARCHIVE KEY_FILE MINIMUM NEW_CHECKPOINT SQL\n  --encrypted SOURCE_PASSWORD_FILE [--key-file SOURCE_KEY_FILE] rel-pitr-sql-file FILE ARCHIVE KEY_FILE MINIMUM NEW_CHECKPOINT SCRIPT_FILE\n  --encrypted DEST_PASSWORD_FILE [--key-file DEST_KEY_FILE] pitr-recover ARCHIVE KEY_FILE GENERATION NEW_FILE TRUSTED_MINIMUM_OR_-\n  --encrypted DEST_PASSWORD_FILE [--key-file DEST_KEY_FILE] pitr-recover-time ARCHIVE KEY_FILE UNIX_MILLISECONDS NEW_FILE TRUSTED_MINIMUM_OR_-\nMinimum checkpoint is an independently saved trusted file; '-' explicitly disables rollback detection on read/recover only. Never mutate an archive-enabled source through non-PITR commands. Recovery always creates a new independently encrypted database.";
 
 pub(super) fn run(a:&[String],live:Option<&Secrets>)->Result<()>{
     let cmd=arg(a,1)?;
@@ -80,16 +80,28 @@ pub(super) fn run(a:&[String],live:Option<&Secrets>)->Result<()>{
             let archive=arg(a,2)?;let k=key(arg(a,3)?)?;let min=min_checkpoint(arg(a,4)?,true)?;
             let i=pitr::inspect(archive,&k,min)?;
             println!("base_generation={} head_generation={} archive_identity={} database_identity={} segments={} page_size={} pages={} archive_bytes={} format_version={}",i.base_generation,i.head.generation,hex(&i.head.archive_identity),hex(&i.head.database_identity),i.segments,i.page_size,i.pages,i.archive_bytes,i.format_version);
+            if let (Some(base),Some(head))=(i.base_recorded_ms,i.head_recorded_ms){println!("base_recorded_ms={base} head_recorded_ms={head} archive_format=ATPITR02");}
+            else{println!("archive_format=ATPITR01 recorded_time=unavailable");}
             if cmd=="pitr-checkpoint"{let path=Path::new(arg(a,5)?);outside_archive(archive,path)?;save_checkpoint(fresh_checkpoint(path)?,path,i.head)?;}
             Ok(())
         },
-        "pitr-recover"=>{
-            if a.len()!=7{return Err(invalid("pitr-recover ARCHIVE KEY_FILE GENERATION NEW_FILE MINIMUM_OR_-; encrypted prefix is destination credential"));}
+        "pitr-select-time"=>{
+            if live.is_some()||a.len()!=6{return Err(invalid("pitr-select-time ARCHIVE KEY_FILE UNIX_MILLISECONDS MINIMUM_OR_-"));}
+            let archive=arg(a,2)?;let k=key(arg(a,3)?)?;let target=num(a.get(4))?;let min=min_checkpoint(arg(a,5)?,true)?;
+            let r=pitr::select_recorded_time(archive,&k,min,target)?;
+            println!("selected_generation={} selected_recorded_ms={} base_recorded_ms={} head_generation={} head_recorded_ms={}",
+                r.selected.generation,r.selected_recorded_ms,r.base_recorded_ms,r.head.generation,r.head_recorded_ms);
+            Ok(())
+        },
+        "pitr-recover"|"pitr-recover-time"=>{
+            if a.len()!=7{return Err(invalid("pitr-recover[-time] ARCHIVE KEY_FILE GENERATION_OR_UNIX_MILLISECONDS NEW_FILE MINIMUM_OR_-; encrypted prefix is destination credential"));}
             let dst=live.ok_or(invalid("encrypted destination prefix required"))?;
             let archive=arg(a,2)?;let k=key(arg(a,3)?)?;independent(dst,&k)?;
             let generation=num(a.get(4))?;let destination=native_path(arg(a,5)?)?;outside_archive(archive,Path::new(destination))?;let min=min_checkpoint(arg(a,6)?,true)?;
-            let r=pitr::recover(archive,destination,generation,&k,min,&dst.password,dst.key())?;
+            let r=if cmd=="pitr-recover-time"{pitr::recover_recorded_time(archive,destination,generation,&k,min,&dst.password,dst.key())?}
+                else{pitr::recover(archive,destination,generation,&k,min,&dst.password,dst.key())?};
             println!("recovered_generation={} archive_head={} verified_tables={} verified_rows={} destination_identity={} logical_bytes={} physical_bytes={}; NEW database only",r.selected.generation,r.archive_head.generation,r.tables,r.records,hex(&r.destination_identity),r.logical_bytes,r.physical_bytes);
+            if let (Some(selected),Some(head))=(r.selected_recorded_ms,r.head_recorded_ms){println!("selected_recorded_ms={selected} head_recorded_ms={head}");}
             Ok(())
         },
         "pitr-init"|"rel-pitr-init"=>{

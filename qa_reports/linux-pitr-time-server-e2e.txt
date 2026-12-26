@@ -1,0 +1,1 @@
+PASS strict PQ native server PITR archive with 4 concurrent authenticated clients, 40 exact archived commits, local checkpoints, historical/current recorded-time recovery exact source unchanged, durable AUTH3 control and restart

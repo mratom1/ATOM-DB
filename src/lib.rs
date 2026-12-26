@@ -1487,6 +1487,8 @@ impl Tx<'_> {
             .generation
             .checked_add(1)
             .ok_or(Error::Invalid("generation exhausted"))?;
+        #[cfg(unix)]
+        let archive_time=match self.db.pitr.as_ref(){Some(a)=>a.next_recorded_time()?,None=>None};
         self.db.poisoned = true;
         self.db.file.sync_data()?;
         if let Some(path)=journal_path {
@@ -1500,7 +1502,7 @@ impl Tx<'_> {
             // durable before publishing the source superblock; any failure
             // leaves owner poisoned and pending intent available for explicit
             // operator recovery. Durable archive record is the redo decision.
-            archive.append(&mut self.db.file,self.db.m,self.m)?;
+            archive.append(&mut self.db.file,self.db.m,self.m,archive_time)?;
             #[cfg(test)] pitr::crash_at("after_archive_sync");
         }
         self.db

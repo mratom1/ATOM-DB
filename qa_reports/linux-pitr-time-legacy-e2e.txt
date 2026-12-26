@@ -1,0 +1,1 @@
+PASS: actual previous binary v1 archive creation; current append; old append and old/current exact recovery; no invented v1 timestamps; previous reader/writer fail closed on new v2 archive.

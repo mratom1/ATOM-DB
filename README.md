@@ -104,3 +104,5 @@ See [UUID_TYPE.md](UUID_TYPE.md) for exact fixed 128-bit UUID storage, strict ty
 See [DECIMAL_TYPE.md](DECIMAL_TYPE.md) for 38-digit exact decimal, hash equality, precise SUM and terminating AVG, capability-negotiated C ABI and documented limits. [Actual tests and benchmark](DECIMAL_TYPE_TEST_REPORT.md).
 
 Experimental signed static raw partition ownership: [SIGNED_STATIC_TOPOLOGY.md](SIGNED_STATIC_TOPOLOGY.md) and [QA report](SIGNED_STATIC_TOPOLOGY_TEST_REPORT.md).
+
+Authenticated recorded-time archive selection and recovery: [RECORDED_TIME_PITR.md](RECORDED_TIME_PITR.md).

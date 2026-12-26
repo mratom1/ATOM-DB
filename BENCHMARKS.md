@@ -159,3 +159,12 @@ See MANAGED_DEK_ROTATION_TEST_REPORT.md; native journaled relational encrypted 1
 Actual synchronized 100,000 encrypted raw 64-byte-record fixture with eight threads, 100 waves and 16 disjoint keys per writer: 800 attempted commits. Whole-generation validation accepted 100, rejected 700; exact point-set validation accepted all 800, no conflicts. Elapsed update stages 0.423894s and 0.767282s respectively (1,600 vs 12,800 actual updated rows). All 100,000 reopened values verified. This is avoidable conflict reduction, **not** a speed ratio or external-engine comparison. See MVCC_POINT_TRANSACTIONS.md.
 
 Authenticated native physical redo archive verified 100,000 and 1,000,000 32-byte raw record fixtures, 12 segments each, previous/current generation restored to new independently encrypted file with all values exact. 1M source 58,379,600 bytes + archive 57,806,480 bytes; baseline journal writes 1.129146s, archived writes 2.911687s, full previous generation recovery 5.354217s, current 3.707974s, peak child RSS 68,408 KiB, separate exact verification 2.986672s / 2.506258s. Shared Linux ext4 virtual host; not cache-controlled comparison. See PITR_TEST_REPORT.md and benchmarks/pitr-linux-20261226.json. Additional actual 10M raw 32-byte generation recovery: 12 segments, 100k updated, archive 577,015,088 bytes in addition to source 582,650,688 bytes, latest restore 16.763001s and complete exact check 8.164317s; earlier restore 22.258874s and exact check 8.881589s. Peak child RSS 68,916 KiB. Baseline/archived writes 12.924113s/26.631904s. Full 10M exact values verified at both generations. No 100M/billion PITR or distributed throughput benchmark claimed.
+
+## Authenticated recorded-time recovery benchmark
+
+Executed historical and latest recorded-time restore and exact byte/count
+verification for 100k, 1M and 10M native raw records. For 10M (32-byte
+values, 4KiB pages, encrypted journal and archive), selection 0.988166 s,
+historical restore 8.583761 s, current restore 7.943447 s, peak RSS
+75,288 KiB. See [RECORDED_TIME_PITR_TEST_REPORT.md](RECORDED_TIME_PITR_TEST_REPORT.md)
+for actual host, workload and caveats. 100M/1B recorded-time restore unexecuted.

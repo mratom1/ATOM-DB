@@ -9,7 +9,7 @@ Tracking the user's 21-section ATOM DB master specification. Mark features only 
 | 2 | Real CRUD/slotted pages/overflow, bounded traversal and bulk load, persistent open; page cache, sorted bulk, logical streaming IO and transaction-local staging implemented; offline raw plaintext and encrypted raw/relational copy-compaction implemented; add online free-space tracking and migration | Partial implemented |
 | 3 | Persistent B+ tree, secondary, hash, unique/composite/covering/range/partial/full-text indexes; cost and integrity tests | Persistent B+ and numeric, text/UUID/Decimal/JSON hash equality, composite exact tuple, scoped covering/partial and full-text indexes implemented; ordered composite/text and cost optimizer pending |
 | 4 | SQL tokenizer/parser, AST, semantics, catalog, typed rows incl JSON, query optimizer, external sort/hash spills, prepared queries, streaming cancellation | Typed catalog, constraints, schema evolution, prepared queries, bounded join, aggregate, encrypted sort, OFFSET, EXPLAIN ANALYZE and explicit remote atomic batch implemented; generalized SQL and cost planner incomplete |
-| 5 | WAL, MVCC, ACID, savepoints, isolation, multi-reader/writer, deadlock/timeouts, checkpoints, crash and power fault matrix | COW atomic scripts, savepoints, authenticated Unix raw/relational intent journal, immutable snapshots, optimistic generation validation and exact point-level read/write-set validation, generation-addressed authenticated physical page archive; full logical WAL/wall-clock PITR, version GC, advanced predicate isolation, portable recovery pending |
+| 5 | WAL, MVCC, ACID, savepoints, isolation, multi-reader/writer, deadlock/timeouts, checkpoints, crash and power fault matrix | COW atomic scripts, savepoints, authenticated Unix raw/relational intent journal, immutable snapshots, optimistic generation validation and exact point-level read/write-set validation, generation- and recorded-time-addressed authenticated physical page archive; full logical WAL/continuous PITR, version GC, advanced predicate isolation, portable recovery pending |
 | 6 | Audited AEAD, KDF, keys/password/key files, encrypted logs and backup; RBAC/rate limits/TLS/audit; malformed-file fuzzing | AEAD live/backup, encrypted intents, KEK rewrap and verified fresh-DEK copy; TLS/RBAC, ML-DSA account keys, staged key lifecycle, strict ML-DSA TLS certificate profile, managed quiesced DEK cutover and authenticated journal recovery, durable live account activation, coverage fuzz; nonblocking live DEK rotation, HSM, independent audit pending |
 | 7 | C ABI + Dart FFI/JNI/other SDKs (Rust, Kotlin/Java, C/C++, Python, JS/TS, .NET, Go, optional WASM) | Rust/C, Dart/JNI, Python/Go/Node/.NET scoped wrappers and Linux installables; broader typed/async, all-platform packages pending |
 | 8 | Independent multiclient server, authenticated bounded protocol, cursor/cancel, pool, resource profiles, backup/restore/monitoring | Opt-in Rust raw/relational TLS, table-ID ACL, prepared single/batch, bounded requests; trusted local live AUTH3 reload and durable activation verified; pooling, remote role/account administration and operational admin pending |
@@ -36,7 +36,7 @@ Next security: external trust-service policy/atomic advancement and incremental 
 
 MVCC checkpoint: immutable read snapshots over retained COW pages and serial writer transactions, not general SQL MVCC. Next: authenticated journal design and crash-safe recovery, parallel reader I/O/reclamation separately.
 
-WAL milestone: real opt-in COW superblock redo intent (raw encrypted Unix writer), authenticated append digest and explicit non-destructive recovery. Full logical WAL, relational support, checkpointing/PITR and Windows directory durability semantics remain future work.
+WAL milestone: real opt-in COW superblock redo intent (raw encrypted Unix writer), authenticated append digest and explicit non-destructive recovery. Full logical WAL, continuous/external checkpoint automation and Windows directory durability remain future work; relational and physical archive PITR are now implemented.
 
 Actual seeded mutation fuzz and model property tests documented in FUZZ_PROPERTY_REPORT.md. Continue coverage-guided fuzzing and independent audit later.
 
@@ -99,3 +99,13 @@ Native raw RF=1 signed static ownership is now implemented in `src/topology.rs`,
 for its exact trust model, actual CLI and Rust integration, evidence and
 remaining gates. Unix ownership only; not replication, quorum consensus,
 failover, dynamic rebalancing, distributed SQL or transactions.
+
+## Authenticated recorded-time physical PITR
+
+New v2 archives authenticate a bounded Unix millisecond observation in every
+segment header, enforce a nondecreasing timeline and allow exact native
+generation restore selected by recorded time under one archive lock. Old v1
+archives remain generation-only and writable without conversion. See
+[RECORDED_TIME_PITR.md](RECORDED_TIME_PITR.md) for API, CLI and limitations.
+This is still physical COW redo, not a complete logical WAL or independently
+trusted timing service.

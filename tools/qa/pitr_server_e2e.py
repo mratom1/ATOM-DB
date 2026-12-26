@@ -63,8 +63,12 @@ def main():
             finally:proc.terminate();proc.wait(timeout=15)
             # Explicit historical recover independent source credentials.
             before=hashlib.sha256(db.read_bytes()).hexdigest();history=p/"historical.atomdb";head=p/"head.atomdb"
-            run(a.cli,"--encrypted",outpw,"pitr-recover",archive,key,str(gen(first)),history,latest)
-            run(a.cli,"--encrypted",outpw,"pitr-recover",archive,key,str(gen(latest)),head,latest)
+            info=dict(x.split("=",1) for x in run(a.cli,"pitr-inspect",archive,key,latest).split() if "=" in x)
+            assert info["archive_format"]=="ATPITR02"
+            base_time,head_time=info["base_recorded_ms"],info["head_recorded_ms"]
+            assert int(base_time)<int(head_time)
+            run(a.cli,"--encrypted",outpw,"pitr-recover-time",archive,key,base_time,history,latest)
+            run(a.cli,"--encrypted",outpw,"pitr-recover-time",archive,key,head_time,head,latest)
             assert hashlib.sha256(db.read_bytes()).hexdigest()==before
             assert "verified_rows=1" in run(a.cli,"--encrypted",outpw,"rel-check",history)
             assert "verified_rows=41" in run(a.cli,"--encrypted",outpw,"rel-check",head)
@@ -75,6 +79,6 @@ def main():
             try:
                 with connect_remote(address=addr,**common) as c:assert c.query("SELECT label FROM items ORDER BY id")==[(x,) for x in expected]
             finally:proc.terminate();proc.wait(timeout=15)
-            print("PASS strict PQ native server PITR archive with 4 concurrent authenticated clients, 40 exact archived commits, local checkpoints, historical/current recovery exact source unchanged, durable AUTH3 control and restart")
+            print("PASS strict PQ native server PITR archive with 4 concurrent authenticated clients, 40 exact archived commits, local checkpoints, historical/current recorded-time recovery exact source unchanged, durable AUTH3 control and restart")
     finally:os.umask(old)
 if __name__=="__main__":main()

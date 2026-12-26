@@ -11,7 +11,25 @@ use std::{fs::{self,File,OpenOptions,DirBuilder},io::{Read,Write,Seek,SeekFrom},
     os::unix::fs::{OpenOptionsExt,DirBuilderExt,MetadataExt,PermissionsExt}};
 use zeroize::Zeroizing;
 
-const MAGIC:&[u8;8]=b"ATPITR01";
+const MAGIC_V1:&[u8;8]=b"ATPITR01";
+const MAGIC_V2:&[u8;8]=b"ATPITR02";
+const MAX_RECORDED_MS:u64=(1u64<<56)-1;
+fn recorded_time()->Result<u64>{
+    #[cfg(test)]
+    if let Some(ms)=TEST_CLOCK.with(|c|c.get()){
+        return validate_recorded_time(ms);
+    }
+    let ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_|Error::Invalid("PITR wall clock before Unix epoch"))?.as_millis();
+    let ms=u64::try_from(ms).map_err(|_|Error::Invalid("PITR wall clock overflow"))?;
+    validate_recorded_time(ms)
+}
+fn validate_recorded_time(ms:u64)->Result<u64>{
+    if ms==0||ms>MAX_RECORDED_MS{return Err(Error::Invalid("PITR recorded millisecond out of bounds"));}
+    Ok(ms)
+}
+#[cfg(test)]
+thread_local!{static TEST_CLOCK:std::cell::Cell<Option<u64>>=const{std::cell::Cell::new(None)};}
 const CHECKPOINT_MAGIC:&[u8;8]=b"ATPITCP1";
 const LOCK:&str="PITR.LOCK";
 const BASE:&str="base.pitr";
@@ -55,36 +73,45 @@ fn validate_checkpoint(c:PitrCheckpoint)->Result<()>{
 pub struct PitrInspection{
     pub base_generation:u64,pub head:PitrCheckpoint,pub format_version:u32,pub page_size:u32,
     pub segments:u64,pub pages:u64,pub archive_bytes:u64,
+    pub base_recorded_ms:Option<u64>,pub head_recorded_ms:Option<u64>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct PitrRecoveryReport{
     pub selected:PitrCheckpoint,pub archive_head:PitrCheckpoint,
     pub destination_identity:[u8;16],pub format_version:u32,pub page_size:u32,
     pub records:u64,pub tables:u64,pub logical_bytes:u64,pub physical_bytes:u64,
+    pub selected_recorded_ms:Option<u64>,pub head_recorded_ms:Option<u64>,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Kind{Base,Delta}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 struct Header{
     kind:Kind,archive:[u8;16],database:[u8;16],nonce_prefix:[u8;16],previous_digest:[u8;64],
-    prior:Meta,next:Meta,
+    prior:Meta,next:Meta,recorded_ms:Option<u64>,
 }
 impl Header{
     fn encode(self)->[u8;HEADER_BYTES]{
-        let mut h=[0u8;HEADER_BYTES];h[..8].copy_from_slice(MAGIC);
+        let mut h=[0u8;HEADER_BYTES];
+        if let Some(ms)=self.recorded_ms{h[..8].copy_from_slice(MAGIC_V2);h[9..16].copy_from_slice(&ms.to_be_bytes()[1..]);}
+        else{h[..8].copy_from_slice(MAGIC_V1);}
         h[8]=match self.kind{Kind::Base=>0,Kind::Delta=>1};
         h[16..32].copy_from_slice(&self.archive);h[32..48].copy_from_slice(&self.database);
         h[48..64].copy_from_slice(&self.nonce_prefix);h[64..128].copy_from_slice(&self.previous_digest);
         h[128..168].copy_from_slice(&meta_bytes(self.prior));h[168..208].copy_from_slice(&meta_bytes(self.next));h
     }
     fn decode(h:&[u8;HEADER_BYTES])->Result<Self>{
-        if &h[..8]!=MAGIC||h[9..16]!=[0;7]{return Err(Error::Corrupt("PITR archive segment header"));}
+        let recorded_ms=if &h[..8]==MAGIC_V1&&h[9..16]==[0;7]{None}
+            else if &h[..8]==MAGIC_V2{
+                let mut bytes=[0u8;8];bytes[1..].copy_from_slice(&h[9..16]);
+                Some(validate_recorded_time(u64::from_be_bytes(bytes)).map_err(|_|Error::Corrupt("invalid PITR recorded time"))?)
+            }else{return Err(Error::Corrupt("PITR archive segment header"));};
         let v=Self{kind:match h[8]{0=>Kind::Base,1=>Kind::Delta,_=>return Err(Error::Corrupt("PITR segment kind"))},
             archive:h[16..32].try_into().unwrap(),database:h[32..48].try_into().unwrap(),nonce_prefix:h[48..64].try_into().unwrap(),
-            previous_digest:h[64..128].try_into().unwrap(),prior:parse_meta(&h[128..168])?,next:parse_meta(&h[168..208])?};
+            previous_digest:h[64..128].try_into().unwrap(),prior:parse_meta(&h[128..168])?,next:parse_meta(&h[168..208])?,recorded_ms};
         v.validate()?;Ok(v)
     }
     fn validate(self)->Result<()>{
+        if let Some(ms)=self.recorded_ms{validate_recorded_time(ms)?;}
         if self.archive==[0;16]||self.database==[0;16]||self.prior.version!=self.next.version||self.prior.ps!=self.next.ps||self.prior.pages>self.next.pages{
             return Err(Error::Corrupt("PITR identity or metadata mismatch"));
         }
@@ -260,6 +287,13 @@ fn directory_extent(dir:&Path,base:u64)->Result<u64>{
     if max-base!=count{return Err(Error::Corrupt("gap in PITR archive generations"));}
     Ok(max)
 }
+#[derive(Clone,Copy)]
+enum Select{Generation(u64),RecordedTime(u64)}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct PitrTimeSelection{
+    pub selected:PitrCheckpoint,pub selected_recorded_ms:u64,pub head:PitrCheckpoint,
+    pub base_recorded_ms:u64,pub head_recorded_ms:u64,
+}
 struct Chain{
     inspection:PitrInspection,base_checkpoint:PitrCheckpoint,head:Header,selected:Header,selected_checkpoint:PitrCheckpoint,
 }
@@ -267,17 +301,30 @@ struct Chain{
 /// is used only for re-reading an already independently checked prefix into
 /// a private staging database, and its selected checkpoint is compared.
 fn scan(dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,select:Option<u64>,through:Option<u64>,
+    visitor:impl FnMut(Header,u64,&[u8])->Result<()>)->Result<Chain>{
+    scan_select(dir,key,minimum,select.map(Select::Generation),through,visitor)
+}
+fn scan_select(dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,select:Option<Select>,through:Option<u64>,
     mut visitor:impl FnMut(Header,u64,&[u8])->Result<()>)->Result<Chain>{
     if let Some(c)=minimum{validate_checkpoint(c)?;}
     let mut basefile=private_file(&dir.join(BASE),false,false)?;
     let (_,base_header)=read_header(&mut basefile)?;if base_header.kind!=Kind::Base{return Err(Error::Corrupt("PITR base file role"));}
     let base=base_header.next.generation;let full_head=directory_extent(dir,base)?;let end=through.unwrap_or(full_head);
-    let selected=select.unwrap_or(end);
+    let (selected,time)=match select{
+        Some(Select::Generation(g))=>(g,None),
+        Some(Select::RecordedTime(t))=>{
+            if through.is_some(){return Err(Error::Invalid("PITR time selection requires full archive verification"));}
+            (end,Some(validate_recorded_time(t)?))
+        },None=>(end,None),
+    };
     if end<base||end>full_head||selected<base||selected>end{return Err(Error::Invalid("requested PITR generation not archived"));}
     let (mut prior,mut head,mut bytes)=read_segment(&mut basefile,key,Kind::Base,&mut visitor)?;
     if prior!=base_header{return Err(Error::Corrupt("PITR base changed while reading"));}
     let base_checkpoint=head;
-    let mut wanted=(selected==base).then_some((prior,head));
+    let base_recorded_ms=prior.recorded_ms;
+    if time.is_some()&&base_recorded_ms.is_none(){return Err(Error::Invalid("legacy PITR archive has no authenticated recorded times"));}
+    let mut wanted=if let Some(t)=time{prior.recorded_ms.filter(|ms|*ms<=t).map(|_|(prior,head))}
+        else{(selected==base).then_some((prior,head))};
     let mut anchor_seen=minimum.is_none();
     if minimum.is_some_and(|c|c.generation==base){
         if minimum!=Some(head){return Err(Error::Invalid("externally trusted PITR checkpoint mismatch"));}
@@ -296,8 +343,12 @@ fn scan(dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,select:Option<u64>
         }
         let (h,c,n)=read_segment(&mut f,key,Kind::Delta,&mut visitor)?;
         if h!=peek{return Err(Error::Corrupt("PITR segment changed while reading"));}
+        match (prior.recorded_ms,h.recorded_ms){
+            (None,None)=>(),(Some(old),Some(new)) if old<=new=>(),
+            _=>return Err(Error::Corrupt("PITR archive timestamp regression or format switch")),
+        }
         bytes=bytes.checked_add(n).ok_or(Error::Corrupt("PITR archive byte count overflow"))?;
-        if generation==selected{wanted=Some((h,c));}
+        if time.map_or(generation==selected,|t|h.recorded_ms.is_some_and(|ms|ms<=t)){wanted=Some((h,c));}
         if minimum.is_some_and(|m|m.generation==generation){
             if minimum!=Some(c){return Err(Error::Invalid("externally trusted PITR checkpoint mismatch"));}
             anchor_seen=true;
@@ -305,9 +356,14 @@ fn scan(dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,select:Option<u64>
         prior=h;head=c;
     }
     if !anchor_seen{return Err(Error::Invalid("PITR archive does not contain trusted checkpoint"));}
+    if let Some(t)=time{
+        if prior.recorded_ms.is_none_or(|ms|t>ms)||base_recorded_ms.is_none_or(|ms|t<ms){
+            return Err(Error::Invalid("requested time outside authenticated PITR observation interval"));
+        }
+    }
     let (selected,selected_checkpoint)=wanted.ok_or(Error::Corrupt("selected PITR generation missing"))?;
     Ok(Chain{inspection:PitrInspection{base_generation:base,head,format_version:prior.next.version,page_size:prior.next.ps,
-        segments:end-base+1,pages:prior.next.pages,archive_bytes:bytes},base_checkpoint,head:prior,selected,selected_checkpoint})
+        segments:end-base+1,pages:prior.next.pages,archive_bytes:bytes,base_recorded_ms,head_recorded_ms:prior.recorded_ms},base_checkpoint,head:prior,selected,selected_checkpoint})
 }
 fn source_headers(db:&mut Db)->Result<(Meta,Meta)>{
     db.usable()?;if !db.file.encrypted()||db.header_degraded{return Err(Error::Invalid("PITR requires healthy encrypted native database"));}
@@ -349,17 +405,20 @@ fn publish_association(storage:&Backing,path:&Path,checkpoint:PitrCheckpoint)->R
     #[cfg(test)] crash_at("after_marker_sync");
     Ok(())
 }
-pub(crate) struct PitrWriter{archive:ArchiveLock,key:Zeroizing<[u8;32]>,head:PitrCheckpoint,meta:Meta,segments:u64,marker:PathBuf,base:PitrCheckpoint}
+pub(crate) struct PitrWriter{archive:ArchiveLock,key:Zeroizing<[u8;32]>,head:PitrCheckpoint,meta:Meta,segments:u64,marker:PathBuf,base:PitrCheckpoint,last_recorded_ms:Option<u64>}
 impl PitrWriter{
     fn create(db:&mut Db,dir:&Path,key:&[u8;32],marker:PathBuf)->Result<Self>{
+        Self::create_with_recorded_time(db,dir,key,marker,Some(recorded_time()?))
+    }
+    fn create_with_recorded_time(db:&mut Db,dir:&Path,key:&[u8;32],marker:PathBuf,recorded_ms:Option<u64>)->Result<Self>{
         crate::backup::require_new(&marker)?;
         key_check(key)?;if db.pitr.is_some(){return Err(Error::Invalid("PITR archive already attached"));}
         let (prior,next)=source_headers(db)?;let (database,_)=db.file.anchor_metadata(next.pages)?;
         let mut archive_id=[0u8;16];random(&mut archive_id)?;let mut nonce=[0u8;16];random(&mut nonce)?;
-        let h=Header{kind:Kind::Base,archive:archive_id,database,nonce_prefix:nonce,previous_digest:[0;64],prior,next};h.validate()?;
+        let h=Header{kind:Kind::Base,archive:archive_id,database,nonce_prefix:nonce,previous_digest:[0;64],prior,next,recorded_ms};h.validate()?;
         let archive=ArchiveLock::create(dir)?;let head=write_segment(&mut db.file,&archive.dir,h,key)?;
         publish_association(&db.file,&marker,head)?;
-        Ok(Self{archive,key:Zeroizing::new(*key),head,meta:next,segments:1,marker,base:head})
+        Ok(Self{archive,key:Zeroizing::new(*key),head,meta:next,segments:1,marker,base:head,last_recorded_ms:recorded_ms})
     }
     fn open(db:&mut Db,dir:&Path,key:&[u8;32],minimum:Option<PitrCheckpoint>,marker:PathBuf)->Result<Self>{
         let base=read_association(&db.file,&marker)?;
@@ -380,18 +439,29 @@ impl PitrWriter{
         }
         dirsync(&archive.dir)?; // establish durability of any visible head
         dirsync(crate::backup::parent_of(&marker))?;
-        Ok(Self{archive,key:Zeroizing::new(*key),head:chain.inspection.head,meta:current,segments:chain.inspection.segments,marker,base})
+        Ok(Self{archive,key:Zeroizing::new(*key),head:chain.inspection.head,meta:current,segments:chain.inspection.segments,marker,base,last_recorded_ms:chain.head.recorded_ms})
     }
-    pub(crate) fn append(&mut self,storage:&mut Backing,prior:Meta,next:Meta)->Result<()>{
+    /// Refuse backward clock observations before publishing any new native intent.
+    pub(crate) fn next_recorded_time(&self)->Result<Option<u64>>{
+        let Some(last)=self.last_recorded_ms else{return Ok(None);};
+        let ms=recorded_time()?;
+        if ms<last{return Err(Error::Invalid("PITR wall clock moved backwards; correct system clock before committing"));}
+        Ok(Some(ms))
+    }
+    pub(crate) fn append(&mut self,storage:&mut Backing,prior:Meta,next:Meta,recorded_ms:Option<u64>)->Result<()>{
         if read_association(storage,&self.marker)?!=self.base||self.meta!=prior||self.head.generation!=prior.generation||self.segments>=MAX_SEGMENTS||
             storage.anchor_metadata(next.pages)?.0!=self.head.database_identity{
             return Err(Error::Invalid("PITR attached archive head mismatch or segment limit"));
         }
+        match (self.last_recorded_ms,recorded_ms){
+            (None,None)=>(),(Some(old),Some(new)) if old<=new=>(),
+            _=>return Err(Error::Invalid("PITR archive timestamp regression or format switch")),
+        }
         let mut nonce=[0u8;16];random(&mut nonce)?;
         let header=Header{kind:Kind::Delta,archive:self.head.archive_identity,database:self.head.database_identity,nonce_prefix:nonce,
-            previous_digest:self.head.segment_digest,prior,next};
+            previous_digest:self.head.segment_digest,prior,next,recorded_ms};
         let head=write_segment(storage,&self.archive.dir,header,&self.key)?;
-        self.head=head;self.meta=next;self.segments+=1;Ok(())
+        self.head=head;self.meta=next;self.segments+=1;self.last_recorded_ms=recorded_ms;Ok(())
     }
     fn checkpoint(&self)->PitrCheckpoint{self.head}
 }
@@ -456,21 +526,41 @@ pub fn inspect(dir:impl AsRef<Path>,key:&[u8;32],minimum:Option<PitrCheckpoint>)
     let chain=scan(&archive.dir,key,minimum,None,None,|_,_,_|Ok(()))?;
     dirsync(&archive.dir)?;Ok(chain.inspection)
 }
+/// Select the latest authenticated native generation observed at or before
+/// the requested Unix millisecond. The requested time must be in the
+/// recorded observation interval; timestamps are not trusted external time.
+pub fn select_recorded_time(dir:impl AsRef<Path>,key:&[u8;32],minimum:Option<PitrCheckpoint>,milliseconds:u64)->Result<PitrTimeSelection>{
+    key_check(key)?;let archive=ArchiveLock::open(dir.as_ref())?;
+    let chain=scan_select(&archive.dir,key,minimum,Some(Select::RecordedTime(milliseconds)),None,|_,_,_|Ok(()))?;
+    dirsync(&archive.dir)?;
+    let unavailable=Error::Corrupt("PITR time observation missing");
+    Ok(PitrTimeSelection{selected:chain.selected_checkpoint,selected_recorded_ms:chain.selected.recorded_ms.ok_or(Error::Corrupt("PITR selected time missing"))?,
+        head:chain.inspection.head,base_recorded_ms:chain.inspection.base_recorded_ms.ok_or(unavailable)?,head_recorded_ms:chain.inspection.head_recorded_ms.ok_or(Error::Corrupt("PITR head time missing"))?})
+}
 /// Explicitly replay one archived generation to a new encrypted native file.
 /// Complete chain authentication precedes any output; no source DB is needed
 /// and no decrypted staging file exists. Fresh output crypto identity/DEK,
 /// exact native selected/previous headers, page IDs, pages and row/schema data.
 pub fn recover(dir:impl AsRef<Path>,destination:impl AsRef<Path>,generation:u64,key:&[u8;32],minimum:Option<PitrCheckpoint>,
     destination_password:&[u8],destination_key:Option<&[u8;32]>)->Result<PitrRecoveryReport>{
+    recover_select(dir.as_ref(),destination.as_ref(),Select::Generation(generation),key,minimum,destination_password,destination_key)
+}
+/// Resolve a recorded time and restore while holding one continuous archive lock.
+pub fn recover_recorded_time(dir:impl AsRef<Path>,destination:impl AsRef<Path>,milliseconds:u64,key:&[u8;32],minimum:Option<PitrCheckpoint>,
+    destination_password:&[u8],destination_key:Option<&[u8;32]>)->Result<PitrRecoveryReport>{
+    recover_select(dir.as_ref(),destination.as_ref(),Select::RecordedTime(milliseconds),key,minimum,destination_password,destination_key)
+}
+fn recover_select(dir:&Path,destination:&Path,selection:Select,key:&[u8;32],minimum:Option<PitrCheckpoint>,
+    destination_password:&[u8],destination_key:Option<&[u8;32]>)->Result<PitrRecoveryReport>{
     key_check(key)?;
     if destination_key.is_some_and(|k|k==key){return Err(Error::Invalid("PITR archive/destination keys must be independent"));}
     if destination_password.is_empty()||destination_password.len()>1024{return Err(Error::Invalid("destination password length must be 1..1024 bytes"));}
-    let dest=destination.as_ref();crate::backup::require_new(dest)?;crate::journal::ensure_no_pending(dest)?;crate::journal::ensure_no_association(dest)?;
-    let archive=ArchiveLock::open(dir.as_ref())?;
+    let dest=destination;crate::backup::require_new(dest)?;crate::journal::ensure_no_pending(dest)?;crate::journal::ensure_no_association(dest)?;
+    let archive=ArchiveLock::open(dir)?;
     if fs::canonicalize(crate::backup::parent_of(dest))?.starts_with(&archive.dir){return Err(Error::Invalid("PITR recovery destination must be outside archive"));}
-    let checked=scan(&archive.dir,key,minimum,Some(generation),None,|_,_,_|Ok(()))?;
+    let checked=scan_select(&archive.dir,key,minimum,Some(selection),None,|_,_,_|Ok(()))?;
     dirsync(&archive.dir)?;
-    let selected=checked.selected;let checkpoint=checked.selected_checkpoint;
+    let selected=checked.selected;let checkpoint=checked.selected_checkpoint;let generation=checkpoint.generation;
     let (file,path)=tempfile::NamedTempFile::new_in(crate::backup::parent_of(dest))?.into_parts();
     let mut storage=Backing::init_rotatable(file,selected.next.version,selected.next.ps,destination_password,destination_key)?;
     let mut pair=[selected.prior;2];pair[(selected.next.generation%2)as usize]=selected.next;
@@ -506,7 +596,7 @@ pub fn recover(dir:impl AsRef<Path>,destination:impl AsRef<Path>,generation:u64,
     drop(db);crate::backup::publish(path,dest)?;
     Ok(PitrRecoveryReport{selected:checkpoint,archive_head:checked.inspection.head,destination_identity,
         format_version:stats.format_version,page_size:stats.page_size,records,tables,
-        logical_bytes:stats.committed_bytes,physical_bytes:stats.physical_file_bytes})
+        logical_bytes:stats.committed_bytes,physical_bytes:stats.physical_file_bytes,selected_recorded_ms:selected.recorded_ms,head_recorded_ms:checked.inspection.head_recorded_ms})
 }
 #[cfg(test)]
 pub(crate) fn crash_at(stage:&str){
@@ -601,4 +691,85 @@ mod tests{
             assert_eq!(fs::read(crate::journal::sidecar_path(&source).unwrap()).unwrap(),pending);
         }
     }
+    struct ClockReset;
+    impl Drop for ClockReset{fn drop(&mut self){TEST_CLOCK.with(|c|c.set(None));}}
+    fn test_time(ms:u64){TEST_CLOCK.with(|c|c.set(Some(ms)));}
+    #[test]
+    fn recorded_time_selection_restore_and_clock_regression(){
+        let _clock=ClockReset;
+        let d=tempfile::tempdir().unwrap();let source=d.path().join("source");let archive=d.path().join("archive");
+        let mut db=JournalDb::create(&source,4096,PW,None).unwrap();
+        db.put(1,b"base").unwrap();
+        test_time(1000);
+        let base=create_raw_archive(&mut db,&archive,KEY).unwrap();
+        test_time(2000);db.put(1,b"first").unwrap();
+        let first=raw_checkpoint(&db).unwrap();
+        db.put(2,"မြန်မာ".as_bytes()).unwrap();let tie=raw_checkpoint(&db).unwrap();
+        assert_eq!(tie.generation,first.generation+1);
+        // An observed backward clock must not publish native intent or advance
+        // generation; the same handle can commit after the clock is corrected.
+        test_time(1999);assert!(db.put(3,b"must not commit").is_err());
+        assert_eq!(raw_checkpoint(&db).unwrap(),tie);assert!(db.get(3).unwrap().is_none());
+        assert!(!crate::journal::sidecar_path(&source).unwrap().exists());
+        test_time(3000);db.delete(1).unwrap();let head=raw_checkpoint(&db).unwrap();drop(db);
+        let info=inspect(&archive,KEY,Some(head)).unwrap();assert_eq!(info.base_recorded_ms,Some(1000));assert_eq!(info.head_recorded_ms,Some(3000));
+        for (ms,cp,seen) in [(1000,base,1000),(1999,base,1000),(2000,tie,2000),(2999,tie,2000),(3000,head,3000)]{
+            let r=select_recorded_time(&archive,KEY,Some(head),ms).unwrap();
+            assert_eq!(r.selected,cp);assert_eq!(r.selected_recorded_ms,seen);assert_eq!(r.head,head);
+        }
+        for invalid in [0,999,3001,MAX_RECORDED_MS+1]{
+            assert!(select_recorded_time(&archive,KEY,Some(head),invalid).is_err());
+            let dest=d.path().join(format!("invalid-{invalid}"));
+            assert!(recover_recorded_time(&archive,&dest,invalid,KEY,Some(head),OUT,None).is_err());assert!(!dest.exists());
+        }
+        let before=fs::read(&source).unwrap();
+        let dest=d.path().join("restored");let r=recover_recorded_time(&archive,&dest,2500,KEY,Some(head),OUT,None).unwrap();
+        assert_eq!(r.selected,tie);assert_eq!(r.selected_recorded_ms,Some(2000));assert_eq!(r.head_recorded_ms,Some(3000));
+        let mut restored=Db::open_encrypted(&dest,OUT,None).unwrap();
+        assert_eq!(restored.get(1).unwrap().unwrap(),b"first");
+        assert_eq!(restored.get(2).unwrap().unwrap(),"မြန်မာ".as_bytes());assert!(restored.get(3).unwrap().is_none());
+        assert_eq!(fs::read(&source).unwrap(),before);
+        // Timestamp bytes, including base and delta, are bound to AEAD.
+        let delta=delta_path(&archive,head.generation);let mut bad=fs::read(&delta).unwrap();bad[15]^=1;fs::write(&delta,&bad).unwrap();
+        assert!(select_recorded_time(&archive,KEY,Some(base),2000).is_err());
+        let failed=d.path().join("tampered-restore");assert!(recover_recorded_time(&archive,&failed,2000,KEY,Some(base),OUT,None).is_err());assert!(!failed.exists());
+    }
+    #[test]
+    fn legacy_v1_archive_read_append_recover_without_invented_times(){
+        let _clock=ClockReset;test_time(9000);
+        let d=tempfile::tempdir().unwrap();let source=d.path().join("source");let archive=d.path().join("archive");
+        let mut db=JournalDb::create(&source,4096,PW,None).unwrap();db.put(1,b"legacy").unwrap();
+        let marker=crate::journal::pitr_association_path(&source).unwrap();
+        let writer=PitrWriter::create_with_recorded_time(db.pitr_inner_mut(),&archive,KEY,marker,None).unwrap();
+        let base=writer.checkpoint();db.pitr_inner_mut().pitr=Some(writer);drop(db);
+        assert_eq!(&fs::read(archive.join(BASE)).unwrap()[..8],MAGIC_V1);
+        let mut db=open_raw_database(&source,PW,None,&archive,KEY,Some(base)).unwrap();
+        test_time(1);db.put(2,b"legacy append").unwrap();let head=raw_checkpoint(&db).unwrap();drop(db);
+        assert_eq!(&fs::read(delta_path(&archive,head.generation)).unwrap()[..8],MAGIC_V1);
+        let info=inspect(&archive,KEY,Some(head)).unwrap();assert_eq!(info.base_recorded_ms,None);assert_eq!(info.head_recorded_ms,None);
+        assert!(select_recorded_time(&archive,KEY,Some(head),9000).is_err());
+        let failed=d.path().join("invalid");assert!(recover_recorded_time(&archive,&failed,9000,KEY,Some(head),OUT,None).is_err());assert!(!failed.exists());
+        let dest=d.path().join("legacy-restore");let r=recover(&archive,&dest,head.generation,KEY,Some(head),OUT,None).unwrap();
+        assert_eq!(r.selected_recorded_ms,None);let mut restored=Db::open_encrypted(&dest,OUT,None).unwrap();
+        assert_eq!(restored.get(1).unwrap().unwrap(),b"legacy");assert_eq!(restored.get(2).unwrap().unwrap(),b"legacy append");
+    }
+    #[test]
+    fn authenticated_time_chain_rejects_regression_and_mixed_versions(){
+        let _clock=ClockReset;
+        let d=tempfile::tempdir().unwrap();let source=d.path().join("source");let archive=d.path().join("archive");
+        let mut db=JournalDb::create(&source,4096,PW,None).unwrap();db.put(1,b"base").unwrap();
+        test_time(1000);create_raw_archive(&mut db,&archive,KEY).unwrap();
+        test_time(2000);db.put(2,b"next").unwrap();let head=raw_checkpoint(&db).unwrap();drop(db);
+        let mut basefile=private_file(&archive.join(BASE),false,false).unwrap();let (_,base_h)=read_header(&mut basefile).unwrap();
+        let mut deltafile=private_file(&delta_path(&archive,head.generation),false,false).unwrap();let (_,delta_h)=read_header(&mut deltafile).unwrap();
+        let mut native=Backing::open_encrypted(&source,VERSION,PW,None).unwrap();
+        for (idx,invalid_time) in [Some(999),None].into_iter().enumerate(){
+            let other=d.path().join(format!("invalid-{idx}"));let lock=ArchiveLock::create(&other).unwrap();
+            let mut h=base_h;random(&mut h.nonce_prefix).unwrap();let base=write_segment(&mut native,&lock.dir,h,KEY).unwrap();
+            let mut h=delta_h;h.recorded_ms=invalid_time;h.previous_digest=base.segment_digest;random(&mut h.nonce_prefix).unwrap();
+            let cp=write_segment(&mut native,&lock.dir,h,KEY).unwrap();drop(lock);
+            assert!(inspect(&other,KEY,Some(cp)).is_err());assert!(select_recorded_time(&other,KEY,Some(cp),1000).is_err());
+        }
+    }
+
 }

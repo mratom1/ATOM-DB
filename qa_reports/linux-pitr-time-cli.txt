@@ -1,0 +1,1 @@
+PASS native CLI: authenticated raw/relational generation and recorded-time recovery, exact historical Unicode/u64/schema/index rows, no-clobber, wrong key/minimum denial, source unchanged, new destination credentials

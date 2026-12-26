@@ -1,0 +1,6 @@
+{"records":100000,"updated_records":1000,"value_bytes":32,"page_size":4096,"source_physical_bytes":5852400,"archive_bytes":5784336,"recorded_time_select_s":0.013702,"bulk_journal_archive_s":0.077214,"update_journal_archive_s":0.014187,"prior_time_recover_s":0.348548,"prior_exact_check_s":0.284569,"head_time_recover_s":0.333966,"head_exact_check_s":0.238722,"exact":true}
+records=100000 peak_child_rss_kib=68360 elapsed_s=1.636369
+{"records":1000000,"updated_records":10000,"value_bytes":32,"page_size":4096,"source_physical_bytes":58272064,"archive_bytes":57697824,"recorded_time_select_s":0.098914,"bulk_journal_archive_s":0.695132,"update_journal_archive_s":0.032097,"prior_time_recover_s":0.926621,"prior_exact_check_s":0.587734,"head_time_recover_s":0.904554,"head_exact_check_s":0.692184,"exact":true}
+records=1000000 peak_child_rss_kib=69080 elapsed_s=4.905211
+{"records":10000000,"updated_records":100000,"value_bytes":32,"page_size":4096,"source_physical_bytes":582505928,"archive_bytes":576869648,"recorded_time_select_s":0.988166,"bulk_journal_archive_s":8.986365,"update_journal_archive_s":0.325621,"prior_time_recover_s":8.583761,"prior_exact_check_s":3.639368,"head_time_recover_s":7.943447,"head_exact_check_s":3.904507,"exact":true}
+records=10000000 peak_child_rss_kib=75288 elapsed_s=40.205706

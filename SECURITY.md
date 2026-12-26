@@ -85,3 +85,13 @@ Native raw RF=1 signed static ownership is now implemented in `src/topology.rs`,
 for its exact trust model, actual CLI and Rust integration, evidence and
 remaining gates. Unix ownership only; not replication, quorum consensus,
 failover, dynamic rebalancing, distributed SQL or transactions.
+
+## Authenticated recorded-time physical PITR
+
+New v2 archives authenticate a bounded Unix millisecond observation in every
+segment header, enforce a nondecreasing timeline and allow exact native
+generation restore selected by recorded time under one archive lock. Old v1
+archives remain generation-only and writable without conversion. See
+[RECORDED_TIME_PITR.md](RECORDED_TIME_PITR.md) for API, CLI and limitations.
+This is still physical COW redo, not a complete logical WAL or independently
+trusted timing service.
