@@ -6,5 +6,6 @@ name = "atomdb-sdk"
 version = "0.4.0"
 description = "ATOM DB native embedded and verified TLS developer preview"
 requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
 [tool.setuptools]
 py-modules = ["atomdb"]

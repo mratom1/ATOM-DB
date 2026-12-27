@@ -24,6 +24,7 @@ def main():
     copy(ROOT/"examples/sdk_quickstart.rs",out/"examples/sdk_quickstart.rs")
     for example in ("distributed_client.rs","mvcc_points_bench.rs","mvcc_ranges_bench.rs","pitr_bench.rs","pitr_time_bench.rs","pitr_replica_bench.rs","replicated_apply_bench.rs"):
         if (ROOT/"examples"/example).exists():copy(ROOT/"examples"/example,out/"examples"/example)
+    for name in ("LICENSE", "NOTICE"): copy(ROOT/name,out/name)
     for document in sorted(ROOT.glob("*.md")):
         copy(document,out/document.name)
     nd=out/"sdk/node/native/linux-x64";nd.mkdir(parents=True);copy(P(o.node_addon),nd/"atomdb.node");copy(library,nd/"libatomdb.so")
@@ -35,19 +36,21 @@ def main():
     jar_dir=out/"sdk/android/atomdb-java.jar";java_pkg=P(o.java_classes)/"com/atomdb"
     args=[o.jar,"cf",jar_dir]
     for f in sorted(java_pkg.glob("AtomDatabase*.class")):args+=["-C",str(P(o.java_classes)),str(f.relative_to(P(o.java_classes)))]
+    args += ["-C",str(ROOT),"LICENSE","-C",str(ROOT),"NOTICE"]
     run(*args)
     # C# local NuGet feed, package ID AtomDb, no online publishing.
     run(o.dotnet,"pack",ROOT/"sdk/dotnet/AtomDb/AtomDb.csproj","--no-restore","-c","Release",f"-p:AtomDbNativePath={library}","-o",packages)
     # Platform-specific ctypes wheel: native file bundled and discovered by import.
     wheel_src=out/".wheel-build";pkg=wheel_src/"atomdb";pkg.mkdir(parents=True)
     copy(ROOT/"sdk/python/atomdb.py",pkg/"__init__.py");copy(library,pkg/"native/linux-x64/libatomdb.so")
+    for name in ("LICENSE","NOTICE"):copy(ROOT/name,wheel_src/name)
     (wheel_src/"setup.py").write_text('''from setuptools import setup
 from wheel.bdist_wheel import bdist_wheel
 class LinuxWheel(bdist_wheel):
  def finalize_options(self):
   super().finalize_options(); self.root_is_pure=False
  def get_tag(self): return ('py3','none','linux_x86_64')
-setup(name='atomdb-sdk',version='0.4.0',packages=['atomdb'],package_data={'atomdb':['native/linux-x64/libatomdb.so']},cmdclass={'bdist_wheel':LinuxWheel},python_requires='>=3.10')
+setup(name='atomdb-sdk',version='0.4.0',license='Apache-2.0',license_files=['LICENSE','NOTICE'],packages=['atomdb'],package_data={'atomdb':['native/linux-x64/libatomdb.so']},cmdclass={'bdist_wheel':LinuxWheel},python_requires='>=3.10')
 ''')
     run(sys.executable,"setup.py","bdist_wheel","--dist-dir",packages,cwd=wheel_src)
     # Remove our internally generated packaging scratch only.

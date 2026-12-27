@@ -189,3 +189,9 @@ The adaptive single-column COUNT(*) grouping path reuses the authenticated ephem
 The additive point function uses the existing native local handle lock, checked schema/row decoder and accepted type mask. It refuses remote/raw/closed handles and invalid table names, returns no row on missing/invalid/type failure, and does not write, skip encryption authentication, or relax remote SQL ACLs. Callback reentry remains BUSY; native callback pointers are borrowed only during delivery. No database format, key lifecycle, crypto algorithm or trust policy changes.
 
 မြန်မာ။ Direct row lookup သည် local handle lock၊ schema/row check နှင့် type mask ကို မပြောင်းဘဲ အသုံးပြုသည်။ Remote/raw/closed handle တွင် ငြင်းပယ်ပြီး encryption/ACL ကို မကျော်လွှားပါ။ Callback ပြန်ခေါ်နေစဉ် handle တစ်ခုတည်း ထပ်သုံးလျှင် BUSY ဖြစ်သည်။
+
+### License and verified platform scope
+
+Apache-2.0 is a software copyright license, not a security certificate. It does not weaken encryption, offline database ownership or the fail-closed file locks. The [current feature matrix](CURRENT_FEATURE_MATRIX.md) records exact OS/runtime scope and the [limitations](KNOWN_LIMITATIONS.md) remain applicable. No security certification, full-device QA or production release is implied by the license.
+
+မြန်မာ။ Apache 2.0 သည် software အသုံးပြု/ဖြန့်ချိခွင့်ဖြစ်ပြီး security certification မဟုတ်ပါ။ Encrypt/lock/access control များကို မလျှော့ထားပါ။

@@ -60,3 +60,7 @@ Rust၊ C/C++၊ Dart/Flutter၊ Java/JNI၊ Python၊ Go၊ JS/TS၊ C# package
 
 ## စမ်းသပ်မှုနှင့် လုံခြုံရေး
 File format version မသိသော engine အဟောင်းနှင့် ရော၍ write မလုပ်ပါနှင့်။ Source ကို အရင် backup ထုတ်ပြီး migration/upgrade အပြီး exact verification လုပ်မှ app connection ပြောင်းပါ။ Password မှားသွင်းလျှင် data ဖျက်သည့် feature မပါ။ Encryption သည် malicious process၊ compromised private key၊ physical disk failure အားလုံးကို အလိုအလျောက် မကာကွယ်နိုင်ပါ။ Independent security review နှင့် full production release gate မပြီးသေးသဖြင့် sensitive production data အတွက် ယခု preview ကို မသုံးပါနှင့်။
+
+## လိုင်စင်
+
+ATOM DB core ကို [Apache 2.0](LICENSE) သတ်မှတ်ချက်နှင့်အညီ personal/commercial အခမဲ့သုံးနိုင်သည်။ User database ဖိုင်များသည် user ကိုယ်တိုင်ပိုင်ဆိုင်ပြီး server သို့ အလိုအလျောက်မပို့ပါ။ Optional paid support/tools/hosting သည် core အသုံးပြုခြင်းအတွက် မဖြစ်မနေမဟုတ်ပါ။ [လက်ရှိ OS စစ်ဆေးမှု](CURRENT_FEATURE_MATRIX.md#platform-evidence--do-not-conflate-earlier-os-tests-with-latest-source) ကို ကြည့်ပါ။

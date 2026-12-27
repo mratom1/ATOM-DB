@@ -49,8 +49,8 @@ def main():
     device = target / 'aarch64-apple-ios/release/libatomdb.a'
     sim = work / 'libatomdb.a'
     run('lipo', '-create', target / 'aarch64-apple-ios-sim/release/libatomdb.a', target / 'x86_64-apple-ios/release/libatomdb.a', '-output', sim)
-    run('lipo', '-verify_arch', 'arm64', device)
-    run('lipo', '-verify_arch', 'arm64', 'x86_64', sim)
+    run('lipo', device, '-verify_arch', 'arm64')
+    run('lipo', sim, '-verify_arch', 'arm64', 'x86_64')
     xc = stage / 'AtomDB.xcframework'
     run('xcodebuild', '-create-xcframework', '-library', device, '-headers', headers, '-library', sim, '-headers', headers, '-output', xc)
     with (xc / 'Info.plist').open('rb') as f:
@@ -66,8 +66,10 @@ def main():
     shutil.copy2(out / 'qa/simulator-runtime.txt', stage / 'SIMULATOR_TEST_RESULT.txt')
     shutil.copy2(ROOT / 'sdk/c/smoke.c', stage / 'smoke.c')
     shutil.copy2(ROOT / 'tools/qa/apple_ios_smoke.m', stage / 'apple_ios_smoke.m')
+    for name in ("LICENSE", "NOTICE"):
+        copy(ROOT / name, stage / name)
     add_ios_licenses(stage)
-    (stage / 'PACKAGE.json').write_text(json.dumps({'project':'ATOM DB','version':'0.4.0','commit':a.commit,'status':'native embedded developer preview','platform':'iOS','device_arch':['arm64'],'simulator_arch':['arm64','x86_64'],'runtime_test':'host-architecture iOS Simulator C ABI smoke; physical device untested','scope':'static C ABI XCFramework; no Studio, signed app, server installer or App Store provisioning'}, indent=2)+'\n',encoding='utf-8')
+    (stage / 'PACKAGE.json').write_text(json.dumps({'project':'ATOM DB','version':'0.4.0','license':'Apache-2.0','commit':a.commit,'status':'native embedded developer preview','platform':'iOS','device_arch':['arm64'],'simulator_arch':['arm64','x86_64'],'runtime_test':'host-architecture iOS Simulator C ABI smoke; physical device untested','scope':'static C ABI XCFramework; no Studio, signed app, server installer or App Store provisioning'}, indent=2)+'\n',encoding='utf-8')
     (stage / 'INTEGRATION.txt').write_text('Add AtomDB.xcframework to the Xcode target (Do Not Embed for static libraries). Import AtomDB or include atomdb.h. Link Security, CoreFoundation and SystemConfiguration frameworks and libiconv as needed. Use writable app sandbox paths. See smoke.c for the C API. No network or account is required for embedded use. Physical-device runtime and distribution signing have not been verified.\n', encoding='utf-8')
     def sha(path):
         with path.open('rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()

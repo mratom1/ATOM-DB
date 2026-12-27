@@ -60,3 +60,7 @@ Python connect_remote, Go ConnectRemote, Node RemoteDatabase, C# Database.Connec
 
 ### Version နှင့် error စီမံခြင်း
 Query row များ အချို့ပြန်လာရုံနှင့် operation အောင်သည်ဟု မယူဆပါ။ Final success ကိုစစ်ပါ။ Transport ပျက်သွားသော write အတွက် actual commit အခြေအနေကို စစ်ပြီးမှ retry လုပ်ရသည်။ Database ကို အဟောင်း engine binary နှင့် မသိသော format တွေ ပြန်ရေးမလုပ်ပါနှင့်။ `CURRENT_FEATURE_MATRIX.md` တွင် platform လိုက် အောင်ခဲ့သော runtime စမ်းသပ်မှုများနှင့် genuine limitations သီးသန့်ဖော်ပြထားပါသည်။
+
+## လိုင်စင်နှင့် OS အလိုက် ရယူခြင်း
+
+ATOM DB core ကို [Apache 2.0](LICENSE) အောက်တွင် personal/commercial အသုံးပြုနိုင်ပါသည်။ Distribution တွင် license နှင့် attribution notice များပါဝင်ရမည်။ Embedded/self-hosted အသုံးပြုရန် account၊ license key၊ internet မလိုပါ။ သင့် OS အတွက် စစ်ဆေးထားသော package ကို [current matrix](CURRENT_FEATURE_MATRIX.md#platform-evidence--do-not-conflate-earlier-os-tests-with-latest-source) မှ ရွေးပါ။

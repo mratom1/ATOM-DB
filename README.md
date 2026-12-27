@@ -4,9 +4,9 @@ Independent, Rust-native database engine for embedded applications and experimen
 
 [![Core CI](https://github.com/mratom1/ATOM-DB/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mratom1/ATOM-DB/actions/workflows/ci.yml)
 
-**Unreleased 0.4.0. Not production-ready.** Verified public cross-platform checkpoint [34d0f97](https://github.com/mratom1/ATOM-DB/actions/runs/52108177828): Linux 317, Windows 283, macOS 316 test passes, zero failures. Counts are executions across platforms, not 916 distinct tests. Feature-gated server/PQ and platform-specific tests are documented separately. The live CI badge tracks subsequent pushes.
+**0.4.0 developer preview — Apache-2.0.** Native desktop and Android x86_64 embedded SDK tests passed; [latest core regression at 9041dc4](https://github.com/mratom1/ATOM-DB/actions/runs/52125606424) passed Windows, Linux and macOS. [Strict-PQ/SQL CI](https://github.com/mratom1/ATOM-DB/actions/runs/52125606545), PostgreSQL migration and cross-DB migration CI also passed. iOS simulator, physical mobile device and browser-native offline runtime are not yet fully verified; full-system production readiness is not claimed.
 
-မြန်မာ။ 0.4.0 ကို မဖြန့်ချိသေးပါ။ အထက်ပါ checkpoint တွင် Linux၊ Windows၊ macOS စစ်ဆေးမှုအားလုံး အောင်သည်။ Platform အားလုံးတွင် ပြန်စစ်ထားသည့် tests စုစုပေါင်း 916 ကြိမ် အောင်မြင်ခြင်းဖြစ်ပြီး test အမျိုးအစား 916 ခုဟု မဆိုလိုပါ။ Production-ready အဖြစ် မသတ်မှတ်သေးပါ။
+မြန်မာ။ 0.4.0 သည် Apache-2.0 အောက်ရှိ အများသုံး developer preview ဖြစ်သည်။ Desktop OS များနှင့် Android x86_64 emulator တွင် packaged database runtime စစ်ဆေးအောင်မြင်ထားသည်။ iOS simulator၊ ဖုန်းအစစ်နှင့် browser offline runtime အပါအဝင် ကျန်ရှိသော production gate များကို [current matrix](CURRENT_FEATURE_MATRIX.md) တွင် အမှန်အတိုင်း ဖော်ပြထားသည်။
 
 ## Start here
 
@@ -59,7 +59,7 @@ Raw reads print hexadecimal. Compaction writes a new destination and preserves t
 
 ## Source and packaging
 
-Native engine and CLI: `src/`; language bindings: `sdk/`; Flutter Studio: `studio/`; deployment examples: `deploy/`. Platform-specific runtime evidence is recorded separately in the matrix. The archive contains no Git remote or separate open-source license; the owner controls distribution. Current full production installers, universal SDK packages and Apple runtime verification are not yet complete.
+Native engine and CLI: `src/`; language bindings: `sdk/`; Flutter Studio: `studio/`; deployment examples: `deploy/`. Source and existing core are licensed under [Apache-2.0](LICENSE); see [NOTICE](NOTICE) and the third-party license inventory in binary packages. Current previews are native embedded developer SDKs, not full production installers or server/cluster distributions.
 
 Latest engine evidence: [release verification logs and report](TEST_REPORT_DISTRIBUTED.md#inherited-committed-prefix-signed-heartbeat-and-native-automatic-failover--2026-12-26) and [replica verification](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report), including actual opt-in three-node native raw automatic leader failover, signed heartbeat, inherited barrier and covered prefix, online quorum-only native raw application, exact historical committed catch-up and safe older uncommitted conflict repair, signed raw-batch membership, quorum-only encrypted native apply and atomic marker, encrypted replicated-log entries and majority commit proofs, strict-PQ network append/ACK/commit receipts and election campaigns and fixed-membership durable majority election certificates, automatic independent native-verifying checkpoint authority, signed-target strict-PQ follower, offline retry and restart, revocation, exact recovery and bounded native/SQL batch updates.
 
@@ -87,3 +87,16 @@ ATOM DB သည် Rust ဖြင့် ကိုယ်ပိုင်တည်�
 Database migration uses one auto-detect entry point for SQLite files and PostgreSQL/MySQL/MariaDB/MongoDB connection strings. See [Migration guide](MIGRATION_GUIDE.md) for supported native mappings, explicit compatibility reports, encrypted no-clobber verification and connector requirements. Source database engines are never used as ATOM DB storage.
 
 မြန်မာ။ SQLite၊ PostgreSQL၊ MySQL/MariaDB နှင့် MongoDB မှ data ပြောင်းရွှေ့ရန် common auto detect migration tool ပါရှိသည်။ မကိုက်ညီသည့် SQL/index/constraint semantics များကို report ဖြင့် ဖော်ပြပေးသည်။
+
+## License and business model
+
+[Apache License 2.0](LICENSE) permits personal and commercial use, modification, bundling and redistribution under its conditions, including preserving applicable attribution and license notices. The license also includes a patent grant under its terms. Third-party software retains its own license. ATOM DB embedded and self-hosted core require no license key, paid account, internet connection or mandatory owner-operated server. No existing core feature is made paid by this license.
+
+Planned **optional** commercial offerings: supported deployments and migration assistance, paid management/automation tools, enterprise support, and optional managed hosting charged according to the resources/support purchased. These are proposed business offerings, not currently sold or promised services. Pricing and service terms will be separate; customer data remains under the customer's control. The Apache-licensed core remains available without requiring purchase.
+
+မြန်မာ။ Apache 2.0 အောက်တွင် ကိုယ်ပိုင်သုံးခြင်း၊ စီးပွားဖြစ် App တွင် ထည့်သုံးခြင်း၊ ပြင်ဆင်ခြင်း၊ ပြန်လည်ဖြန့်ချိခြင်းတို့ကို သတ်မှတ်ထားသည့် license နှင့် attribution စည်းကမ်းများအတိုင်း အခမဲ့ ပြုလုပ်နိုင်သည်။ Embedded/offline နှင့် ကိုယ်ပိုင် server တွင် အသုံးပြုရန် account၊ license key၊ internet၊ ATOM ပိုင် server သို့ မဖြစ်မနေ ချိတ်ဆက်ရန် မလိုပါ။ Third-party library များသည် ၎င်းတို့၏ မူရင်း license ကို ဆက်လက်လိုက်နာရမည်။ အနာဂတ်တွင် support၊ deployment/migration အကူအညီ၊ စီမံခန့်ခွဲမှု tool များနှင့် ရွေးချယ်နိုင်သော cloud hosting အတွက်သာ ဝင်ငွေရှာနိုင်သည်။ လက်ရှိဝယ်ယူနိုင်သော paid service ဟု မဆိုလိုပါ။
+
+### Additional verified SDK downloads
+
+- [Windows ARM64](https://github.com/mratom1/ATOM-DB/actions/runs/52127138316/artifacts/17983411590), [Linux ARM64](https://github.com/mratom1/ATOM-DB/actions/runs/52127138316/artifacts/17983835954), [macOS Intel](https://github.com/mratom1/ATOM-DB/actions/runs/52127138404/artifacts/17983752464): native test and archive checksums verified.
+- [Android AAR (ARM64-v8a/x86_64)](https://github.com/mratom1/ATOM-DB/actions/runs/52128228399/artifacts/17983093783): [actual API36 x86_64 runtime logs](https://github.com/mratom1/ATOM-DB/actions/runs/52128228399/artifacts/17983920863). Physical ARM64 Android and iOS simulator not yet verified. Older artifacts precede addition of the root Apache license file; use current licensed source and forthcoming rebuilt packages for redistribution.

@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'Cargo.toml'
+      - 'LICENSE'
+      - 'NOTICE'
       - 'Cargo.lock'
       - 'src/**'
       - 'include/**'

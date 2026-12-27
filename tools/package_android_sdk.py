@@ -4,6 +4,7 @@ Requires Linux x86_64, JDK 17+, Rust 1.90 and preinstalled Android SDK/NDK.
 No device access, dependency downloads outside cargo, or production signing."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -30,6 +31,31 @@ def archive(path, entries):
     with zipfile.ZipFile(path) as z:
         if z.testzip() is not None or set(z.namelist()) != set(entries):
             raise RuntimeError(f"invalid archive {path}")
+
+
+def add_licenses(entries):
+    """Ship the project license plus the two Android native-target dependency notices."""
+    entries["META-INF/atomdb/LICENSE"] = ROOT / "LICENSE"
+    entries["META-INF/atomdb/NOTICE"] = ROOT / "NOTICE"
+    deps = {}
+    for triple, _ in ABIS.values():
+        meta = json.loads(subprocess.check_output(
+            ["cargo", "+1.90.0", "metadata", "--offline", "--locked",
+             "--no-default-features", "--filter-platform", triple, "--format-version", "1"], cwd=ROOT))
+        deps.update((p["id"], p) for p in meta["packages"] if p["source"] is not None)
+    inventory = []
+    for pkg in deps.values():
+        label = f"{pkg['name']}-{pkg['version']}"
+        src = Path(pkg["manifest_path"]).parent
+        inventory.append(f"{label}: {pkg.get('license') or pkg.get('license_file') or 'see package files'}")
+        for item in sorted(src.iterdir()):
+            if item.is_file() and not item.is_symlink() and item.name.lower().startswith(("license", "copying", "notice", "copyright")):
+                entries[f"META-INF/atomdb/third-party-licenses/{label}/{item.name}"] = item
+        if pkg.get("license_file"):
+            item = (src / pkg["license_file"]).resolve()
+            if item.is_file() and item.is_relative_to(src.resolve()):
+                entries[f"META-INF/atomdb/third-party-licenses/{label}/{item.name}"] = item
+    entries["META-INF/atomdb/DEPENDENCY-LICENSES.txt"] = ("\n".join(sorted(inventory)) + "\n").encode("utf-8")
 
 
 def main():
@@ -87,6 +113,7 @@ def main():
             if so == bridge and "libatomdb.so" not in result:
                 raise RuntimeError("JNI wrapper does not depend on native engine")
             entries[f"jni/{abi}/{so.name}"] = so
+    add_licenses(entries)
     aar = out / "atomdb-android.aar"
     archive(aar, entries)
     # Build a real consuming app solely from the packaged classes.jar and .so files.
@@ -118,6 +145,8 @@ def main():
             z.write(f, f.name)
         for f in sorted(native.glob("*.so")):
             z.write(f, "lib/x86_64/" + f.name)
+        for name in sorted(n for n in entries if n.startswith("META-INF/atomdb/")):
+            z.write(consumer / name, name)
     aligned = work / "aligned.apk"
     apk = out / "atomdb-android-smoke-qa.apk"
     run(bt / "zipalign", "-P", "16", "-f", "4", base, aligned)
