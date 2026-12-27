@@ -8,6 +8,7 @@ class AutoMigrate(unittest.TestCase):
             src=Path(d)/'wrong-extension.data';dest=Path(d)/'new.atomdb'
             with sqlite3.connect(src) as db:
                 db.execute('CREATE TABLE t(id INTEGER PRIMARY KEY,x TEXT NOT NULL)');db.execute("INSERT INTO t VALUES(1,'မြန်မာ')")
+            db.close()
             self.assertEqual(detect(source_file=src),'sqlite')
             self.assertEqual(inspect(source_file=src)['mode'],'strict')
             original=src.read_bytes();r=migrate(src,None,dest,os.getenv('ATOMDB_NATIVE_LIBRARY'),b'fixture',progress=lambda _:None)

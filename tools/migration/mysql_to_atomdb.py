@@ -152,7 +152,7 @@ def plan(c,schema=None,*,profile_values=False):
     def note(obj,reason):
         obj.setdefault('issues',[]).append(reason)
         issues.append({'object':obj.get('source',obj.get('name')),'reason':reason})
-    catalog_sql="""SELECT TABLE_NAME AS name,TABLE_TYPE AS kind,ENGINE AS engine
+    catalog_sql="""SELECT TABLE_NAME AS `name`,TABLE_TYPE AS `kind`,ENGINE AS `engine`
       FROM information_schema.TABLES WHERE TABLE_SCHEMA=%s ORDER BY TABLE_NAME"""
     catalog=rows(c,catalog_sql,(schema,))
     for entry in catalog:
@@ -175,16 +175,16 @@ def plan(c,schema=None,*,profile_values=False):
     by_name={t['source']:t for t in tables}
     for t in tables:
         args=(schema,t['source'])
-        raw=rows(c,"""SELECT ORDINAL_POSITION AS num,COLUMN_NAME AS name,DATA_TYPE AS typ,COLUMN_TYPE AS decl,
-          IS_NULLABLE AS nullable,COLUMN_DEFAULT AS default_value,EXTRA AS extra,
-          GENERATION_EXPRESSION AS generated,COLLATION_NAME AS collation,
-          CHARACTER_MAXIMUM_LENGTH AS char_limit,NUMERIC_PRECISION AS precision_value,
-          NUMERIC_SCALE AS scale_value,DATETIME_PRECISION AS datetime_precision
+        raw=rows(c,"""SELECT ORDINAL_POSITION AS `num`,COLUMN_NAME AS `name`,DATA_TYPE AS `typ`,COLUMN_TYPE AS `decl`,
+          IS_NULLABLE AS `nullable`,COLUMN_DEFAULT AS `default_value`,EXTRA AS `extra`,
+          GENERATION_EXPRESSION AS `generated`,COLLATION_NAME AS `collation`,
+          CHARACTER_MAXIMUM_LENGTH AS `char_limit`,NUMERIC_PRECISION AS `precision_value`,
+          NUMERIC_SCALE AS `scale_value`,DATETIME_PRECISION AS `datetime_precision`
           FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY ORDINAL_POSITION""",args)
-        constraint_query="SELECT CONSTRAINT_NAME AS name,CONSTRAINT_TYPE AS kind"+("" if maria else ",ENFORCED AS enforced")+" FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY CONSTRAINT_NAME"
+        constraint_query="SELECT CONSTRAINT_NAME AS `name`,CONSTRAINT_TYPE AS `kind`"+("" if maria else ",ENFORCED AS `enforced`")+" FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY CONSTRAINT_NAME"
         constraints=rows(c,constraint_query,args)
-        usages=rows(c,"""SELECT CONSTRAINT_NAME AS name,COLUMN_NAME AS col,ORDINAL_POSITION AS position,
-          REFERENCED_TABLE_SCHEMA AS ref_schema,REFERENCED_TABLE_NAME AS ref_table,REFERENCED_COLUMN_NAME AS ref_col
+        usages=rows(c,"""SELECT CONSTRAINT_NAME AS `name`,COLUMN_NAME AS `col`,ORDINAL_POSITION AS `position`,
+          REFERENCED_TABLE_SCHEMA AS `ref_schema`,REFERENCED_TABLE_NAME AS `ref_table`,REFERENCED_COLUMN_NAME AS `ref_col`
           FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s ORDER BY CONSTRAINT_NAME,ORDINAL_POSITION""",args)
         by_constraint={}
         for x in usages:by_constraint.setdefault(x['name'],[]).append(x)
@@ -198,7 +198,7 @@ def plan(c,schema=None,*,profile_values=False):
         check_exprs={}
         for con in constraints:
             if con['kind']!='CHECK':continue
-            q="SELECT CHECK_CLAUSE AS expr FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=%s AND CONSTRAINT_NAME=%s"
+            q="SELECT CHECK_CLAUSE AS `expr` FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=%s AND CONSTRAINT_NAME=%s"
             a=(schema,con['name'])
             if maria:q+=" AND TABLE_NAME=%s";a+=(t['source'],)
             detail=rows(c,q,a)
@@ -276,7 +276,7 @@ def plan(c,schema=None,*,profile_values=False):
             bound=value(c,'SELECT COALESCE(MAX('+' + '.join(terms)+'),0) FROM '+table_ref(t))
             t['max_source_row_bytes_estimate']=int(bound)
             if bound>MAX_ROW_BYTES:t['blocked_oversize_row']=True;note(t,'source row exceeds conservative native byte bound; no rows will be dropped')
-        refs=rows(c,"""SELECT CONSTRAINT_NAME AS name,UPDATE_RULE AS upd,DELETE_RULE AS del_rule,MATCH_OPTION AS match_rule
+        refs=rows(c,"""SELECT CONSTRAINT_NAME AS `name`,UPDATE_RULE AS `upd`,DELETE_RULE AS `del_rule`,MATCH_OPTION AS `match_rule`
            FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=%s AND TABLE_NAME=%s""",args)
         ref_rules={x['name']:x for x in refs}
         for con in constraints:
@@ -310,8 +310,8 @@ def plan(c,schema=None,*,profile_values=False):
                     col,x=matches[0];col['checks'].append(x);o['status']='recreated_inline'
                 else:note(o,'unsupported CHECK expression')
             else:note(o,'unsupported constraint type')
-        stats=rows(c,"""SELECT INDEX_NAME AS name,NON_UNIQUE AS non_unique,SEQ_IN_INDEX AS position,
-          COLUMN_NAME AS col,SUB_PART AS prefix_len,COLLATION AS direction,INDEX_TYPE AS method
+        stats=rows(c,"""SELECT INDEX_NAME AS `name`,NON_UNIQUE AS `non_unique`,SEQ_IN_INDEX AS `position`,
+          COLUMN_NAME AS `col`,SUB_PART AS `prefix_len`,COLLATION AS `direction`,INDEX_TYPE AS `method`
           FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s
           ORDER BY (INDEX_NAME='PRIMARY') DESC,NON_UNIQUE,INDEX_NAME,SEQ_IN_INDEX""",args)
         by_index={}
@@ -334,7 +334,7 @@ def plan(c,schema=None,*,profile_values=False):
                 if not items[0]['non_unique'] and all(x['col'] in cmap and cmap[x['col']]['not_null'] and x['prefix_len'] is None for x in items):
                     t['order_columns']=[x['col'] for x in items];break
             if not t['order_columns']:note(t,'unkeyed snapshot scan has no guaranteed order; verification refuses publication on any order/value mismatch')
-        for tr in rows(c,"SELECT TRIGGER_NAME AS name FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA=%s AND EVENT_OBJECT_TABLE=%s",args):
+        for tr in rows(c,"SELECT TRIGGER_NAME AS `name` FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA=%s AND EVENT_OBJECT_TABLE=%s",args):
             note(t,'user trigger not recreated: '+tr['name'])
     for t in tables:
         for o in t['constraints']:
@@ -360,7 +360,7 @@ def plan(c,schema=None,*,profile_values=False):
                     if o['kind']=='FOREIGN KEY' and o['status']=='recreated_inline':o['status']='not_recreated'
             ready=remaining[:]
         ordered+=ready;remaining=[t for t in remaining if t not in ready]
-    for q,kind in [("SELECT ROUTINE_NAME AS name FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=%s",'routine'),("SELECT EVENT_NAME AS name FROM information_schema.EVENTS WHERE EVENT_SCHEMA=%s",'event')]:
+    for q,kind in [("SELECT ROUTINE_NAME AS `name` FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=%s",'routine'),("SELECT EVENT_NAME AS `name` FROM information_schema.EVENTS WHERE EVENT_SCHEMA=%s",'event')]:
         for obj in rows(c,q,(schema,)):
             o={'source':obj['name'],'kind':kind};note(o,'source program object not recreated');others.append(o)
     return {'source_engine':'MariaDB' if maria else 'MySQL','source_version':version,'schema':schema,'tables':ordered,
@@ -464,7 +464,7 @@ def migrate(dsn,dest,library,password,*,allow_mapped=False,progress=print,schema
             # Existing table metadata locks are held until disconnect; new
             # table creation is not part of InnoDB row MVCC, so refuse if
             # the visible source catalog changed during migration.
-            latest=rows(c,"SELECT TABLE_NAME AS name,TABLE_TYPE AS kind,ENGINE AS engine FROM information_schema.TABLES WHERE TABLE_SCHEMA=%s ORDER BY TABLE_NAME",(report['schema'],))
+            latest=rows(c,"SELECT TABLE_NAME AS `name`,TABLE_TYPE AS `kind`,ENGINE AS `engine` FROM information_schema.TABLES WHERE TABLE_SCHEMA=%s ORDER BY TABLE_NAME",(report['schema'],))
             if latest!=report['source_table_catalog']:raise RuntimeError('source table catalog changed; no destination published')
             with stage.open('r+b') as f:os.fsync(f.fileno())
             os.link(stage,dest)
