@@ -414,3 +414,30 @@ The unchanged old native file, opened with the new code, took 10.604701 s on tha
 With the **same payment_type secondary index** on both databases, the final streaming numeric-index build took **11.095 s** (prior native build 239.327 s; the measured SQLite build 11.042 s). Native physical size after indexing was 385,309,720 bytes vs SQLite 383,545,344 bytes. Full native integrity validation after index creation took 19.022 s and returned one table / 3,475,226 rows. Five alternating runs of the same GROUP BY returned all six exact counts: native median **0.181739 ms**, SQLite median **419.304 ms**. This is a specific query answered using native index cardinality metadata, not a generic aggregation speedup. See qa_reports/real-world-taxi-index-fast.json. Construction, integrity and query times are reported separately.
 
 မြန်မာ။ Database နှစ်ခုလုံးတွင် တူညီသော payment_type index ထည့်ထားပြီး build time သီးခြားတိုင်းခဲ့သည်။ ATOM DB 239.33s မှ 11.10s အထိ လျော့လာ၍ SQLite 11.04s နှင့် နီးပါးတူသည်။ Index ပါပြီးနောက် size 385.31 MB နှင့် SQLite 383.55 MB ဖြစ်သည်။ Full native integrity check 19.02s အောင်ပြီး rows 3,475,226 ခု၊ group ခြောက်ခု တိကျသည်။ တူညီသော query ငါးကြိမ်စီ median 0.182ms နှင့် 419.304ms ဖြစ်သည်။ ယင်းသည် group count ကို index metadata အသုံးချသော query သီးသန့်အတွက်သာ ဖြစ်သည်။
+
+### Cross-dataset packed-row verification
+
+The same previously published ATROW003 encoder and verified compaction (no dataset-specific configuration) was run against two different public datasets, preserving every logical row and every logical index entry. MoMA (354,029 rows, 3 tables, text-rich museum descriptions and link records) decreased from 139,561,008 to 115,948,584 bytes (37.98 s including exact verification). Lahman (610,197 rows, 27 tables, mapped 78 indexes) decreased from 510,506,440 to 436,083,256 bytes (72.71 s including exact verification, concurrent compilation). The unencrypted SQLite baselines remain 89,788,416 and 69,300,224 bytes, respectively. These are not universal size wins: the native file still has considerable index overhead, particularly the many duplicated text/composite index buckets. A read-only profile of 73 relevant source SQLite index groupings found 58,225 groups of 2–8 row IDs, 17,249 of 9–16, 5,335 of 17–32, and 1,369 above 32. This identifies a general small-posting optimization opportunity beyond one workload. It is a profile of source group sizes, not a measured byte saving.
+
+မြန်မာ။ NYC Taxi အတွက်သီးသန့် မဟုတ်သော packed row engine ကို MoMA နှင့် Lahman အစစ်အမှန် data များတွင် ထပ်စမ်းပြီး record နှင့် index တိကျမှု အားလုံးအောင်သည်။ MoMA 354,029 rows 139.56MB→115.95MB၊ Lahman 610,197 rows 510.51MB→436.08MB ဖြစ်သည်။ SQLite မူရင်းဖိုင်များထက် ဆက်လက်ကြီးနေသေးသောကြောင့် text/composite index bucket အရေအတွက်ကို source တွင် read-only profile လုပ်ခဲ့သည်။ ID 2–8 ခုပါသည့် bucket 58,225 ခုရှိပြီး အပို page တစ်ခုချင်းစီ မလိုအောင် ချုံ့နိုင်မည့် အလားအလာရှိသည်။ အပြီးစမ်းသည့် byte အရေအတွက်ကို သီးခြားဖော်ပြရမည်။
+
+The new general text/composite/full-text inline hash posting format was then applied to the same packed-row copies. All source rows and every logical index ID matched the compacted files. Lahman encrypted 436,083,256 → **196,240,752 bytes** (43.446 s including exact comparison, concurrent build), a 55.0% further reduction, and a 61.6% reduction relative to the earlier 510,506,440-byte compacted file. The native file is still about 2.83× the 69,300,224-byte plain SQLite database. MoMA remained **115,948,584 bytes**, 354,029 exact rows (30.306 s); its few text indexes mainly hold large groups, so this optimization does not reduce its size further. No special case was introduced for either dataset.
+
+မြန်မာ။ Text/composite/full-text index အားလုံးအတွက် small posting encoding ကို သုံးပြီး Lahman 436.08MB→196.24MB အထိ ထပ်လျော့ခဲ့သည်။ 610,197 records၊ 27 tables နှင့် index logical entries အားလုံး တိကျသည်။ SQLite 69.3MB ထက် ကြီးနေသေးသည်။ MoMA တွင် အုပ်စုကြီးများသောကြောင့် ထပ်မံမလျော့ဘဲ 115.95MB အတိုင်းဖြစ်သည်။ Database အားလုံးတွင် အလိုအလျောက် တူညီစွာ သက်သာမည်ဟု မဆိုလိုပါ။
+
+Final public cross-dataset query retest, same exact SQL results on source SQLite and both native layouts. No other compilation or index build was intentionally run during the test; cloud VM shared host and different encryption modes mean timings are observations, not universal rankings. Each primary/text/composite lookup had 200 requests; each join 50; each grouping three full runs. Native before/after both used the final code (different physical layouts). All native result rows matched SQLite. Values are P95 milliseconds except the two grouping rows (median elapsed milliseconds across three whole queries).
+
+| Public data / query | Native earlier layout | Native latest layout | SQLite |
+|---|---:|---:|---:|
+| MoMA primary point | 2.156 | 2.085 | 3.247 |
+| MoMA text grouping | 1,315.322 | 855.830 | 80.988 |
+| MoMA numeric indexed grouping | 96.090 | 52.832 | 69.396 |
+| MoMA three-table join | 4.028 | 2.232 | 5.447 |
+| Lahman primary point | 1.594 | 0.556 | 5.576 |
+| Lahman text indexed equality | 7.212 | 5.252 | 10.351 |
+| Lahman composite equality | 3.338 | 2.290 | 0.783 |
+| Lahman two-table join | 11.028 | 8.768 | 4.038 |
+
+The latest native layout had lower observed latency than the preceding native layout on these eight shapes. SQLite remained faster for MoMA text aggregate, Lahman composite equality and Lahman join. Retest logs and exact query scripts accompany these results. See qa_reports/real-world-{moma,lahman}-broad-retest.json.
+
+မြန်မာ။ တူညီသော SQL နှင့် parameter ကို သုံးပြီး MoMA နှင့် Lahman အတွက် primary lookup၊ text/composite index lookup၊ group နှင့် JOIN အမျိုးမျိုးကို exact တိုက်စစ်သည်။ Native layout အသစ်က ရွေးထားသော workload ရှစ်မျိုးစလုံးတွင် ယခင် native layout ထက် တိုင်းတာချိန် နည်းခဲ့သည်။ သို့သော် MoMA text GROUP BY၊ Lahman composite equality နှင့် Lahman JOIN တို့တွင် SQLite က ပိုမြန်နေဆဲဖြစ်သည်။ ဖိုင် encryption မတူခြင်းနှင့် shared VM timing ကွာခြားမှုကို ထည့်တွက်ရမည်။ ရလဒ်အားလုံး exact ဖြစ်သည်။

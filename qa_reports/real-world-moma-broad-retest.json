@@ -1,0 +1,87 @@
+{
+  "dataset": "moma",
+  "sqlite_bytes": 89788416,
+  "native_bytes": {
+    "moma-small-posting.atomdb": 139561008,
+    "moma-small-hash.atomdb": 115948584
+  },
+  "queries": [
+    {
+      "query": "artworks primary lookup",
+      "requests": 200,
+      "matched_rows_per_database": 200,
+      "sqlite": {
+        "p50_ms": 0.109325,
+        "p95_ms": 3.247108
+      },
+      "native": {
+        "moma-small-posting.atomdb": {
+          "p50_ms": 0.1299685,
+          "p95_ms": 2.155916
+        },
+        "moma-small-hash.atomdb": {
+          "p50_ms": 0.0674265,
+          "p95_ms": 2.08522
+        }
+      }
+    },
+    {
+      "query": "text grouping",
+      "requests": 3,
+      "matched_rows_per_database": 24,
+      "sqlite": {
+        "p50_ms": 80.987975,
+        "p95_ms": 91.517605
+      },
+      "native": {
+        "moma-small-posting.atomdb": {
+          "p50_ms": 1315.32168,
+          "p95_ms": 1342.204432
+        },
+        "moma-small-hash.atomdb": {
+          "p50_ms": 855.830221,
+          "p95_ms": 892.434966
+        }
+      }
+    },
+    {
+      "query": "numeric indexed grouping",
+      "requests": 3,
+      "matched_rows_per_database": 44349,
+      "sqlite": {
+        "p50_ms": 69.395855,
+        "p95_ms": 296.215528
+      },
+      "native": {
+        "moma-small-posting.atomdb": {
+          "p50_ms": 96.090055,
+          "p95_ms": 146.336724
+        },
+        "moma-small-hash.atomdb": {
+          "p50_ms": 52.832182,
+          "p95_ms": 102.748268
+        }
+      }
+    },
+    {
+      "query": "three-table join",
+      "requests": 50,
+      "matched_rows_per_database": 58,
+      "sqlite": {
+        "p50_ms": 1.361695,
+        "p95_ms": 5.447187
+      },
+      "native": {
+        "moma-small-posting.atomdb": {
+          "p50_ms": 0.541779,
+          "p95_ms": 4.028211
+        },
+        "moma-small-hash.atomdb": {
+          "p50_ms": 0.409161,
+          "p95_ms": 2.232068
+        }
+      }
+    }
+  ],
+  "caveat": "native encrypted, SQLite plaintext; shared VM, warm/repeated workload"
+}

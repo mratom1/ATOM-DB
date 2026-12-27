@@ -1,0 +1,87 @@
+{
+  "dataset": "lahman",
+  "sqlite_bytes": 69300224,
+  "native_bytes": {
+    "lahman-small-posting.atomdb": 510506440,
+    "lahman-small-hash.atomdb": 196240752
+  },
+  "queries": [
+    {
+      "query": "people primary lookup",
+      "requests": 200,
+      "matched_rows_per_database": 200,
+      "sqlite": {
+        "p50_ms": 0.21595,
+        "p95_ms": 5.576098
+      },
+      "native": {
+        "lahman-small-posting.atomdb": {
+          "p50_ms": 0.0889415,
+          "p95_ms": 1.594134
+        },
+        "lahman-small-hash.atomdb": {
+          "p50_ms": 0.042334,
+          "p95_ms": 0.555751
+        }
+      }
+    },
+    {
+      "query": "batting text index",
+      "requests": 200,
+      "matched_rows_per_database": 1092,
+      "sqlite": {
+        "p50_ms": 1.653966,
+        "p95_ms": 10.351397
+      },
+      "native": {
+        "lahman-small-posting.atomdb": {
+          "p50_ms": 0.8724685,
+          "p95_ms": 7.21196
+        },
+        "lahman-small-hash.atomdb": {
+          "p50_ms": 0.2950925,
+          "p95_ms": 5.252393
+        }
+      }
+    },
+    {
+      "query": "batting composite equality",
+      "requests": 200,
+      "matched_rows_per_database": 200,
+      "sqlite": {
+        "p50_ms": 0.042099,
+        "p95_ms": 0.783046
+      },
+      "native": {
+        "lahman-small-posting.atomdb": {
+          "p50_ms": 0.1957115,
+          "p95_ms": 3.338388
+        },
+        "lahman-small-hash.atomdb": {
+          "p50_ms": 0.135213,
+          "p95_ms": 2.290397
+        }
+      }
+    },
+    {
+      "query": "people/batting join",
+      "requests": 50,
+      "matched_rows_per_database": 272,
+      "sqlite": {
+        "p50_ms": 0.196723,
+        "p95_ms": 4.037858
+      },
+      "native": {
+        "lahman-small-posting.atomdb": {
+          "p50_ms": 1.977481,
+          "p95_ms": 11.027694
+        },
+        "lahman-small-hash.atomdb": {
+          "p50_ms": 1.714439,
+          "p95_ms": 8.767823
+        }
+      }
+    }
+  ],
+  "caveat": "native encrypted, SQLite plaintext; shared VM, warm/repeated workload"
+}

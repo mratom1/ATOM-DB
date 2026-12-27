@@ -30,3 +30,6 @@ Exclusive native mode 5/6 can reuse unreachable pages after both superblocks per
 
 - NYC Taxi packed relational rows now require an ATROW003-capable reader. Older versions can reject the new form. The newer reader accepts the legacy row encoding. Projected unindexed GROUP BY and full-row primary lookups still tested slower than the plain SQLite reference; matching numeric index metadata acceleration is a specific query optimization, not a general SQL engine performance claim.
 - မြန်မာ။ ATROW003 row form သုံးထားသော DB ကို reader အဟောင်းဖြင့် မဖွင့်သင့်ပါ။ Reader အသစ်က legacy row များကို ဖတ်နိုင်သည်။ Index မပါသော GROUP BY နှင့် full-row primary lookup တို့တွင် SQLite ထက် နှေးနေဆဲဖြစ်ပြီး numeric index ဖြင့် count မြန်ခြင်းသည် သက်ဆိုင်ရာ query တစ်မျိုး၏ အားသာချက်သာ ဖြစ်သည်။
+
+- Inline hash postings reduce allocations for 2–8 rows, not every group size. New tag 2 requires a reader that supports it. Lahman still uses considerably more bytes than its plaintext SQLite source; remaining high-cardinality and >8-ID groups, hash-only ordering limitations, and row lookup cost warrant additional profiling.
+- မြန်မာ။ Hash index ထဲတွင် row ID 2–8 ခုကိုသာ inline သိမ်းသည်။ အုပ်စုကြီးများ ဆက်လက် tree သုံးသည်။ Reader အဟောင်းတွင် tag 2 မပါပါ။ Database တိုင်းတွင် တူညီစွာ သက်သာမည်မဟုတ်ပါ။

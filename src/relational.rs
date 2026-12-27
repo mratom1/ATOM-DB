@@ -1652,6 +1652,22 @@ mod tests {
         assert!(matches!(db.scan_posting_range("t","n",&Value::Unsigned(5),&Value::Unsigned(5),|_|Ok(true)),Err(Error::Corrupt(_))));
     }
     #[test]
+    fn malformed_small_hash_posting_with_valid_page_crc_fails_closed(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("hash-corrupt.atomdb");
+        let mut db=RelDb::create(&path,4096).unwrap();let mut tx=db.transaction().unwrap();
+        tx.create_table("t",Schema{columns:vec![Column{name:"word".into(),data_type:Type::Text,nullable:false}]}).unwrap();
+        for id in 1..=2{tx.insert("t",Row{id,values:vec![Value::Text("word".into())]}).unwrap();}
+        tx.create_index("ix","t","word").unwrap();tx.commit().unwrap();
+        let mut t=db.table("t").unwrap();let key=text_hash("word");
+        let m=db.db.m;assert!(matches!(text_bucket_for(&mut db.db,m,&t.indexes[0],key).unwrap(),Some(TextBucket::Small{len:2,..})));
+        let mut invalid=vec![2,2];invalid.extend_from_slice(&1u64.to_le_bytes());invalid.extend_from_slice(&1u64.to_le_bytes());
+        let mut tx=db.db.transaction().unwrap();let cat=tx.m;tx.m=index_meta(cat,&t.indexes[0]);
+        tx.put(key,&invalid).unwrap();tx.flush_staged().unwrap();
+        t.indexes[0].root=tx.m.root;tx.m=Meta{pages:tx.m.pages,..cat};tx.put(t.id,&cat_encode(&t).unwrap()).unwrap();tx.commit().unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+        assert!(matches!(db.scan_text_eq("t","word",&Value::Text("word".into()),|_|Ok(true)),Err(Error::Corrupt(_))));
+    }
+    #[test]
     fn malformed_posting_count_detected_with_valid_page_crc(){
         let dir=tempfile::tempdir().unwrap();let p=dir.path().join("posting.atomdb");
         let mut db=RelDb::create(&p,4096).unwrap();let mut tx=db.transaction().unwrap();
@@ -1737,13 +1753,14 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
                     let (items,following)=text_bucket_batch(&mut source.db,source_meta,i,start)?;
                     for (key,bucket) in items{
                         let new=match bucket{
-                            TextBucket::Single(id)=>TextBucket::Single(id),
-                            TextBucket::Multi(p)=>{
+                            inline if inline.count()<=INLINE_POSTING_MAX as u64=>numeric_inline(&numeric_small_ids(&mut source.db,source_meta,inline)?)?,
+                            TextBucket::Tree(p)=>{
                                 tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
                                 let n=tx.bulk_load_sorted(source.db.cursor_at(posting_meta(source_meta,p))?)?;
                                 if n!=p.count{return Err(Error::Corrupt("compacted text posting count mismatch"));}
-                                TextBucket::Multi(Posting{root:tx.m.root,count:n})
+                                TextBucket::Tree(Posting{root:tx.m.root,count:n})
                             }
+                            _=>return Err(Error::Corrupt("hash posting bucket count")),
                         };
                         total=total.checked_add(new.count()).ok_or(Error::Corrupt("compacted text count overflow"))?;
                         builder.push(&mut tx,key,&text_bucket_encode(new))?;
@@ -1855,12 +1872,12 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
                     if xs.len()!=ys.len()||xnext!=ynext{return Err(Error::Corrupt("compacted text bucket stream mismatch"));}
                     for ((kx,px),(ky,py)) in xs.into_iter().zip(ys){
                         if kx!=ky{return Err(Error::Corrupt("compacted text bucket key mismatch"));}
-                        match (px,py){
-                            (TextBucket::Single(a),TextBucket::Single(b)) if a==b=>{},
-                            (TextBucket::Multi(a),TextBucket::Multi(b)) if a.count==b.count=>{
-                                crate::compact::compare_cursors(source.db.cursor_at(posting_meta(source_meta,a))?,destination.db.cursor_at(posting_meta(dest_meta,b))?)?;
-                            }
-                            _=>return Err(Error::Corrupt("compacted text bucket payload mismatch"))
+                        if px.count()!=py.count(){return Err(Error::Corrupt("compacted hash posting count mismatch"));}
+                        if px.count()<=INLINE_POSTING_MAX as u64{
+                            if numeric_small_ids(&mut source.db,source_meta,px)?!=numeric_small_ids(&mut destination.db,dest_meta,py)?{return Err(Error::Corrupt("compacted inline hash posting mismatch"));}
+                        }else{
+                            let (TextBucket::Tree(a),TextBucket::Tree(b))=(px,py)else{return Err(Error::Corrupt("hash posting shape"));};
+                            crate::compact::compare_cursors(source.db.cursor_at(posting_meta(source_meta,a))?,destination.db.cursor_at(posting_meta(dest_meta,b))?)?;
                         }
                     }
                     next=xnext;
@@ -2804,7 +2821,8 @@ fn visit_numeric_bucket(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,p:Nu
             for id in numeric_small_ids(db,m,inline)?{
                 let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("inline posting points to missing row"))?;
                 let r=decode_checked_row(t,id,&b)?;
-                if row_key(t,i,Some(&r))?!=Some(key){return Err(Error::Corrupt("inline posting row key mismatch"));}
+                let valid=if i.key_kind==IndexKeyKind::FullTextHash{fulltext_keys(i,Some(&r))?.contains(&key)}else{row_key(t,i,Some(&r))?==Some(key)};
+                if !valid{return Err(Error::Corrupt("inline posting row key mismatch"));}
                 if !visit(r)?{return Ok(false);}
             }
             Ok(true)
@@ -2937,21 +2955,26 @@ fn text_hash(s:&str)->u64{
     #[cfg(test)] { full & 255 }
     #[cfg(not(test))] { full }
 }
-#[derive(Clone,Copy,Debug)]
-enum TextBucket{Single(u64),Multi(Posting)}
-impl TextBucket{
-    fn count(self)->u64{match self{Self::Single(_)=>1,Self::Multi(p)=>p.count}}
-}
+// Hash buckets also hold sorted row IDs, but use a distinct on-disk tag
+// so legacy singleton/tree descriptor encodings remain readable.
+type TextBucket=NumericBucket;
 fn text_bucket_encode(b:TextBucket)->Vec<u8>{
     match b{
         TextBucket::Single(id)=>{let mut b=vec![0];b.extend_from_slice(&id.to_le_bytes());b},
-        TextBucket::Multi(p)=>{let mut b=vec![1];b.extend_from_slice(&posting_encode(p));b},
+        TextBucket::Tree(p)=>{let mut b=vec![1];b.extend_from_slice(&posting_encode(p));b},
+        TextBucket::Small{len,ids}=>{let mut b=Vec::with_capacity(2+8*len as usize);b.extend_from_slice(&[2,len]);for id in &ids[..len as usize]{b.extend_from_slice(&id.to_le_bytes());}b},
     }
 }
 fn text_bucket_decode(b:&[u8],m:Meta,index:&IndexInfo)->Result<TextBucket>{
     match b.first(){
         Some(0) if b.len()==9=>Ok(TextBucket::Single(payload_id(&b[1..])?)),
-        Some(1) if b.len()==17=>{let p=posting_decode(&b[1..],m,index)?;if p.count<2{return Err(Error::Corrupt("noncanonical text multi bucket"));}Ok(TextBucket::Multi(p))},
+        Some(1) if b.len()==17=>{let p=posting_decode(&b[1..],m,index)?;if p.count<2{return Err(Error::Corrupt("noncanonical text multi bucket"));}Ok(TextBucket::Tree(p))},
+        Some(2) if b.len()>=2=>{
+            let n=b[1]as usize;
+            if !(2..=INLINE_POSTING_MAX).contains(&n)||b.len()!=2+8*n||n as u64>index.entries{return Err(Error::Corrupt("small hash posting descriptor"));}
+            let ids=b[2..].chunks_exact(8).map(|x|u64::from_le_bytes(x.try_into().unwrap())).collect::<Vec<_>>();
+            numeric_inline(&ids)
+        },
         _=>Err(Error::Corrupt("invalid text hash bucket")),
     }
 }
@@ -2962,7 +2985,8 @@ fn check_text_member(db:&mut Db,m:Meta,i:&IndexInfo,key:u64,id:u64)->Result<()>{
     match text_bucket_for(db,m,i,key)?.ok_or(Error::Corrupt("missing text hash bucket"))?{
         TextBucket::Single(found) if found==id=>Ok(()),
         TextBucket::Single(_)=>Err(Error::Corrupt("wrong singleton text row ID")),
-        TextBucket::Multi(p)=>{
+        TextBucket::Small{len,ids}=>if ids[..len as usize].binary_search(&id).is_ok(){Ok(())}else{Err(Error::Corrupt("missing inline hash posting row ID"))},
+        TextBucket::Tree(p)=>{
             let b=db.get_at(posting_meta(m,p),id)?.ok_or(Error::Corrupt("missing text posting row ID"))?;
             if b.is_empty(){Ok(())}else{Err(Error::Corrupt("text posting payload not empty"))}
         }
@@ -3020,15 +3044,7 @@ fn scan_hash_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,expected:&[&Value
     let Some(key)=key else{return Ok(());};
     let Some(bucket)=text_bucket_for(db,m,i,key)? else{return Ok(());};
     let matches=|r:&Row|i.columns.iter().zip(expected).all(|(c,v)|&r.values[*c as usize]==*v);
-    match bucket{
-        TextBucket::Single(id)=>{
-            let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("missing hash singleton row"))?;
-            let r=decode_checked_row(&t,id,&b)?;
-            if row_key(t,i,Some(&r))?!=Some(key){return Err(Error::Corrupt("hash singleton key mismatch"));}
-            if matches(&r){visit(r)?;}
-        }
-        TextBucket::Multi(p)=>{visit_posting(db,m,t,i,key,p,&mut|r|if matches(&r){visit(r)}else{Ok(true)})?;},
-    }
+    visit_numeric_bucket(db,m,t,i,key,bucket,&mut|r|if matches(&r){visit(r)}else{Ok(true)})?;
     Ok(())
 }
 fn ensure_hash_unique(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,expected:&[&Value],id:u64)->Result<()>{
@@ -3042,15 +3058,7 @@ fn scan_fulltext(db:&mut Db,m:Meta,t:&TableInfo,column:&str,query:&str,mut visit
     let key=crate::fulltext::hash(&expected);
     let Some(bucket)=text_bucket_for(db,m,i,key)? else{return Ok(());};
     let exact=|r:&Row|match &r.values[col]{Value::Text(s)=>crate::fulltext::contains(s,&expected),_=>Err(Error::Corrupt("full-text row type"))};
-    match bucket{
-        TextBucket::Single(id)=>{
-            let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("missing full-text singleton row"))?;
-            let r=decode_checked_row(&t,id,&b)?;
-            if !fulltext_keys(i,Some(&r))?.contains(&key){return Err(Error::Corrupt("full-text singleton hash mismatch"));}
-            if exact(&r)?{visit(r)?;}
-        }
-        TextBucket::Multi(p)=>{visit_posting(db,m,t,i,key,p,&mut |r|if exact(&r)?{visit(r)}else{Ok(true)})?;}
-    }
+    visit_numeric_bucket(db,m,t,i,key,bucket,&mut|r|if exact(&r)?{visit(r)}else{Ok(true)})?;
     Ok(())
 }
 impl RelTx<'_>{
@@ -3071,53 +3079,40 @@ fn scan_composite(db:&mut Db,m:Meta,t:&TableInfo,index:&str,values:&[Value],visi
     if bytes>MAX_VALUE{return Err(Error::Invalid("composite key byte limit"));}
     let expected=values.iter().collect::<Vec<_>>();scan_hash_index(db,m,t,i,&expected,visit)
 }
-/// Mutate collision-safe hash bucket, representing one matching row inline.
-/// Promote to a separate posting tree only for duplicates/collisions; demote
-/// after deletion to one row. All full 64-bit row IDs preserved.
+/// Mutate collision-safe hash buckets. Use bounded inline sorted IDs until
+/// the bucket exceeds the cap; preserve exact tuple checks in the caller.
 fn mutate_text_bucket(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:Option<u64>,adds:&[u64])->Result<()>{
     let before=text_bucket_for(tx.db,*cat,i,key)?;
+    if before.is_none()&&(remove.is_some()||adds.is_empty()){return Err(Error::Corrupt("missing hash bucket for mutation"));}
     let after=match before{
-        None=>{
-            if remove.is_some()||adds.is_empty(){return Err(Error::Corrupt("missing text bucket for mutation"));}
-            if adds.len()==1{Some(TextBucket::Single(adds[0]))}else{
-                tx.m=Meta{root:0,count:0,..*cat};
-                tx.bulk_load_sorted(adds.iter().map(|id|Ok((*id,[0u8;0]))))?;
-                Some(TextBucket::Multi(Posting{root:tx.m.root,count:tx.m.count}))
-            }
-        }
-        Some(TextBucket::Single(id))=>{
-            if remove.is_some_and(|x|x!=id){return Err(Error::Corrupt("wrong text singleton removed"));}
-            let mut ids=Vec::with_capacity(adds.len()+1);
-            if remove.is_none(){ids.push(id);}
-            ids.extend_from_slice(adds);ids.sort_unstable();
-            if ids.windows(2).any(|x|x[0]==x[1]){return Err(Error::Corrupt("duplicate posting row ID"));}
-            match ids.len(){0=>None,1=>Some(TextBucket::Single(ids[0])),_=>{
-                tx.m=Meta{root:0,count:0,..*cat};
-                tx.bulk_load_sorted(ids.into_iter().map(|r|Ok((r,[0u8;0]))))?;
-                Some(TextBucket::Multi(Posting{root:tx.m.root,count:tx.m.count}))
-            }}
-        }
-        Some(TextBucket::Multi(p))=>{
+        Some(TextBucket::Tree(p))=>{
             tx.m=posting_meta(*cat,p);
             if let Some(id)=remove{
-                let old=tx.get(id)?.ok_or(Error::Corrupt("text posting missing removed ID"))?;
-                if !old.is_empty()||!tx.delete(id)?{return Err(Error::Corrupt("text posting delete invalid"));}
+                let old=tx.get(id)?.ok_or(Error::Corrupt("hash posting missing removed ID"))?;
+                if !old.is_empty()||!tx.delete(id)?{return Err(Error::Corrupt("hash posting delete invalid"));}
             }
             for id in adds{tx.insert(*id,&[])?;}
             tx.flush_staged()?;
-            match tx.m.count{
-                0=>{
-                    if tx.m.root!=0{tx.db.walk(tx.m.root,tx.m.pages,0,0,u64::MAX,&mut|_,_|Err(Error::Corrupt("text posting count mismatch")))?;}
-                    None
-                },
-                1=>{let mut found=None;tx.db.walk(tx.m.root,tx.m.pages,0,0,u64::MAX,&mut |id,b|{if !b.is_empty()||found.is_some(){return Err(Error::Corrupt("text posting singleton count/payload mismatch"));}found=Some(id);Ok(true)})?;
-                    Some(TextBucket::Single(found.ok_or(Error::Corrupt("text posting singleton missing"))?))},
-                _=>Some(TextBucket::Multi(Posting{root:tx.m.root,count:tx.m.count})),
+            if tx.m.count==0{
+                if tx.m.root!=0{tx.db.walk(tx.m.root,tx.m.pages,0,0,u64::MAX,&mut|_,_|Err(Error::Corrupt("hash posting count mismatch")))?;}
+                None
+            }
+            else if tx.m.count<=INLINE_POSTING_MAX as u64{
+                let p=Posting{root:tx.m.root,count:tx.m.count};Some(numeric_inline(&numeric_small_ids(tx.db,tx.m,TextBucket::Tree(p))?)?)
+            }else{Some(TextBucket::Tree(Posting{root:tx.m.root,count:tx.m.count}))}
+        }
+        existing=>{
+            let mut ids=if let Some(b)=existing{numeric_small_ids(tx.db,*cat,b)?}else{Vec::new()};
+            if let Some(id)=remove{let pos=ids.binary_search(&id).map_err(|_|Error::Corrupt("inline hash delete missing ID"))?;ids.remove(pos);}
+            ids.extend_from_slice(adds);ids.sort_unstable();
+            if ids.windows(2).any(|w|w[0]==w[1]){return Err(Error::Corrupt("duplicate hash posting row ID"));}
+            match ids.len(){
+                0=>None,n if n<=INLINE_POSTING_MAX=>Some(numeric_inline(&ids)?),
+                _=>{tx.m=Meta{pages:tx.m.pages,root:0,count:0,..*cat};let count=tx.bulk_load_sorted(ids.into_iter().map(|id|Ok((id,[0u8;0]))))?;tx.flush_staged()?;Some(TextBucket::Tree(Posting{root:tx.m.root,count}))}
             }
         }
     };
-    cat.pages=tx.m.pages;
-    tx.m=index_meta(*cat,i);
+    cat.pages=tx.m.pages;tx.m=index_meta(*cat,i);
     match after{Some(b)=>tx.put(key,&text_bucket_encode(b))?,None=>{if !tx.delete(key)?{return Err(Error::Corrupt("missing text bucket delete"));}}}
     tx.flush_staged()?;
     i.root=tx.m.root;i.distinct_values=tx.m.count;
@@ -3131,9 +3126,9 @@ impl RelTx<'_>{
         }
         // Globally sorted singleton paths keep the append frontier in bounded COW
         // staging. A repeated key can continue in another bounded row-ID chunk.
-        if ids.len()==1&&first_for_hash{
-            self.tx.insert(key,&text_bucket_encode(TextBucket::Single(ids[0])))?;
-            i.entries=i.entries.checked_add(1).ok_or(Error::Corrupt("hash index count overflow"))?;
+        if first_for_hash&&(ids.len()==1||(!i.unique&&ids.len()<=INLINE_POSTING_MAX)){
+            self.tx.insert(key,&text_bucket_encode(numeric_inline(ids)?))?;
+            i.entries=i.entries.checked_add(ids.len()as u64).ok_or(Error::Corrupt("hash index count overflow"))?;
             return Ok(());
         }
         self.tx.flush_staged()?;i.root=self.tx.m.root;i.distinct_values=self.tx.m.count;cat.pages=self.tx.m.pages;self.tx.m=*cat;
@@ -3208,7 +3203,7 @@ fn verify_text_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo)->Result<()>{
     while let Some(start)=next{
         let (items,following)=text_bucket_batch(db,m,i,start)?;
         for (_,bucket) in items{
-            if let TextBucket::Multi(p)=bucket{
+            if let TextBucket::Tree(p)=bucket{
                 let n=db.verify_tree(p.root,0,None,None,&mut|_,b|if b.is_empty(){Ok(())}else{Err(Error::Corrupt("text posting payload not empty"))})?.0;
                 if n!=p.count{return Err(Error::Corrupt("text posting count mismatch"));}
             }
@@ -3225,7 +3220,7 @@ fn verify_text_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo)->Result<()>{
             if i.unique{
                 // Singleton is already proven; rare collisions require exact comparison
                 // against other members. Bounded streaming, no whole bucket strings.
-                if matches!(text_bucket_for(db,m,i,key)?,Some(TextBucket::Multi(_))){
+                if text_bucket_for(db,m,i,key)?.is_some_and(|b|b.count()>1){
                     let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("missing text integrity row"))?;
                     let r=decode_checked_row(&t,id,&b)?;
                     let expected=i.columns.iter().map(|c|&r.values[*c as usize]).collect::<Vec<_>>();
@@ -3295,12 +3290,13 @@ mod seeded_relational_fuzz{
         let index=&table.indexes[1];
         let base_posting=posting_encode(Posting{root:18,count:2}).to_vec();
         let one=text_bucket_encode(TextBucket::Single(u64::MAX));
-        let many=text_bucket_encode(TextBucket::Multi(Posting{root:18,count:2}));
+        let many=text_bucket_encode(TextBucket::Tree(Posting{root:18,count:2}));
+        let small=text_bucket_encode(numeric_inline(&[1,u64::MAX]).unwrap());
         let mut posting_ok=0;let mut bucket_ok=0;
         for i in 0..100_000{
             let b=mutate(&mut rng,base_posting.clone(),true);
             if let Ok(p)=posting_decode(&b,meta,index){posting_ok+=1;assert_eq!(posting_encode(p).as_slice(),b.as_slice());}
-            let b=mutate(&mut rng,if i%2==0{one.clone()}else{many.clone()},true);
+            let b=mutate(&mut rng,match i%3{0=>one.clone(),1=>many.clone(),_=>small.clone()},true);
             if let Ok(p)=text_bucket_decode(&b,meta,index){bucket_ok+=1;assert_eq!(text_bucket_encode(p),b);}
         }
         assert!(valid_rows>0&&valid_rows<100000&&valid_cats>0&&valid_cats<100000);

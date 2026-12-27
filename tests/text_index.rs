@@ -67,3 +67,28 @@ fn encrypted_text_hash_lifecycle_exact_values_and_index_constraints(){
     assert_eq!(old.check().unwrap(),(1,3));
     assert_eq!(rows(&mut old,"SELECT id FROM t WHERE gloss='note'"),vec![vec![Value::Unsigned(1)],vec![Value::Unsigned(2)]]);
 }
+#[test]
+fn small_hash_buckets_promote_demote_composite_and_fulltext_reopen(){
+    let dir=tempfile::tempdir().unwrap();let p=dir.path().join("hash.atomdb");let c=dir.path().join("compact.atomdb");
+    let mut db=RelDb::create_encrypted(&p,4096,b"fixture",None).unwrap();
+    script(&mut db,"CREATE TABLE t (id UNSIGNED PRIMARY KEY, word TEXT, kind UNSIGNED); CREATE INDEX ix_word ON t(word); CREATE INDEX ix_tuple ON t(word,kind); CREATE FULLTEXT INDEX ix_body ON t(word);");
+    let ids=[0,1,2,3,4,5,6,7,u64::MAX];
+    for (n,id) in ids.iter().enumerate(){
+        let mut tx=db.transaction().unwrap();tx.insert("t",Row{id:*id,values:vec![Value::Text("မြန်မာ word".into()),Value::Unsigned(7)]}).unwrap();tx.commit().unwrap();
+        assert_eq!(db.check().unwrap(),(1,(n+1)as u64));
+    }
+    let assert_ids=|db:&mut RelDb,expect:&[u64]|{
+        let mut found=vec![];db.scan_text_eq("t","word",&Value::Text("မြန်မာ word".into()),|r|{found.push(r.id);Ok(true)}).unwrap();assert_eq!(found,expect);
+        let mut found=vec![];db.scan_composite_eq("t","ix_tuple",&[Value::Text("မြန်မာ word".into()),Value::Unsigned(7)],|r|{found.push(r.id);Ok(true)}).unwrap();assert_eq!(found,expect);
+        let mut found=vec![];db.scan_fulltext_match("t","word","word",|r|{found.push(r.id);Ok(true)}).unwrap();assert_eq!(found,expect);
+    };
+    assert_ids(&mut db,&ids);
+    {let mut tx=db.transaction().unwrap();tx.delete("t",u64::MAX).unwrap();tx.commit().unwrap();}
+    assert_ids(&mut db,&ids[..8]);
+    {let mut tx=db.transaction().unwrap();tx.delete("t",0).unwrap();tx.rollback();}
+    assert_ids(&mut db,&ids[..8]);
+    compact::encrypted_relational(&mut db,&c,b"new",None).unwrap();
+    drop(db);let mut db=RelDb::open_encrypted(&c,b"new",None).unwrap();assert_eq!(db.check().unwrap(),(1,8));assert_ids(&mut db,&ids[..8]);
+    for id in 0..7{let mut tx=db.transaction().unwrap();tx.delete("t",id).unwrap();tx.commit().unwrap();}
+    assert_ids(&mut db,&[7]);assert_eq!(db.check().unwrap(),(1,1));
+}

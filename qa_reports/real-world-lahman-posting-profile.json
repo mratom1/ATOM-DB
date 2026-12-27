@@ -1,0 +1,643 @@
+{
+  "total": {
+    "33-64": 795,
+    "65+": 574,
+    "17-32": 5335,
+    "2-8": 58225,
+    "9-16": 17249,
+    "1": 649231
+  },
+  "index_count": 73,
+  "indexes": [
+    {
+      "table": "AllstarFull",
+      "index": "AllstarFull_teamID",
+      "counts": {
+        "33-64": 7,
+        "65+": 31,
+        "17-32": 3,
+        "2-8": 1,
+        "9-16": 1
+      }
+    },
+    {
+      "table": "AllstarFull",
+      "index": "AllstarFull_playerID",
+      "counts": {
+        "17-32": 13,
+        "1": 853,
+        "2-8": 987,
+        "9-16": 86
+      }
+    },
+    {
+      "table": "AllstarFull",
+      "index": "AllstarFull_lgID",
+      "counts": {
+        "65+": 2
+      }
+    },
+    {
+      "table": "AllstarFull",
+      "index": "AllstarFull_gameID",
+      "counts": {
+        "33-64": 72,
+        "65+": 20
+      }
+    },
+    {
+      "table": "Appearances",
+      "index": "Appearances_lgID",
+      "counts": {
+        "65+": 7
+      }
+    },
+    {
+      "table": "Appearances",
+      "index": "Appearances_Index_70924BF9_C76C_4076",
+      "counts": {
+        "1": 112106
+      }
+    },
+    {
+      "table": "Appearances",
+      "index": "Appearances_AppearancesplayerID",
+      "counts": {
+        "9-16": 4054,
+        "17-32": 856,
+        "2-8": 10278,
+        "1": 5282
+      }
+    },
+    {
+      "table": "AwardsManagers",
+      "index": "AwardsManagers_Index_5B79AD08_A7C1_426E",
+      "counts": {
+        "1": 179
+      }
+    },
+    {
+      "table": "AwardsManagers",
+      "index": "AwardsManagers_AwardsManagersplayerID",
+      "counts": {
+        "2-8": 49,
+        "1": 33,
+        "9-16": 1
+      }
+    },
+    {
+      "table": "AwardsPlayers",
+      "index": "AwardsPlayers_AwardsPlayersplayerID",
+      "counts": {
+        "9-16": 151,
+        "2-8": 754,
+        "1": 469,
+        "17-32": 56,
+        "33-64": 7
+      }
+    },
+    {
+      "table": "AwardsShareManagers",
+      "index": "AwardsShareManagers_Index_4D947987_0BEF_4B9B",
+      "counts": {
+        "1": 425
+      }
+    },
+    {
+      "table": "AwardsShareManagers",
+      "index": "AwardsShareManagers_AwardsShareManagersplayerID",
+      "counts": {
+        "2-8": 59,
+        "1": 40,
+        "9-16": 11,
+        "17-32": 2
+      }
+    },
+    {
+      "table": "AwardsSharePlayers",
+      "index": "AwardsSharePlayers_Index_020E6DB1_95E2_44F1",
+      "counts": {
+        "1": 6879
+      }
+    },
+    {
+      "table": "AwardsSharePlayers",
+      "index": "AwardsSharePlayers_AwardsSharePlayersplayerID",
+      "counts": {
+        "17-32": 7,
+        "2-8": 1209,
+        "1": 1113,
+        "9-16": 112
+      }
+    },
+    {
+      "table": "Batting",
+      "index": "Batting_teamID",
+      "counts": {
+        "17-32": 42,
+        "65+": 68,
+        "33-64": 22,
+        "9-16": 17
+      }
+    },
+    {
+      "table": "Batting",
+      "index": "Batting_lgID",
+      "counts": {
+        "65+": 7
+      }
+    },
+    {
+      "table": "Batting",
+      "index": "Batting_Index_7170BE9D_268A_46B8",
+      "counts": {
+        "1": 112184
+      }
+    },
+    {
+      "table": "Batting",
+      "index": "Batting_BattingplayerID",
+      "counts": {
+        "9-16": 4058,
+        "17-32": 858,
+        "2-8": 10273,
+        "1": 5280
+      }
+    },
+    {
+      "table": "BattingPost",
+      "index": "BattingPost_teamID",
+      "counts": {
+        "65+": 35,
+        "9-16": 6,
+        "33-64": 7,
+        "17-32": 1
+      }
+    },
+    {
+      "table": "BattingPost",
+      "index": "BattingPost_lgID",
+      "counts": {
+        "65+": 3
+      }
+    },
+    {
+      "table": "BattingPost",
+      "index": "BattingPost_Index_8C81D106_6E96_4318",
+      "counts": {
+        "1": 16374
+      }
+    },
+    {
+      "table": "BattingPost",
+      "index": "BattingPost_BattingPostplayerID",
+      "counts": {
+        "2-8": 2804,
+        "1": 1675,
+        "9-16": 328,
+        "17-32": 41,
+        "33-64": 1
+      }
+    },
+    {
+      "table": "CollegePlaying",
+      "index": "CollegePlaying_CollegePlayingschoolID",
+      "counts": {
+        "9-16": 167,
+        "65+": 65,
+        "1": 107,
+        "2-8": 523,
+        "33-64": 70,
+        "17-32": 106
+      }
+    },
+    {
+      "table": "CollegePlaying",
+      "index": "CollegePlaying_CollegePlayingplayerID",
+      "counts": {
+        "2-8": 5416,
+        "1": 1158,
+        "9-16": 1
+      }
+    },
+    {
+      "table": "Fielding",
+      "index": "Fielding_teamID",
+      "counts": {
+        "33-64": 43,
+        "65+": 89,
+        "17-32": 16,
+        "9-16": 1
+      }
+    },
+    {
+      "table": "Fielding",
+      "index": "Fielding_lgID",
+      "counts": {
+        "65+": 7
+      }
+    },
+    {
+      "table": "Fielding",
+      "index": "Fielding_Index_97751AED_0076_4367",
+      "counts": {
+        "1": 149365
+      }
+    },
+    {
+      "table": "Fielding",
+      "index": "Fielding_FieldingplayerID",
+      "counts": {
+        "9-16": 3823,
+        "33-64": 363,
+        "17-32": 2003,
+        "2-8": 9666,
+        "1": 4409,
+        "65+": 5
+      }
+    },
+    {
+      "table": "FieldingOF",
+      "index": "FieldingOF_Index_8983CB74_6371_424E",
+      "counts": {
+        "1": 12028
+      }
+    },
+    {
+      "table": "FieldingOF",
+      "index": "FieldingOF_FieldingOFplayerID",
+      "counts": {
+        "2-8": 1583,
+        "1": 1553,
+        "9-16": 333,
+        "17-32": 44
+      }
+    },
+    {
+      "table": "FieldingOFsplit",
+      "index": "FieldingOFsplit_teamID",
+      "counts": {
+        "65+": 41,
+        "9-16": 1,
+        "17-32": 1
+      }
+    },
+    {
+      "table": "FieldingOFsplit",
+      "index": "FieldingOFsplit_lgID",
+      "counts": {
+        "65+": 2
+      }
+    },
+    {
+      "table": "FieldingOFsplit",
+      "index": "FieldingOFsplit_Index_97751AED_0076_4367",
+      "counts": {
+        "1": 35315
+      }
+    },
+    {
+      "table": "FieldingOFsplit",
+      "index": "FieldingOFsplit_FieldingOFsplitplayerID",
+      "counts": {
+        "33-64": 116,
+        "2-8": 1644,
+        "1": 645,
+        "9-16": 684,
+        "17-32": 671
+      }
+    },
+    {
+      "table": "FieldingPost",
+      "index": "FieldingPost_teamID",
+      "counts": {
+        "65+": 34,
+        "33-64": 7,
+        "17-32": 1
+      }
+    },
+    {
+      "table": "FieldingPost",
+      "index": "FieldingPost_lgID",
+      "counts": {
+        "65+": 2
+      }
+    },
+    {
+      "table": "FieldingPost",
+      "index": "FieldingPost_Index_E1DA201A_3B38_486D",
+      "counts": {
+        "1": 15540
+      }
+    },
+    {
+      "table": "FieldingPost",
+      "index": "FieldingPost_FieldingPostplayerID",
+      "counts": {
+        "2-8": 2522,
+        "1": 1445,
+        "9-16": 331,
+        "17-32": 48,
+        "33-64": 1
+      }
+    },
+    {
+      "table": "HallOfFame",
+      "index": "HallOfFame_PrimaryKey",
+      "counts": {
+        "1": 4323
+      }
+    },
+    {
+      "table": "HallOfFame",
+      "index": "HallOfFame_HallOfFameplayerID",
+      "counts": {
+        "1": 848,
+        "2-8": 330,
+        "9-16": 154,
+        "17-32": 12
+      }
+    },
+    {
+      "table": "HomeGames",
+      "index": "HomeGames_teamkey",
+      "counts": {
+        "1": 41,
+        "2-8": 53,
+        "17-32": 10,
+        "33-64": 14,
+        "65+": 16,
+        "9-16": 14
+      }
+    },
+    {
+      "table": "HomeGames",
+      "index": "HomeGames_parkkey",
+      "counts": {
+        "2-8": 83,
+        "1": 88,
+        "33-64": 23,
+        "17-32": 34,
+        "9-16": 22,
+        "65+": 8
+      }
+    },
+    {
+      "table": "HomeGames",
+      "index": "HomeGames_leaguekey",
+      "counts": {
+        "65+": 4,
+        "9-16": 2,
+        "2-8": 1
+      }
+    },
+    {
+      "table": "Managers",
+      "index": "Managers_managerID",
+      "counts": {
+        "2-8": 377,
+        "1": 244,
+        "9-16": 85,
+        "17-32": 40,
+        "33-64": 3
+      }
+    },
+    {
+      "table": "Managers",
+      "index": "Managers_lgID",
+      "counts": {
+        "65+": 4,
+        "17-32": 2,
+        "9-16": 1
+      }
+    },
+    {
+      "table": "Managers",
+      "index": "Managers_Index_836DE8E8_FEBD_469A",
+      "counts": {
+        "1": 3718
+      }
+    },
+    {
+      "table": "ManagersHalf",
+      "index": "ManagersHalf_ManagersHalfplayerID",
+      "counts": {
+        "2-8": 39,
+        "1": 15
+      }
+    },
+    {
+      "table": "ManagersHalf",
+      "index": "ManagersHalf_lgID",
+      "counts": {
+        "33-64": 2
+      }
+    },
+    {
+      "table": "ManagersHalf",
+      "index": "ManagersHalf_Index_C2906EEF_9F52_4968",
+      "counts": {
+        "1": 93
+      }
+    },
+    {
+      "table": "Parks",
+      "index": "Parks_parkkey",
+      "counts": {
+        "1": 255
+      }
+    },
+    {
+      "table": "People",
+      "index": "People_retroID",
+      "counts": {
+        "1": 20627
+      }
+    },
+    {
+      "table": "People",
+      "index": "People_playerID",
+      "counts": {
+        "1": 20676
+      }
+    },
+    {
+      "table": "People",
+      "index": "People_bbrefID",
+      "counts": {
+        "1": 20665
+      }
+    },
+    {
+      "table": "Pitching",
+      "index": "Pitching_teamID",
+      "counts": {
+        "2-8": 48,
+        "65+": 51,
+        "33-64": 8,
+        "9-16": 20,
+        "17-32": 18,
+        "1": 4
+      }
+    },
+    {
+      "table": "Pitching",
+      "index": "Pitching_PitchingplayerID",
+      "counts": {
+        "9-16": 1656,
+        "2-8": 5424,
+        "1": 2989,
+        "17-32": 315
+      }
+    },
+    {
+      "table": "Pitching",
+      "index": "Pitching_lgID",
+      "counts": {
+        "65+": 6,
+        "33-64": 1
+      }
+    },
+    {
+      "table": "Pitching",
+      "index": "Pitching_Index_481778A5_18F2_430E",
+      "counts": {
+        "1": 50402
+      }
+    },
+    {
+      "table": "PitchingPost",
+      "index": "PitchingPost_teamID",
+      "counts": {
+        "33-64": 4,
+        "65+": 30,
+        "2-8": 6,
+        "9-16": 4,
+        "17-32": 4,
+        "1": 1
+      }
+    },
+    {
+      "table": "PitchingPost",
+      "index": "PitchingPost_PitchingPostplayerID",
+      "counts": {
+        "1": 728,
+        "2-8": 1142,
+        "9-16": 119,
+        "17-32": 19
+      }
+    },
+    {
+      "table": "PitchingPost",
+      "index": "PitchingPost_lgID",
+      "counts": {
+        "17-32": 1,
+        "65+": 2
+      }
+    },
+    {
+      "table": "PitchingPost",
+      "index": "PitchingPost_Index_E71336E6_AB00_432C",
+      "counts": {
+        "1": 6538
+      }
+    },
+    {
+      "table": "Salaries",
+      "index": "Salaries_SalariesplayerID",
+      "counts": {
+        "2-8": 2845,
+        "1": 1215,
+        "9-16": 995,
+        "17-32": 94
+      }
+    },
+    {
+      "table": "Salaries",
+      "index": "Salaries_Index_E5568031_00FA_49CA",
+      "counts": {
+        "1": 26428
+      }
+    },
+    {
+      "table": "Schools",
+      "index": "Schools_Index_3D308CF0_821E_4DAB",
+      "counts": {
+        "1": 1207
+      }
+    },
+    {
+      "table": "SeriesPost",
+      "index": "SeriesPost_Index_4F4214D5_9891_4F3C",
+      "counts": {
+        "1": 378
+      }
+    },
+    {
+      "table": "Teams",
+      "index": "Teams_TeamsteamID",
+      "counts": {
+        "1": 57,
+        "2-8": 45,
+        "17-32": 9,
+        "33-64": 14,
+        "65+": 16,
+        "9-16": 8
+      }
+    },
+    {
+      "table": "Teams",
+      "index": "Teams_Index_285058F1_D841_4142",
+      "counts": {
+        "1": 3015
+      }
+    },
+    {
+      "table": "Teams",
+      "index": "Teams_franchID",
+      "counts": {
+        "1": 47,
+        "33-64": 10,
+        "17-32": 6,
+        "65+": 16,
+        "2-8": 38,
+        "9-16": 3
+      }
+    },
+    {
+      "table": "Teams",
+      "index": "Teams_divID",
+      "counts": {
+        "65+": 3
+      }
+    },
+    {
+      "table": "TeamsFranchises",
+      "index": "TeamsFranchises_Index_D181F923_2BF9_4281",
+      "counts": {
+        "1": 120
+      }
+    },
+    {
+      "table": "TeamsHalf",
+      "index": "TeamsHalf_TeamsHalfteamID",
+      "counts": {
+        "2-8": 26
+      }
+    },
+    {
+      "table": "TeamsHalf",
+      "index": "TeamsHalf_Index_3FD773F5_2FC0_415C",
+      "counts": {
+        "1": 52
+      }
+    },
+    {
+      "table": "TeamsHalf",
+      "index": "TeamsHalf_divID",
+      "counts": {
+        "17-32": 2
+      }
+    }
+  ]
+}
