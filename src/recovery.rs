@@ -106,7 +106,7 @@ fn selected(source:&Path,mode:DatabaseMode,password:&[u8],key:Option<&[u8;32]>,g
     // is read-only, Backing rejects writes, and header_degraded blocks Tx.
     let db=Db{
         file,m,poisoned:false,header_degraded:true,
-        cache:crate::PointCache::default(),
+        cache:crate::PointCache::default(),private_run_read_floor:None,
         cache_pages:DEFAULT_CACHE/m.ps as usize,dirty_budget_pages:DEFAULT_CACHE/m.ps as usize,
         cache_hits:0,cache_misses:0,reuse:None,
         #[cfg(unix)]

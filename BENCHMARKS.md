@@ -577,3 +577,50 @@ Old/new combined elapsed: MoMA 5.138831→3.596808s, Lahman 3.406942→1.830655s
 Keep the same three public projected source copies and deterministic 1,000-ID DELETE/INSERT workload, and retain the above results as the measured baseline rather than declaring this checkpoint a universal win. First target: at least 50% reduction in transaction file growth relative to the new baseline for all three datasets, no combined write-time regression under repeated comparable runs, exact values and integrity, and crash/rollback/security guarantees intact. Compare UPDATE, point lookup and indexed/unindexed GROUP BY as regression controls, peak RAM, and SQLite equivalent indexed FULL durability (explicitly note encryption mismatch). This is an engineering acceptance target, not achieved data.
 
 မြန်မာ။ နောက်ဆုံး COW write-growth target ကို data သုံးမျိုးလုံးအတွက် လက်ရှိ baseline ထက် အနည်းဆုံး 50% လျှော့ရန်၊ စမ်းသပ်မှုထပ်မံလုပ်ရာတွင် write time မပိုဆိုးရန်၊ exact row/integrity/crash recovery နှင့် security မပျက်ရန် သတ်မှတ်သည်။ UPDATE၊ lookup၊ GROUP BY၊ RAM ကိုပါ ပြန်စစ်ရမည်။ Target သတ်မှတ်ချက်ဖြစ်ပြီး အောင်ပြီးသားရလဒ် မဟုတ်ပါ။
+
+### Transaction-private COW recycling and bounded read cache
+
+This is the fixed write-amplification acceptance workload defined above. Each data source was held byte-identical; all projected rows and indexes were verified, 1,000 rows deleted and restored in two separate durable transactions, every changed row and full reopened integrity checked. Baseline is ed4dceee (same native encrypted file and indexes). The measured candidate recycles only replaced transaction-private frames within one contiguous indexed DML run, and shares the existing bounded read CLOCK cache for private frames. Three repetitions per dataset, alternating baseline/candidate order; all observed growth values were deterministic. Wall and process CPU times are medians, peak Linux process RSS includes Python SDK and fixture verification. Raw per-run logs preserve spread including shared-VM outliers.
+
+| Public projection | DELETE+INSERT growth baseline → candidate | Median wall | Median process CPU | Median process RSS MiB |
+|---|---:|---:|---:|---:|
+| moma | 77,008,184 → 20,651,048 B (-73.2%) | 1.681685s → 1.229321s | 1.493966s → 1.177401s | 92.52 → 92.88 |
+| lahman | 82,091,328 → 19,319,256 B (-76.5%) | 1.625643s → 1.094061s | 1.540924s → 1.056537s | 92.43 → 92.87 |
+| nyc | 125,337,344 → 35,966,656 B (-71.3%) | 3.162209s → 2.141478s | 2.709196s → 2.035294s | 123.98 → 124.28 |
+
+The 50% growth-reduction target and no median combined write-time regression passed for all three measured projected workloads. Not a universal speed claim: SQLite remains ahead on this durable write workload and physical growth is still substantial. Earlier all-role recycling without the private read cache passed growth but NYC median regressed; a plain-only recycler was rejected after MoMA growth reduction was only 46.1%. The final variant preserves file-growth improvement while reducing CPU/time. No committed or previous-generation page can enter the run-local pool.
+
+Additional 1,000 UPDATE regression controls, same projected source, three repetitions per baseline/candidate pair:
+
+| Dataset | UPDATE growth baseline → candidate | Median time | Median CPU |
+|---|---:|---:|---:|
+| moma | 41,959,720 → 8,875,856 B (-78.8%) | 0.783735s → 0.740924s | 0.733201s → 0.713257s |
+| lahman | 44,329,648 → 8,528,432 B (-80.8%) | 1.342736s → 0.773357s | 1.319586s → 0.691469s |
+| nyc | 40,718,920 → 9,314,272 B (-77.1%) | 1.682939s → 0.676382s | 1.576279s → 0.624197s |
+
+All changed rows, indexed and bounded groups and reopened integrity passed. High-cardinality full unindexed MoMA artwork grouping exceeds the existing bounded aggregation memory budget in both native baseline and candidate; SQLite succeeds. This is a genuine missing disk-spill capability, not a successful full grouping result. Bounded id<=1000 grouping produced exact results. Other full unindexed groups were exact. Sequential VM point/group latency varied; same-process alternating read controls provide a separate measure.
+
+မြန်မာ။ Transaction တစ်ခုအတွင်းသာ ဖန်တီးပြီး မလိုတော့သော COW page ကို ပြန်သုံးခြင်းနှင့် လက်ရှိကန့်သတ်ထားသော cache ကို private page အတွက်ပါ အသုံးပြုခြင်းဖြင့် သတ်မှတ်ထားသော 50% write-growth target ကို MoMA၊ Lahman၊ NYC သုံးခုလုံး ကျော်သည်။ တစ်ခုလျှင် 3 ကြိမ် alternating ပြန်တိုင်းပြီး median write wall time နှင့် CPU time လည်း သုံးခုလုံး သက်သာသည်။ UPDATE 1,000 စီတွင်လည်း growth 77–81% ဝန်းကျင်လျော့သည်။ RSS သိသိသာသာမတိုးပါ။ သို့သော် SQLite ထက် physical growth များပြီး MoMA full unindexed high-cardinality aggregation သည် baseline/candidate နှစ်ခုလုံး memory budget ကျော်နေသည်။ အောင်ပြီဟု မဖော်ပြပါ။ Indexed နှင့် bounded group စစ်ဆေးမှု exact ဖြစ်သည်။ အစောပိုင်း candidate တစ်ခု NYC median နှေးခဲ့သဖြင့် ပယ်ပြီး plain-only candidate မှာ 50% target မမီတာကြောင့် မသုံးပါ။
+
+Paired read controls loaded both native libraries in one process on equal source copies and alternated query order, 5,000 exact warmed full-row point lookups per engine. Group timings are three alternating runs on exact post-update source copies.
+
+| Dataset | Paired point wall P95 baseline → candidate | Indexed group baseline → candidate | Full unindexed group baseline → candidate |
+|---|---:|---:|---:|
+| moma | 0.063689 → 0.053771 ms | 0.055359s → 0.102607s | budget exceeded in both |
+| lahman | 0.088034 → 0.124834 ms | 0.059276s → 0.050520s | 0.051773s → 0.039926s |
+| nyc | 0.330948 → 0.250718 ms | 0.000092s → 0.000208s | 3.427960s → 3.011144s |
+
+Point and grouping results were exact wherever supported, but measured read timing remained mixed (Lahman point, MoMA indexed group and several small bounded groups slower). This prevents a universal no-regression claim. Source input files were byte-identical and no live/customer data was used.
+
+Wide synthetic row controls use deterministic pseudorandom printable payloads and three indexes, the same old/new encrypted data, two durable transactions and exact restore/reopen integrity. 100 selected IDs for 4 KiB payloads, 12 selected IDs for 64 KiB payloads (bounded SQL script size). These are additional workload coverage, not a comparison to a production database or the public projections.
+
+| Payload width | Rows | DELETE + INSERT time baseline → candidate | Growth baseline → candidate |
+|---|---:|---:|---:|
+| 4,096 B | 20,000 | 0.295069s → 0.191112s | 8,280,272 → 3,350,160 B (-59.5%) |
+| 65,536 B | 2,000 | 1.045151s → 0.523670s | 1,646,128 → 1,220,120 B (-25.9%) |
+
+The extra wide workloads both improved elapsed time, and the 4KiB case exceeded the 50% file-growth reduction target. The 64KiB case only achieved 25.9% growth reduction: transaction-private page recycling currently covers tree pages, not general obsolete large-value overflow chains. This is a remaining focused write-space limitation. The fixed public-table DML target was achieved, but the expanded wide-row target and all-read timing gate are not yet met.
+
+မြန်မာ။ Native library နှစ်ခုကို process တစ်ခုထဲတွင် အလှည့်ကျဖတ်၍ point lookup 5,000 စီနှင့် GROUP BY ကို exact စစ်သည်။ အချို့ပိုမြန်သော်လည်း Lahman lookup၊ MoMA indexed grouping နှင့် သေးငယ်သော bounded group အချို့ ပိုနှေးသည်။ ထို့ကြောင့် workload အားလုံးတွင် no-regression ဆိုသည့် အာမခံချက် မရှိသေးပါ။ 4KB payload 20,000 rows နှင့် 64KB payload 2,000 rows အတွက် သီးခြား indexed synthetic data ကိုပါ စမ်းရာ 4KB file-growth 59.5% လျော့၊ 64KB 25.9% သာ လျော့သည်။ နှစ်ခုစလုံး time ပိုမြန်ပြီး exact recovery/integrity အောင်သည်။ 64KB payload အတွက် tree page မဟုတ်သည့် အသုံးမဝင်တော့သော overflow chain များ ပြန်အသုံးချရန် လိုသည်။ Public DML target အောင်သော်လည်း wide-row နှင့် read gate အပြည့်အစုံ မအောင်သေးပါ။
+
+Evidence: qa_reports/real-world-private-cache-dml-matrix.json, real-world-private-cache-control-matrix.json, real-world-private-cache-paired-read.json, real-world-private-cache-wide.json, real-world-private-cache-variant-comparison.json, binary SHA and actual regression logs. Scripts: benchmarks/real_world/dml_public_projection.py, dml_public_controls.py, paired_read_controls.py, wide_dml_controls.py.

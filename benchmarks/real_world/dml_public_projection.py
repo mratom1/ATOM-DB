@@ -2,6 +2,8 @@
 Each engine uses the same durable work; native encrypted, SQLite plaintext WAL FULL.
 """
 import argparse,csv,hashlib,json,math,os,random,shutil,sqlite3,sys,time
+try: import resource
+except ImportError: resource=None
 from pathlib import Path
 sys.path.insert(0,os.environ["ATOMDB_PYTHON_SDK"])
 from atomdb import Database
@@ -72,7 +74,7 @@ def literal(v):
     if isinstance(v,int):return str(v)
     if isinstance(v,float) and math.isfinite(v):return repr(v)
     raise ValueError("unsupported value")
-def run(d,root,variant):
+def run(d,root,variant,tag=""):
     _,t,_,_,_=configs(d,root)
     s_path=root/f"{d}-projection.sqlite";a_path=root/f"{d}-projection.atomdb"
     sh=[digest(x) for x in (s_path,a_path)]
@@ -87,33 +89,33 @@ def run(d,root,variant):
     dele=";".join(f"DELETE FROM {t} WHERE id={id}" for id in ids)
     ins=";".join(f"INSERT INTO {t} VALUES("+",".join(literal(v) for v in r)+")" for r in rows)
     if variant=="sqlite":
-        dest=root/f"{d}-projection-{variant}.sqlite";assert not dest.exists()
+        dest=root/f"{d}-projection-{variant}{tag}.sqlite";assert not dest.exists()
         db=sqlite3.connect(dest);s.backup(db);s.close();db.execute("PRAGMA journal_mode=WAL");db.execute("PRAGMA synchronous=FULL")
         before=dest.stat().st_size
-        t0=time.monotonic();db.executescript("BEGIN;"+dele+";COMMIT;");delete_s=time.monotonic()-t0
+        t0=time.monotonic();c0=time.process_time();db.executescript("BEGIN;"+dele+";COMMIT;");delete_s=time.monotonic()-t0;delete_cpu=time.process_time()-c0
         assert all(db.execute(f"SELECT id FROM {t} WHERE id=?",(id,)).fetchone() is None for id in ids)
-        t0=time.monotonic();db.executescript("BEGIN;"+ins+";COMMIT;");insert_s=time.monotonic()-t0
+        t0=time.monotonic();c0=time.process_time();db.executescript("BEGIN;"+ins+";COMMIT;");insert_s=time.monotonic()-t0;insert_cpu=time.process_time()-c0
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)");db.close();db=sqlite3.connect(dest)
         assert all(db.execute(f"SELECT * FROM {t} WHERE id=?",(id,)).fetchone()==r for id,r in zip(ids,rows))
         assert db.execute("PRAGMA quick_check").fetchone()==("ok",) and db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]==total
         db.close()
     else:
-        dest=root/f"{d}-projection-{variant}.atomdb";assert not dest.exists()
+        dest=root/f"{d}-projection-{variant}{tag}.atomdb";assert not dest.exists()
         s.close();shutil.copyfile(a_path,dest);db=Database(None,dest,password=PW)
         before=dest.stat().st_size
         def get(id):
             result=[];db.execute(f"SELECT * FROM {t} WHERE id={id}",on_row=result.append)
             return tuple(result[0]) if result else None
         assert all(get(id)==r for id,r in zip(ids,rows))
-        t0=time.monotonic();db.execute("BEGIN;"+dele+";COMMIT;");delete_s=time.monotonic()-t0
+        t0=time.monotonic();c0=time.process_time();db.execute("BEGIN;"+dele+";COMMIT;");delete_s=time.monotonic()-t0;delete_cpu=time.process_time()-c0
         assert all(get(id) is None for id in ids)
-        t0=time.monotonic();db.execute("BEGIN;"+ins+";COMMIT;");insert_s=time.monotonic()-t0
+        t0=time.monotonic();c0=time.process_time();db.execute("BEGIN;"+ins+";COMMIT;");insert_s=time.monotonic()-t0;insert_cpu=time.process_time()-c0
         db.close();db=Database(None,dest,password=PW)
         assert all(get(id)==r for id,r in zip(ids,rows)) and db.check()==(1,total)
         db.close()
     assert [digest(x) for x in (s_path,a_path)]==sh
-    print(json.dumps({"dataset":d,"mode":variant,"rows":total,"exact_changed_rows":len(ids),"delete_seconds":delete_s,"insert_seconds":insert_s,"before_bytes":before,"after_bytes":dest.stat().st_size,"growth_bytes":dest.stat().st_size-before,"source_unchanged":True,"reopened_integrity":True}),flush=True)
+    print(json.dumps({"dataset":d,"mode":variant,"run_tag":tag,"rows":total,"exact_changed_rows":len(ids),"delete_seconds":delete_s,"insert_seconds":insert_s,"delete_cpu_seconds":delete_cpu,"insert_cpu_seconds":insert_cpu,"before_bytes":before,"after_bytes":dest.stat().st_size,"growth_bytes":dest.stat().st_size-before,"source_unchanged":True,"reopened_integrity":True,"peak_rss_kib_linux":resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if resource and sys.platform.startswith("linux") else None}),flush=True)
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("dataset",choices=("moma","lahman","nyc"));p.add_argument("root",type=Path);p.add_argument("variant",choices=("prep","sqlite","old","new"));a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("dataset",choices=("moma","lahman","nyc"));p.add_argument("root",type=Path);p.add_argument("variant",choices=("prep","sqlite","old","new","baseline","candidate"));p.add_argument("--tag",default="");a=p.parse_args()
     if a.variant=="prep":prep(a.dataset,a.root)
-    else:run(a.dataset,a.root,a.variant)
+    else:run(a.dataset,a.root,a.variant,a.tag)

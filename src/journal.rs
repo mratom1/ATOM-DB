@@ -237,7 +237,7 @@ fn selected(source:&Path,password:&[u8],key:Option<&[u8;32]>,mode:crate::recover
         else if *current==next{JournalState::HeaderAlreadyCommitted}
         else{return Err(Error::Corrupt("stale or mismatched encrypted journal"));};
     let db=Db{file,m:next,poisoned:false,header_degraded:true,
-        cache:crate::PointCache::default(),
+        cache:crate::PointCache::default(),private_run_read_floor:None,
         cache_pages:DEFAULT_CACHE/next.ps as usize,dirty_budget_pages:DEFAULT_CACHE/next.ps as usize,
         cache_hits:0,cache_misses:0,reuse:None,
         #[cfg(unix)]

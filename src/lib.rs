@@ -530,6 +530,11 @@ impl PointCache{
             self.hand=if self.slots.is_empty(){0}else{self.hand%self.slots.len()};
         }
     }
+    fn invalidate_after(&mut self,floor:u64){
+        // Bounded by the configured cache page count.
+        let ids=self.entries.keys().copied().filter(|&id|id>floor).collect::<Vec<_>>();
+        for id in ids{self.invalidate(id);}
+    }
     fn get(&mut self,id:u64)->Option<Arc<PointPage>>{
         let (i,p)=self.entries.get(&id)?;
         self.slots[*i].1=true;
@@ -556,6 +561,9 @@ pub struct Db {
     poisoned: bool,
     header_degraded: bool,
     cache: PointCache,
+    // Only active during a single private relational run, sharing the
+    // existing bounded CLOCK cache. Never persists across a run or rollback.
+    private_run_read_floor:Option<u64>,
     cache_pages: usize,
     dirty_budget_pages: usize,
     cache_hits: u64,
@@ -649,6 +657,7 @@ impl Db {
             poisoned: false,
             header_degraded: false,
             cache: PointCache::default(),
+            private_run_read_floor:None,
             cache_pages: DEFAULT_CACHE / page_size as usize,
             dirty_budget_pages: DEFAULT_CACHE / page_size as usize,
             cache_hits: 0,
@@ -745,6 +754,7 @@ impl Db {
             poisoned: false,
             header_degraded: headers.len() != 2,
             cache: PointCache::default(),
+            private_run_read_floor:None,
             cache_pages: DEFAULT_CACHE / m.ps as usize,
             dirty_budget_pages: DEFAULT_CACHE / m.ps as usize,
             cache_hits: 0,
@@ -779,6 +789,15 @@ impl Db {
         Ok(b)
     }
     fn read_page(&mut self,id:u64,limit:u64)->Result<Page>{
+        // Private-run pages repeatedly consulted by index membership and
+        // COW edits can reuse the same decrypted point-page cache entries.
+        if self.cache_pages>0&&self.private_run_read_floor.is_some_and(|floor|id>floor){
+            let p=self.read_point_page(id,limit)?;
+            return match p.as_ref(){
+                PointPage::Leaf{bytes,..}=>decode_page_for_mode(bytes,id,self.m.version),
+                PointPage::Other(page)=>Ok(page.clone()),
+            };
+        }
         let b=self.read_page_buffer(id,limit)?;decode_page_for_mode(&b,id,self.m.version)
     }
     fn read_point_uncached(&mut self,id:u64,limit:u64)->Result<PointPage>{
@@ -802,8 +821,11 @@ impl Db {
         if id == 0 || id > limit {
             return Err(Error::Corrupt("page ID outside snapshot"));
         }
-        // Cache only immutable committed pages; private physical IDs can be reused on rollback.
-        if id <= self.m.pages && self.cache_pages > 0 {
+        // Committed pages are immutable, except explicit invalidated reuse.
+        // During one private run, pages above its fence can also be cached:
+        // every physical reuse invalidates the frame, and run end/Drop evicts
+        // every cached post-fence ID before a rollback or another statement.
+        if self.cache_pages>0&&(id<=self.m.pages||self.private_run_read_floor.is_some_and(|floor|id>floor)){
             if let Some(page)=self.cache.get(id){
                 self.cache_hits=self.cache_hits.saturating_add(1);
                 return Ok(page);
@@ -923,6 +945,7 @@ impl Db {
             retired_reuse:BTreeSet::new(),
             rel_reuse_role:RelReuseRole::Disabled,
             rel_reuse_floor:0,
+            private_run_recycle:None,
             next_virtual: VIRTUAL_ID,
             budget,
         })
@@ -1251,6 +1274,30 @@ impl Iterator for RecordCursor<'_> {
 // Every unmodified call site defaults to the safe append-only allocator.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum RelReuseRole{Disabled,Plain,Catalog,NumericPosting,HashPosting}
+// Only physical pages allocated and replaced during one non-interleaved
+// relational DML run may enter this bounded pool. No committed, fallback,
+// earlier savepoint or other-table pages are eligible. Retired pages become
+// available only after the entire current row and all index roots are updated.
+const PRIVATE_RUN_RECYCLE_LIMIT:usize=8192;
+struct PrivateRunRecycle{
+    start_pages:u64,
+    ready:BTreeSet<u64>,
+    pending:BTreeSet<u64>,
+}
+impl PrivateRunRecycle{
+    fn retire(&mut self,id:u64){
+        if id>self.start_pages&&id<VIRTUAL_ID&&self.ready.len()+self.pending.len()<PRIVATE_RUN_RECYCLE_LIMIT{
+            self.pending.insert(id);
+        }
+    }
+    fn publish(&mut self){self.ready.append(&mut self.pending);}
+    fn after(&self,min:u64)->Option<u64>{
+        self.ready.range((std::ops::Bound::Excluded(min),std::ops::Bound::Unbounded)).next().copied()
+    }
+    fn take_after(&mut self,min:u64)->Option<u64>{
+        let id=self.after(min)?;self.ready.remove(&id);Some(id)
+    }
+}
 pub struct Tx<'a> {
     db: &'a mut Db,
     m: Meta,
@@ -1262,8 +1309,12 @@ pub struct Tx<'a> {
     // Unchanged leaves in legacy semantic trees may contain logical root IDs
     // greater than their leaf ID. New tree root must protect the old fence.
     rel_reuse_floor:u64,
+    private_run_recycle:Option<PrivateRunRecycle>,
     next_virtual: u64,
     budget: usize,
+}
+impl Drop for Tx<'_>{
+    fn drop(&mut self){self.end_private_run_recycle();}
 }
 struct Edit {
     id: u64,
@@ -1291,10 +1342,34 @@ impl Tx<'_> {
         self.rel_reuse_floor=if matches!(role,RelReuseRole::Catalog|RelReuseRole::NumericPosting|RelReuseRole::HashPosting){self.m.root}else{0};
         let result=f(self);self.rel_reuse_role=old;self.rel_reuse_floor=old_floor;result
     }
+    pub(crate) fn begin_private_run_recycle(&mut self)->Result<()>{
+        if self.snapshot_only||self.m.version!=REL_VERSION||self.private_run_recycle.is_some()||self.db.private_run_read_floor.is_some()||!self.staged.is_empty(){
+            return Err(Error::Invalid("invalid private run recycle boundary"));
+        }
+        let start=self.m.pages;
+        self.db.private_run_read_floor=Some(start);
+        self.private_run_recycle=Some(PrivateRunRecycle{start_pages:start,ready:BTreeSet::new(),pending:BTreeSet::new()});Ok(())
+    }
+    pub(crate) fn publish_private_run_retired(&mut self)->Result<()>{
+        if let Some(pool)=self.private_run_recycle.as_mut(){
+            if !self.staged.is_empty(){return Err(Error::Corrupt("private run retirement with staged pages"));}
+            pool.publish();
+        }
+        Ok(())
+    }
+    pub(crate) fn end_private_run_recycle(&mut self){
+        if let Some(pool)=self.private_run_recycle.take(){
+            self.db.cache.invalidate_after(pool.start_pages);
+            self.db.private_run_read_floor=None;
+        }
+    }
     fn record_replaced_page(&mut self,id:u64){
-        // Relational savepoints and multi-tree roots make raw incremental
-        // retirement unsafe. Only complete two-header scans promote pages.
-        if self.m.version==REL_VERSION{return;}
+        // Never let the raw incremental retirement path see a relational
+        // page. This separate run-local pool has an immutable start fence.
+        if self.m.version==REL_VERSION{
+            if let Some(pool)=self.private_run_recycle.as_mut(){pool.retire(id);}
+            return;
+        }
         if id!=0&&id<VIRTUAL_ID&&self.db.reuse.as_ref().is_some_and(|pool|self.retired_reuse.len()<pool.retirement_limit()){
             self.retired_reuse.insert(id);
         }
@@ -1361,17 +1436,19 @@ impl Tx<'_> {
     fn append(&mut self,p:Page)->Result<u64>{self.append_with_floor(p,0)}
     fn append_with_floor(&mut self,p:Page,root_floor:u64)->Result<u64>{
         if self.snapshot_only{return Err(Error::Invalid("cannot append pages in snapshot read transaction"));}
+        let local_allowed=self.private_run_recycle.is_some()&&self.rel_reuse_role!=RelReuseRole::Disabled;
         let reuse_allowed=self.db.reuse.is_some()&&(self.m.version!=REL_VERSION||self.rel_reuse_role!=RelReuseRole::Disabled);
-        let reused=if reuse_allowed{
+        let reused=if local_allowed||reuse_allowed{
             let mut floor=packed_reuse::max_reference(&p).max(root_floor);
-            // Skip decoding metadata floors when no free page can satisfy
-            // even the physical-reference lower bound.
+            // Never write a semantic child/root below a referenced physical
+            // or logical page. Preserve the existing conservative root fence.
             let semantic=self.m.version==REL_VERSION&&self.rel_reuse_role!=RelReuseRole::Plain;
-            if !semantic||self.db.reuse.as_ref().is_some_and(|pool|pool.has_after(floor)){
-                if semantic{
-                    floor=floor.max(relational::reuse_semantic_floor(self.db,self.m,&p,self.rel_reuse_role)?);
-                }
-                self.db.reuse.as_mut().and_then(|pool|pool.take_after(floor))
+            let local_eligible=local_allowed&&self.private_run_recycle.as_ref().and_then(|pool|pool.after(floor)).is_some();
+            let global_eligible=reuse_allowed&&self.db.reuse.as_ref().is_some_and(|pool|pool.has_after(floor));
+            if local_eligible||global_eligible{
+                if semantic{floor=floor.max(relational::reuse_semantic_floor(self.db,self.m,&p,self.rel_reuse_role)?);}
+                let local=if local_allowed{self.private_run_recycle.as_mut().and_then(|pool|pool.take_after(floor))}else{None};
+                local.or_else(||if reuse_allowed{self.db.reuse.as_mut().and_then(|pool|pool.take_after(floor))}else{None})
             }else{None}
         }else{None};
         let id=match reused{

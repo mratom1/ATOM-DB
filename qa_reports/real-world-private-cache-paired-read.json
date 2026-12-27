@@ -1,0 +1,128 @@
+[
+  {
+    "dataset": "moma",
+    "exact_rows_per_native": 5000,
+    "lookup_wall_p95_ms_baseline": 0.063689,
+    "lookup_wall_p95_ms_candidate": 0.053771,
+    "lookup_cpu_p95_ms_baseline": 0.064841,
+    "lookup_cpu_p95_ms_candidate": 0.057657,
+    "source_unchanged": true
+  },
+  {
+    "dataset": "moma",
+    "column": "artist_id",
+    "bounded": false,
+    "wall_baseline": 0.055358999999953085,
+    "wall_candidate": 0.10260666900012438,
+    "cpu_baseline": 0.05536153300000013,
+    "cpu_candidate": 0.10260685499999944,
+    "all_results_exact": true,
+    "matching_budget_failure": false
+  },
+  {
+    "dataset": "moma",
+    "column": "artwork_id",
+    "bounded": false,
+    "wall_baseline": null,
+    "wall_candidate": null,
+    "cpu_baseline": null,
+    "cpu_candidate": null,
+    "all_results_exact": false,
+    "matching_budget_failure": true
+  },
+  {
+    "dataset": "moma",
+    "column": "artwork_id",
+    "bounded": true,
+    "wall_baseline": 0.002769488000012643,
+    "wall_candidate": 0.004288626999823464,
+    "cpu_baseline": 0.002771307999999806,
+    "cpu_candidate": 0.004290569000000133,
+    "all_results_exact": true,
+    "matching_budget_failure": false
+  },
+  {
+    "dataset": "lahman",
+    "exact_rows_per_native": 5000,
+    "lookup_wall_p95_ms_baseline": 0.088034,
+    "lookup_wall_p95_ms_candidate": 0.124834,
+    "lookup_cpu_p95_ms_baseline": 0.098234,
+    "lookup_cpu_p95_ms_candidate": 0.130825,
+    "source_unchanged": true
+  },
+  {
+    "dataset": "lahman",
+    "column": "teamid",
+    "bounded": false,
+    "wall_baseline": 0.05927606900013416,
+    "wall_candidate": 0.05051980600001116,
+    "cpu_baseline": 0.05927928099999935,
+    "cpu_candidate": 0.050523282000000336,
+    "all_results_exact": true,
+    "matching_budget_failure": false
+  },
+  {
+    "dataset": "lahman",
+    "column": "stint",
+    "bounded": false,
+    "wall_baseline": 0.05177274700008638,
+    "wall_candidate": 0.03992636099974334,
+    "cpu_baseline": 0.05177662899999991,
+    "cpu_candidate": 0.03992983900000002,
+    "all_results_exact": true,
+    "matching_budget_failure": false
+  },
+  {
+    "dataset": "lahman",
+    "column": "stint",
+    "bounded": true,
+    "wall_baseline": 0.0006772259998797381,
+    "wall_candidate": 0.0008189810000658326,
+    "cpu_baseline": 0.0006793470000001633,
+    "cpu_candidate": 0.0008207999999996218,
+    "all_results_exact": true,
+    "matching_budget_failure": false
+  },
+  {
+    "dataset": "nyc",
+    "exact_rows_per_native": 5000,
+    "lookup_wall_p95_ms_baseline": 0.330948,
+    "lookup_wall_p95_ms_candidate": 0.250718,
+    "lookup_cpu_p95_ms_baseline": 0.336618,
+    "lookup_cpu_p95_ms_candidate": 0.254634,
+    "source_unchanged": true
+  },
+  {
+    "dataset": "nyc",
+    "column": "payment_type",
+    "bounded": false,
+    "wall_baseline": 9.239200016963878e-05,
+    "wall_candidate": 0.0002077479998661147,
+    "cpu_baseline": 9.290299999875629e-05,
+    "cpu_candidate": 0.00020878000000124075,
+    "all_results_exact": true,
+    "matching_budget_failure": false
+  },
+  {
+    "dataset": "nyc",
+    "column": "fare_amount",
+    "bounded": false,
+    "wall_baseline": 3.4279600909999317,
+    "wall_candidate": 3.0111443169998893,
+    "cpu_baseline": 3.4095484220000003,
+    "cpu_candidate": 3.0029551439999977,
+    "all_results_exact": true,
+    "matching_budget_failure": false
+  },
+  {
+    "dataset": "nyc",
+    "column": "fare_amount",
+    "bounded": true,
+    "wall_baseline": 0.0006549039999299566,
+    "wall_candidate": 0.0010644599997249315,
+    "cpu_baseline": 0.0006562230000000113,
+    "cpu_candidate": 0.0010656259999990425,
+    "all_results_exact": true,
+    "matching_budget_failure": false
+  }
+]

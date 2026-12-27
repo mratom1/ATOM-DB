@@ -1,0 +1,50 @@
+[
+  {
+    "width_bytes": 4096,
+    "rows": 20000,
+    "mode": "baseline",
+    "exact_deleted_restored_rows": 100,
+    "delete_insert_s": 0.29506870199929836,
+    "cpu_s": 0.22796865400000144,
+    "growth_bytes": 8280272,
+    "peak_process_rss_kib_linux": 87956,
+    "source_unchanged": true,
+    "reopened_integrity": true
+  },
+  {
+    "width_bytes": 4096,
+    "rows": 20000,
+    "mode": "candidate",
+    "exact_deleted_restored_rows": 100,
+    "delete_insert_s": 0.1911116100000072,
+    "cpu_s": 0.1363852140000006,
+    "growth_bytes": 3350160,
+    "peak_process_rss_kib_linux": 89860,
+    "source_unchanged": true,
+    "reopened_integrity": true
+  },
+  {
+    "width_bytes": 65536,
+    "rows": 2000,
+    "mode": "baseline",
+    "exact_deleted_restored_rows": 12,
+    "delete_insert_s": 1.0451512130002811,
+    "cpu_s": 0.3830194270000007,
+    "growth_bytes": 1646128,
+    "peak_process_rss_kib_linux": 99392,
+    "source_unchanged": true,
+    "reopened_integrity": true
+  },
+  {
+    "width_bytes": 65536,
+    "rows": 2000,
+    "mode": "candidate",
+    "exact_deleted_restored_rows": 12,
+    "delete_insert_s": 0.5236700559999008,
+    "cpu_s": 0.08226184699999806,
+    "growth_bytes": 1220120,
+    "peak_process_rss_kib_linux": 99392,
+    "source_unchanged": true,
+    "reopened_integrity": true
+  }
+]

@@ -275,3 +275,107 @@ fn insert_delete_runs_callback_budget_and_unindexed_noop(){
   }
  }
 }
+
+const RUN_REUSE_PW:&[u8]=b"private run recycle fixture";
+fn private_run_seed(path:&std::path::Path)->RelDb{
+ let mut d=RelDb::create_encrypted(path,4096,RUN_REUSE_PW,None).unwrap();
+ script(&mut d,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,n UNSIGNED,word TEXT,active BOOLEAN)");
+ let mut tx=d.transaction().unwrap();
+ tx.bulk_insert_sorted("t",(1..=5000).map(|id|Ok(Row{id,values:vec![Value::Unsigned(id%11),Value::Text(format!("word{}",id%13)),Value::Boolean(id%3==0)]}))).unwrap();
+ tx.commit().unwrap();
+ script(&mut d,"CREATE INDEX inum ON t(n); CREATE INDEX iw ON t(word); CREATE INDEX ic ON t(word,n); CREATE FULLTEXT INDEX ft ON t(word); CREATE INDEX ip ON t(n) WHERE active=true");
+ script(&mut d,"UPDATE t SET word='prior' WHERE id=1");
+ assert_eq!(d.check().unwrap(),(1,5000));d
+}
+fn private_run_rows(d:&mut RelDb)->Vec<Row>{
+ let mut v=Vec::new();d.scan("t",0,u64::MAX,|r|{v.push(r);Ok(true)}).unwrap();v
+}
+fn private_run_update_script()->String{
+ (1u64..=600).map(|id|format!("UPDATE t SET n={},word='next',active=true WHERE id={id};",id%9)).collect::<String>()
+}
+#[test]
+#[ignore="intentional child process abort"]
+fn private_run_recycle_child_abort(){
+ let Ok(path)=std::env::var("ATOM_PRIVATE_RUNCrash_DB")else{return;};
+ let p=std::path::Path::new(&path);let mut d=RelDb::open_encrypted(p,RUN_REUSE_PW,None).unwrap();
+ let base=d.stats().unwrap().physical_file_bytes as usize;let original=std::fs::read(p).unwrap();
+ assert_eq!(original.len(),base);
+ let mut half=None;let mut n=0;
+ let commit=std::env::var_os("ATOM_PRIVATE_RUNCrash_COMMIT").is_some();
+ sql::execute_script(&mut d,&private_run_update_script(),|e|{
+  if let Event::Affected(1)=e{
+   n+=1;
+   if n==300{half=Some(std::fs::read(p).unwrap());}
+   if n==600{
+    let current=std::fs::read(p).unwrap();let h=half.as_ref().unwrap();
+    assert!(h.len()>base&&current.len()>=h.len());
+    // No committed bytes have been changed before publishing the header.
+    assert_eq!(&current[..base],&original[..]);
+    // Proof that a physical page from the private first half was rewritten.
+    assert_ne!(&current[base..h.len()],&h[base..]);
+    std::fs::write(p.with_extension("private-recycle-marker"),b"private physical overwrite verified").unwrap();
+    if !commit{std::process::abort();}
+   }
+  }
+  Ok(())
+ }).unwrap();
+ assert!(commit&&n==600);std::process::abort();
+}
+#[test]
+fn private_run_recycle_before_and_after_header_abort_keeps_valid_snapshots(){
+ use std::process::Command;
+ let dir=tempfile::tempdir().unwrap();
+ for committed in [false,true]{
+  let p=dir.path().join(format!("db-{committed}.atomdb"));let mut d=private_run_seed(&p);
+  let prior=private_run_rows(&mut d);let g=d.stats().unwrap().generation;drop(d);
+  let pre=dir.path().join(format!("prior-{committed}.atomdb"));
+  atomdb::recovery::relational(&p,&pre,g-1,RUN_REUSE_PW,None,b"recover",None).unwrap();
+  let mut prev=RelDb::open_encrypted(&pre,b"recover",None).unwrap();let fallback=private_run_rows(&mut prev);drop(prev);
+  let mut cmd=Command::new(std::env::current_exe().unwrap());
+  cmd.args(["--exact","private_run_recycle_child_abort","--ignored"]).env("ATOM_PRIVATE_RUNCrash_DB",&p).current_dir(dir.path());
+  if committed{cmd.env("ATOM_PRIVATE_RUNCrash_COMMIT","1");}
+  let status=cmd.status().unwrap();assert!(!status.success());assert!(p.with_extension("private-recycle-marker").exists(),"child failed before physical reuse proof");
+  let mut d=RelDb::open_encrypted(&p,RUN_REUSE_PW,None).unwrap();assert_eq!(d.stats().unwrap().generation,g+u64::from(committed));assert_eq!(d.check().unwrap(),(1,5000));
+  let mut expected=prior.clone();
+  if committed{for r in expected.iter_mut().take(600){r.values=vec![Value::Unsigned(r.id%9),Value::Text("next".into()),Value::Boolean(true)];}}
+  assert_eq!(private_run_rows(&mut d),expected);drop(d);
+  let out=dir.path().join(format!("fallback-{committed}.atomdb"));let previous=if committed{g}else{g-1};
+  atomdb::recovery::relational(&p,&out,previous,RUN_REUSE_PW,None,b"recover",None).unwrap();
+  let mut r=RelDb::open_encrypted(&out,b"recover",None).unwrap();assert_eq!(r.check().unwrap(),(1,5000));assert_eq!(private_run_rows(&mut r),if committed{prior}else{fallback});
+ }
+}
+#[test]
+fn private_run_recycle_savepoint_and_shared_snapshot(){
+ let dir=tempfile::tempdir().unwrap();let p=dir.path().join("db");let mut d=private_run_seed(&p);
+ let original=private_run_rows(&mut d);
+ let mut tx=d.transaction().unwrap();tx.savepoint("prior").unwrap();
+ let changed=(1u64..=400).map(|id|Ok(Row{id,values:vec![Value::Unsigned(4),Value::Text("rollback".into()),Value::Boolean(false)]}));
+ assert_eq!(tx.update_many("t",changed).unwrap(),400);tx.rollback_to_savepoint("prior").unwrap();tx.commit().unwrap();assert_eq!(private_run_rows(&mut d),original);
+ let shared=SharedRelDb::new(d).unwrap();let snap=shared.snapshot().unwrap();
+ shared.write(|tx|{tx.update_many("t",(1u64..=400).map(|id|Ok(Row{id,values:vec![Value::Unsigned(9),Value::Text("shared".into()),Value::Boolean(true)]})))?;Ok(())}).unwrap();
+ for r in original.iter().take(400){assert_eq!(snap.get("t",r.id).unwrap().as_ref(),Some(r));assert_eq!(shared.get("t",r.id).unwrap().unwrap().values[1],Value::Text("shared".into()));}
+ assert_eq!(shared.check().unwrap(),(1,5000));
+}
+
+#[test]
+fn private_run_cache_is_evicted_after_unwind_and_reused_addresses(){
+ let dir=tempfile::tempdir().unwrap();let p=dir.path().join("db");let mut d=private_run_seed(&p);
+ let original=private_run_rows(&mut d);let generation=d.stats().unwrap().generation;
+ let mut observed=0;
+ let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+  let _=sql::execute_script(&mut d,&private_run_update_script(),|event|{
+   if let Event::Affected(1)=event{observed+=1;if observed==300{panic!("deliberate callback unwind before commit");}}
+   Ok(())
+  });
+ }));
+ assert!(result.is_err()&&observed==300);
+ assert_eq!(d.stats().unwrap().generation,generation);
+ assert_eq!(private_run_rows(&mut d),original);
+ // The next run can reuse the same abandoned physical IDs. No stale
+ // decrypted cache entry may affect membership, rows, or new writes.
+ script(&mut d,&private_run_update_script());
+ let mut expected=original;
+ for row in expected.iter_mut().take(600){row.values=vec![Value::Unsigned(row.id%9),Value::Text("next".into()),Value::Boolean(true)];}
+ assert_eq!(private_run_rows(&mut d),expected);assert_eq!(d.check().unwrap(),(1,5000));
+ drop(d);let mut d=RelDb::open_encrypted(&p,RUN_REUSE_PW,None).unwrap();assert_eq!(private_run_rows(&mut d),expected);assert_eq!(d.check().unwrap(),(1,5000));
+}

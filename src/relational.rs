@@ -979,6 +979,18 @@ impl RelTx<'_> {
             Ok(())
         }
     }
+    /// A run never exposes intermediate roots to a statement, savepoint or
+    /// snapshot. The pool starts above every prior transaction/savepoint
+    /// page and is discarded before any other statement may observe roots.
+    /// Journaled and rotatable handles retain existing allocation behavior.
+    fn with_private_index_run<T>(&mut self,f:impl FnOnce(&mut Self)->Result<T>)->Result<T>{
+        self.ensure()?;
+        let eligible=self.journal_path.is_none()&&self.tx.db.credential_status()?.is_none();
+        if eligible{self.tx.begin_private_run_recycle()?;}
+        let result=f(self);
+        if eligible{self.tx.end_private_run_recycle();}
+        result
+    }
     fn fail<T>(&mut self, r: Result<T>) -> Result<T> {
         if r.is_err() {
             self.failed = true;
@@ -1123,15 +1135,15 @@ impl RelTx<'_> {
         rows: impl IntoIterator<Item = Result<Row>>,
     ) -> Result<u64> {
         if self.is_indexed(name)?{
-            let result=(||{
-                let mut t=self.find(name)?;let mut n=0u64;
+            let result=self.with_private_index_run(|rel|{
+                let mut t=rel.find(name)?;let mut n=0u64;
                 for row in rows{
-                    let row=row?;let id=row.id;let old=self.read_batch_row(&t,id)?;
-                    self.indexed_change_resolved(&mut t,id,Some(row),old,Change::Insert)?;
+                    let row=row?;let id=row.id;let old=rel.read_batch_row(&t,id)?;
+                    rel.indexed_change_resolved(&mut t,id,Some(row),old,Change::Insert)?;
                     n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
                 }
-                if n>0{self.save_table(&t)?;}Ok(n)
-            })();return self.fail(result);
+                if n>0{rel.save_table(&t)?;}Ok(n)
+            });return self.fail(result);
         }
         self.with_table(name, |tx, schema,cat| {
             let targets=foreign_keys::targets(tx.db,cat,schema)?;
@@ -1152,18 +1164,18 @@ impl RelTx<'_> {
         mut affected:impl FnMut(u64)->Result<()>,
     )->Result<()>{
         if self.is_indexed(name)?{
-            let result=(||{
-                let mut t=self.find(name)?;let mut n=0u64;let mut changed=false;
+            let result=self.with_private_index_run(|rel|{
+                let mut t=rel.find(name)?;let mut n=0u64;let mut changed=false;
                 for item in items{
                     if let Some(row)=item?{
-                        let id=row.id;let old=self.read_batch_row(&t,id)?;
-                        self.indexed_change_resolved(&mut t,id,Some(row),old,Change::Insert)?;
+                        let id=row.id;let old=rel.read_batch_row(&t,id)?;
+                        rel.indexed_change_resolved(&mut t,id,Some(row),old,Change::Insert)?;
                         changed=true;n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
                     }else{affected(n)?;n=0;}
                 }
                 if n!=0{return Err(Error::Invalid("missing INSERT statement boundary"));}
-                if changed{self.save_table(&t)?;}Ok(())
-            })();return self.fail(result);
+                if changed{rel.save_table(&t)?;}Ok(())
+            });return self.fail(result);
         }
         self.with_table(name,|tx,t,cat|{
             let targets=foreign_keys::targets(tx.db,cat,t)?;
@@ -1245,15 +1257,15 @@ impl RelTx<'_> {
         let mut rows = rows.into_iter().peekable();
         if rows.peek().is_none() { return Ok(0); }
         if indexed {
-            let result=(|| {
-                let mut t=self.find(name)?;let mut n=0u64;
+            let result=self.with_private_index_run(|rel| {
+                let mut t=rel.find(name)?;let mut n=0u64;
                 for row in rows{
-                    let row=row?;let id=row.id;let old=self.read_batch_row(&t,id)?;
-                    self.indexed_change_resolved(&mut t,id,Some(row),old,Change::Update)?;
+                    let row=row?;let id=row.id;let old=rel.read_batch_row(&t,id)?;
+                    rel.indexed_change_resolved(&mut t,id,Some(row),old,Change::Update)?;
                     n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
                 }
-                if n>0{self.save_table(&t)?;}Ok(n)
-            })();
+                if n>0{rel.save_table(&t)?;}Ok(n)
+            });
             return self.fail(result);
         }
         self.with_table(name, |tx, schema, cat| {
@@ -1284,17 +1296,17 @@ impl RelTx<'_> {
         mut affected: impl FnMut()->Result<()>,
     )->Result<()> {
         if self.is_indexed(name)?{
-            let result=(||{
-                let mut t=self.find(name)?;let mut n=0u64;
+            let result=self.with_private_index_run(|rel|{
+                let mut t=rel.find(name)?;let mut n=0u64;
                 for entry in entries{
-                    let(id,change)=entry?;let old=self.read_batch_row(&t,id)?.ok_or(Error::NotFound)?;
+                    let(id,change)=entry?;let old=rel.read_batch_row(&t,id)?.ok_or(Error::NotFound)?;
                     let mut row=old.clone();transform(&t.schema,&mut row,change)?;
                     if row.id!=id{return Err(Error::Invalid("primary ID cannot be updated"));}
-                    self.indexed_change_resolved(&mut t,id,Some(row),Some(old),Change::Update)?;
+                    rel.indexed_change_resolved(&mut t,id,Some(row),Some(old),Change::Update)?;
                     affected()?;n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
                 }
-                if n>0{self.save_table(&t)?;}Ok(())
-            })();return self.fail(result);
+                if n>0{rel.save_table(&t)?;}Ok(())
+            });return self.fail(result);
         }
         self.with_table(name, |tx,schema,cat| {
             let targets=foreign_keys::targets(tx.db,cat,schema)?;
@@ -1333,15 +1345,17 @@ impl RelTx<'_> {
         let result=(||{
             let mut t=self.find(name)?;
             if !t.indexes.is_empty(){
-                let mut changed=false;
-                for id in ids{
-                    let id=id?;let old=self.read_batch_row(&t,id)?;
-                    if old.is_none(){affected(false)?;continue;}
-                    foreign_keys::restrict(self.tx.db,self.tx.m,t.id,id)?;
-                    self.indexed_change_resolved(&mut t,id,None,old,Change::Delete)?;
-                    changed=true;affected(true)?;
-                }
-                if changed{self.save_table(&t)?;}return Ok(());
+                return self.with_private_index_run(|rel|{
+                    let mut changed=false;
+                    for id in ids{
+                        let id=id?;let old=rel.read_batch_row(&t,id)?;
+                        if old.is_none(){affected(false)?;continue;}
+                        foreign_keys::restrict(rel.tx.db,rel.tx.m,t.id,id)?;
+                        rel.indexed_change_resolved(&mut t,id,None,old,Change::Delete)?;
+                        changed=true;affected(true)?;
+                    }
+                    if changed{rel.save_table(&t)?;}Ok(())
+                });
             }
             let cat=self.tx.m;self.tx.m=table_meta(cat,&t);
             let changed=self.tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{
@@ -2664,6 +2678,7 @@ impl RelTx<'_>{
             })?;
             t.root=self.tx.m.root;t.rows=self.tx.m.count;
             cat.pages=self.tx.m.pages;self.tx.m=cat;
+        self.tx.publish_private_run_retired()?;
         Ok(true)
     }
     pub fn lookup_unique(&mut self,table:&str,column:&str,value:&Value)->Result<Option<Row>>{
