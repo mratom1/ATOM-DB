@@ -1,0 +1,86 @@
+name: Android embedded SDK and emulator validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'include/**'
+      - 'sdk/android/**'
+      - 'sdk/java/**'
+      - 'tools/package_android_sdk.py'
+      - 'tools/qa/android_*'
+      - '.github/workflows/android-abi-validation.yml'
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install pinned toolchain and SDK
+        shell: bash
+        run: |
+          set -euxo pipefail
+          rustup toolchain install 1.90.0 --profile minimal
+          rustup target add --toolchain 1.90.0 aarch64-linux-android x86_64-linux-android
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "platform-tools"
+      - name: Build binary AAR and independent consuming APK
+        run: python3 tools/package_android_sdk.py --output "${{ runner.temp }}/atomdb-android"
+      - name: Upload verified build-only artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: atomdb-android-embedded-build
+          path: |
+            ${{ runner.temp }}/atomdb-android/atomdb-android.aar
+            ${{ runner.temp }}/atomdb-android/atomdb-android-smoke-qa.apk
+            ${{ runner.temp }}/atomdb-android/SHA256SUMS
+            ${{ runner.temp }}/atomdb-android/ANDROID-INTEGRATION.txt
+          if-no-files-found: error
+      - name: Boot official x86_64 Android emulator and run packaged SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "emulator" "system-images;android-36;google_apis;x86_64"
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          printf 'no\n' | avdmanager create avd --force --name atomdb-ci --package "system-images;android-36;google_apis;x86_64"
+          output="${{ runner.temp }}/atomdb-android"
+          "$ANDROID_HOME/emulator/emulator" -avd atomdb-ci -port 5554 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 2048 > "$output/emulator.log" 2>&1 &
+          trap 'adb -s emulator-5554 emu kill || true' EXIT
+          adb=(adb -s emulator-5554)
+          timeout 180 "${adb[@]}" wait-for-device
+          for i in $(seq 1 120); do
+            if [[ $("${adb[@]}" shell getprop sys.boot_completed | tr -d '\r') == 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$("${adb[@]}" shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$("${adb[@]}" shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          "${adb[@]}" shell input keyevent 82
+          "${adb[@]}" install "$output/atomdb-android-smoke-qa.apk"
+          run_id="ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          "${adb[@]}" shell am start -W -n org.mratom.atomdbqa.runtime61116092/.MainActivity --es run_id "$run_id"
+          for i in $(seq 1 120); do
+            "${adb[@]}" logcat -d -v brief -s ATOMDB_ANDROID_QA:I '*:S' > "$output/runtime.log"
+            if grep -F "FAIL run=$run_id" "$output/runtime.log"; then exit 1; fi
+            if grep -F "PASS run=$run_id" "$output/runtime.log"; then exit 0; fi
+            sleep 2
+          done
+          echo "Android runtime PASS not observed" >&2
+          exit 1
+      - name: Upload emulator evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: atomdb-android-x86_64-runtime-logs
+          path: |
+            ${{ runner.temp }}/atomdb-android/emulator.log
+            ${{ runner.temp }}/atomdb-android/runtime.log
+          if-no-files-found: warn

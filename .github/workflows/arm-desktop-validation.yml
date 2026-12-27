@@ -1,0 +1,64 @@
+name: ATOM DB ARM64 desktop SDK validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'include/**'
+      - 'sdk/python/**'
+      - 'tools/package_embedded_sdk.py'
+      - 'tools/migration/**'
+      - '.github/workflows/arm-desktop-validation.yml'
+permissions:
+  contents: read
+jobs:
+  native-arm64:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            os: linux
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            os: windows
+    env:
+      RUSTUP_TOOLCHAIN: 1.90.0-${{ matrix.target }}
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "2"
+      CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_TEST_OVERFLOW_CHECKS: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Verify native ARM64 runtime and install native Rust toolchain
+        run: |
+          python -c "import platform; a=platform.machine().lower(); print('native Python architecture:',a); assert a in ('aarch64','arm64')"
+          rustup toolchain install 1.90.0-${{ matrix.target }} --profile minimal
+          rustc -vV
+      - name: Native Rust runtime tests
+        run: cargo test --locked -- --test-threads=1
+      - name: Build native ARM64 SDK
+        run: cargo build --release --locked
+      - name: Verify packaged native library and consumer scripts
+        run: python tools/package_embedded_sdk.py --target-dir target/release --output arm64-artifacts --commit ${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atomdb-embedded-${{ matrix.os }}-arm64-${{ github.sha }}
+          path: |
+            arm64-artifacts/*.tar.gz
+            arm64-artifacts/*.zip
+            arm64-artifacts/*.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

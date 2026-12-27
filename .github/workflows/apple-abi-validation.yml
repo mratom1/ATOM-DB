@@ -1,35 +1,82 @@
-name: Manual Apple ABI validation
+name: Apple native SDK validation
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'include/**'
+      - 'sdk/c/**'
+      - 'sdk/python/**'
+      - 'tools/package_*sdk.py'
+      - 'tools/qa/apple_*'
+      - 'tools/migration/**'
+      - '.github/workflows/apple-abi-validation.yml'
 permissions:
   contents: read
+env:
+  RUSTUP_TOOLCHAIN: '1.90.0'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
 jobs:
-  apple:
+  macos:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel]
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.90.0 --profile minimal
-      - run: cargo +1.90.0 test --release --locked -- --test-threads=1
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
-      - shell: bash
-        run: |
-          cargo +1.90.0 build --release --locked
-          cc -std=c11 -Wall -Wextra -Werror -Iinclude sdk/c/smoke.c -Ltarget/release -latomdb -Wl,-rpath,"$PWD/target/release" -o /tmp/atomdb-abi-smoke
-          dir=$(mktemp -d)
-          trap 'rm -rf "$dir"' EXIT
-          /tmp/atomdb-abi-smoke "$dir/raw.atomdb" "$dir/rel.atomdb"
-      - name: iOS device and simulator build (not runtime)
+      - run: cargo test --release --locked -- --test-threads=1
+      - run: cargo build --release --locked
+      - name: Package and test native macOS embedded SDK
+        run: python3 tools/package_embedded_sdk.py --target-dir target/release --output "$RUNNER_TEMP/macos-sdk" --commit "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atomdb-macos-${{ matrix.arch }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/macos-sdk/*.tar.gz
+            ${{ runner.temp }}/macos-sdk/*.sha256
+          if-no-files-found: error
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - name: Compile iOS ARM64 device and ARM64/x86_64 simulator libraries
         shell: bash
         run: |
-          rustup target add --toolchain 1.90.0 aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          xcodebuild -version
+          xcrun simctl list runtimes
           for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
-            cargo +1.90.0 build --lib --release --locked --target "$target"
+            cargo build --lib --release --locked --target "$target"
             file "target/$target/release/libatomdb.a"
           done
+      - name: Package XCFramework and run packaged SDK in iOS Simulator
+        run: python3 tools/package_apple_sdk.py --target-dir target --output "$RUNNER_TEMP/ios-sdk" --commit "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atomdb-ios-xcframework-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/ios-sdk/*.tar.gz
+            ${{ runner.temp }}/ios-sdk/*.sha256
+          if-no-files-found: error
+      - name: Preserve simulator diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: atomdb-ios-simulator-diagnostics-${{ github.sha }}
+          path: ${{ runner.temp }}/ios-sdk/qa/
+          if-no-files-found: warn

@@ -302,3 +302,9 @@ for path and legacy-remote constraints.
 မြန်မာ။ Rust SDK နှင့် Python typed SQL မှ path တစ်ခု သတ်မှတ်၍ JSON အတွင်း
 scalar စာသား သို့မဟုတ် မူရင်း JSON fragment ကို ရယူနိုင်သည်။ JSON_EXTRACT
 typed result အတွက် typed SDK method သုံးပါ။
+
+### Additional OS SDK validation
+
+In addition to the verified Windows x64/Linux x64/macOS ARM64 embedded SDK archives, dedicated GitHub workflows test other platforms. [Android SDK and emulator](https://github.com/mratom1/ATOM-DB/actions/workflows/android-abi-validation.yml) builds an AAR containing ARM64-v8a/x86_64 native core/JNI and Java classes, and a disposable consuming APK for x86_64 emulator runtime. [Apple native SDK](https://github.com/mratom1/ATOM-DB/actions/workflows/apple-abi-validation.yml) builds/packages macOS Intel/ARM64 and iOS device/simulator XCFramework and runs the iOS simulator packaged C ABI fixture. [ARM64 desktop SDK](https://github.com/mratom1/ATOM-DB/actions/workflows/arm-desktop-validation.yml) targets native Linux ARM64 and Windows ARM64 testers. The GitHub run must actually pass before a runtime/artifact is marked verified. Android/Apple device signing and physical runtime are distinct from emulator/simulator tests; no automatic App Store/Play Store publishing. Browser frontend can call a trusted backend; browser-native WASM local file storage is not yet production-ready.
+
+မြန်မာ။ Windows/Linux x64၊ macOS ARM64 ပြီးသည့်နောက် Android ARM64/x86_64 AAR၊ iOS device/simulator XCFramework၊ macOS Intel နှင့် Windows/Linux ARM64 အတွက် သီးခြား GitHub Actions workflow များဖြင့် build/test/package ထပ်စစ်သည်။ Emulator/simulator runtime အောင်ခြင်းသည် ဖုန်းအစစ်စမ်းပြီးခြင်း၊ store signing သို့မဟုတ် browser WASM offline database အသင့်ဖြစ်ခြင်း မဟုတ်ပါ။ CI အစစ်အမှန် အောင်မြင်မှ artifact/runtime ကို verified ဟု သတ်မှတ်မည်။
