@@ -8,7 +8,7 @@ const MAX_STATE_VALUE:usize=1024*1024;
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub(super) enum Aggregate{Count,Sum,Avg,Min,Max}
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub(super) enum Projection{Column(String),Aggregate(Aggregate,Option<String>)}
+pub(super) enum Projection{Column(String),Aggregate(Aggregate,Option<String>),Json(JsonExpr)}
 #[derive(Debug)]
 pub(super) struct Having{pub expression:Projection,pub cmp:Option<Comparison>,pub value:Literal}
 #[derive(Debug)]
@@ -43,6 +43,7 @@ fn check(a:&Analytics,schema:&Schema)->Result<Checked>{
                 if a.group.as_ref()!=Some(c){return Err(Error::Invalid("nonaggregate projection must be grouped"));}
                 names.push(c.clone());outputs.push(Output::Group);
             }
+            Projection::Json(_)=>return Err(Error::Invalid("JSON projection inside aggregate not supported")),
             Projection::Aggregate(fun,c)=>{
                 let col=c.as_deref().map(|x|ColumnRef::resolve(schema,x)).transpose()?;
                 let ty=match fun{

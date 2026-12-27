@@ -20,6 +20,10 @@ class TypedSDK(unittest.TestCase):
                 for bad in (-1,1<<64,True,"1",1.5):
                     with self.assertRaises(AtomError):db.get("t",bad,typed=True)
                 self.assertEqual(db.query_typed("SELECT id FROM t WHERE u=?",(expected[1],)),[(Unsigned(1),)])
+                self.assertEqual(db.query_typed("SELECT JSON_VALUE(j,?),JSON_EXTRACT(j,'$.n') FROM t WHERE id=?",("$.m",Unsigned(1))),[("မြန်မာ",JsonText("1e0"))])
+                self.assertEqual(db.query("SELECT JSON_VALUE(j,'$.m') FROM t WHERE JSON_VALUE(j,'$.m')=? AND id=?",("မြန်မာ",Unsigned(1))),[("မြန်မာ",)])
+                with self.assertRaises(AtomError):db.query("SELECT JSON_EXTRACT(j,'$.n') FROM t")
+
                 for bad in (decimal.Decimal("1e1000000"),decimal.Decimal("NaN"),DateDays(-719163),TimeMicros(86400000000),TimestampMicros(253402300800000000),JsonText("{")):
                     with self.assertRaises(AtomError):db.execute_typed("INSERT INTO t(id,u,d,day,clock,ts,j) VALUES (?,?,?,?,?,?,?)",(Unsigned(2),expected[1],bad if isinstance(bad,decimal.Decimal) else expected[2],bad if isinstance(bad,DateDays) else expected[3],bad if isinstance(bad,TimeMicros) else expected[4],bad if isinstance(bad,TimestampMicros) else expected[5],bad if isinstance(bad,JsonText) else expected[6]))
                 with self.assertRaises(AtomError):db.execute("SELECT * FROM t WHERE ts=?",(TimestampMicros(-1),))

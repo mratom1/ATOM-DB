@@ -55,3 +55,14 @@ fn join_dependency_and_cancelled_snapshot_are_not_replayed(){
     let r=tx.query("SELECT * FROM a",&[],&mut QueryControl::default(),|_|Err(atomdb::Error::Invalid("cancel fixture")));
     assert!(r.is_err());assert!(tx.commit_batch("UPDATE a SET v='wrong' WHERE id=1",&[],&mut QueryControl::default(), |_|Ok(())).is_err());
 }
+
+#[test]
+fn json_path_snapshot_reads_old_document_and_rejects_write_conflict(){
+    let (_d,db)=setup();
+    db.sql("CREATE TABLE docs(id UNSIGNED PRIMARY KEY,doc JSON); INSERT INTO docs VALUES(1,'{\"name\":\"old\"}')", |_|Ok(())).unwrap();
+    let mut snapshot=db.begin_sql_snapshot().unwrap();let mut rows=vec![];
+    db.sql("UPDATE docs SET doc='{\"name\":\"new\"}' WHERE id=1", |_|Ok(())).unwrap();
+    snapshot.query("SELECT JSON_VALUE(doc,'$.name') FROM docs WHERE JSON_VALUE(doc,'$.name')=?",&[Value::Text("old".into())],&mut QueryControl::default(),|e|text_rows(e,&mut rows)).unwrap();
+    assert_eq!(rows,vec![vec![Value::Text("old".into())]]);
+    assert!(!snapshot.commit_batch("UPDATE docs SET doc='{\"name\":\"bad\"}' WHERE id=1",&[],&mut QueryControl::default(), |_|Ok(())).unwrap());
+}

@@ -1,0 +1,69 @@
+JSON path development checkpoint; native source changes without storage format/ABI version change. Linux x86_64.
+
+Final JSON integration and parser regression: 5/5 plus 2/2 unit tests, no failures.
+test bounded_json_paths_preserve_fragment_and_decode_unicode ... ok
+test encrypted_sort_backup_compaction_preserve_json_and_reject_invalid_type ... ok
+test exact_document_bytes_and_sql_null_are_distinct ... ok
+test json_path_projection_bound_and_parser_fuzz ... ok
+test json_sql_filter_projection_index_residual_and_reopen ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.18s
+test relational::json_type::tests::seeded_malformed_input_never_panics ... ok
+test relational::json_type::tests::strict_json_and_lossless_source ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 81 filtered out; finished in 0.02s
+
+SQL join/sort regression first run (JSON test later expanded to five):
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.13s
+     Running tests/sql_complex_join.rs (../sql-fast-draft/target/release/deps/sql_complex_join-d54ba84707a4059b)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+     Running tests/sql_join.rs (../sql-fast-draft/target/release/deps/sql_join-994d4c88c4e3e74a)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.53s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.82s
+     Running tests/sql_sort.rs (../sql-fast-draft/target/release/deps/sql_sort-cd4603e25c5f58a8)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.86s
+
+Final snapshot suite:
+
+running 5 tests
+test foreign_key_dependencies_and_read_only_guard ... ok
+test join_dependency_and_cancelled_snapshot_are_not_replayed ... ok
+test json_path_snapshot_reads_old_document_and_rejects_write_conflict ... ok
+test old_predicate_snapshot_and_phantom_conflict_prevents_output ... ok
+test rich_snapshot_queries_and_disjoint_table_commit ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.44s
+
+
+Native FFI suite: 15/15 passed, initial combined TLS run 19/20; one pre-existing cancellation/authentication fixture got BrokenPipe under concurrent compile/benchmark. Isolated exact-case retry and complete suite rerun passed without code or timeout change.
+
+running 1 test
+test actual_remote_result_budget_cancellation_and_mutation_rollback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 8.12s
+
+
+running 20 tests
+test actual_relational_tls_ast_table_acl_and_typed_injection_no_bypass ... ok
+test actual_remote_auto_ids_preserve_atomicity_and_acl ... ok
+test actual_remote_result_budget_cancellation_and_mutation_rollback ... ok
+test actual_remote_snapshot_multiple_requests_and_conflict_acl ... ok
+test actual_tls_decimal_exact_value_and_hash_route ... ok
+test actual_tls_exact_json_typed_validation_and_acl ... ok
+test actual_tls_json_path_batch_acl_legacy_denial_and_snapshot ... ok
+test actual_tls_primary_keyset_offset_and_analyze_denial ... ok
+test actual_tls_temporal_typed_roundtrip_negative_epoch ... ok
+test actual_tls_uuid_typed_bind_roundtrip_and_acl ... ok
+test actual_tls_work_budget_before_first_row_and_atomic_dml ... ok
+test aliased_multitable_join_authorizes_every_table_before_output ... ok
+test concurrent_relational_clients_serialized_dml_and_exact_acl ... ok
+test covering_index_only_remote_same_table_acl_and_ddl_denial ... ok
+test explicit_remote_batch_atomic_prepared_acl_and_budget ... ok
+test foreign_key_remote_acl_blocks_existence_oracles ... ok
+test local_drop_cannot_rebind_live_or_restarted_acl ... ok
+test local_point_abi_rejects_actual_authenticated_remote_handle ... ok
+test local_schema_rename_preserves_live_acl_and_blocks_retired_name_rebinding ... ok
+test remote_unindexed_update_run_preserves_acl_events_and_work_rollback ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 116.61s
+
+
+Python typed SDK: 3/3 actual, including JSON path projection and typed mask rejection. Default cargo check and no-default-features check passed. Reproducible JSON path benchmark source smoke passed on 1000 records; 100000-record exact results in json-path-comparison.json.

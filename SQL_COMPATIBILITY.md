@@ -120,3 +120,18 @@ Point DELETE and INSERT now also coalesce same-table contiguous statements insid
 Single-column GROUP BY with only COUNT(*) aggregate projections and no WHERE now spills partial counts using the existing authenticated external sorter. Ordinary low-cardinality groups retain the in-memory BTreeMap path. When the conservative 28 MiB group budget is approached, partial counts are moved into bounded 4 MiB runs; an 8-way merge combines identical typed keys with checked u64 addition. Existing 4 GiB temporary disk limit, 1 MiB encoded sort-row bound, cancellation, HAVING, grouped-key ordering, LIMIT and OFFSET apply. This is not a general aggregate spill implementation: filtered GROUP BY, SUM/AVG/MIN/MAX and other shapes still use their documented bounded paths. Results are provisional until successful completion.
 
 မြန်မာ။ WHERE မပါသော column တစ်ခုချင်း GROUP BY နှင့် COUNT(*) အတွက် group အရေအတွက်များသည့်အခါ partial count များကို encrypt လုပ်ထားသည့် temporary disk ပေါ် ရေးပြီး key တူသောအုပ်စုများကို checked arithmetic ဖြင့် ပေါင်းသည်။ အုပ်စုနည်းလျှင် RAM ထဲတွင်သာ တွက်သည်။ 28 MiB group accounting + 4 MiB sort run၊ 4 GiB temporary disk limit နှင့် ရှိပြီးသား query cancellation ကို ထိန်းထားသည်။ ဤသည်မှာ process RAM စုစုပေါင်း၏ hard limit မဟုတ်ပါ။ WHERE ပါသော query၊ SUM/AVG/MIN/MAX တို့၏ general spill မပါသေးပါ။ HAVING၊ ORDER BY၊ LIMIT၊ OFFSET နှင့် NULL တိကျမှုကို ထိန်းထားသည်။
+
+
+### Native JSON path scalar and exact-fragment functions
+
+`SELECT JSON_VALUE(doc,'$.key'), JSON_EXTRACT(doc,'$.array[0]') FROM t` and
+`WHERE JSON_VALUE(doc,'$.key') = ?` / `IS NULL` are supported for JSON columns,
+with text path parameters, ordinary index residual filtering and bounded
+streaming results. Exact JSON fragment equality is not JSONB structural
+comparison. Path extraction in aggregate projections, expression sorting,
+wildcards, mutation, containment and persistent path indexes remain unsupported.
+See [JSON path details](SQL_DETAILS.md#doc-json-type).
+
+မြန်မာ။ JSON_VALUE/JSON_EXTRACT ဖြင့် JSON column အတွင်း value ကို ထုတ်ယူပြီး
+WHERE ဖြင့် ရှာနိုင်သည်။ မူရင်း JSON စာသား မပြောင်းပါ။ Path index မရှိသေးသောကြောင့်
+သက်ဆိုင်ရာ ordinary index မပါလျှင် table scan ဖြစ်မည်။

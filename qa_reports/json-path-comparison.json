@@ -1,0 +1,70 @@
+{
+  "scope": "synthetic 100000-row JSON path prototype, exact matching result; encrypted embedded ATOM DB vs plaintext embedded SQLite JSON1 (not equivalent security); warm/mixed sequential paired reads, no cold-cache or universal speed claim",
+  "hardware": {
+    "os": "Linux 6.18.64 x86_64 glibc 2.41",
+    "cpu": "AMD EPYC 7763 host exposed",
+    "logical_cpu_affinity": 9,
+    "storage": "20 GB virtual /dev/vdb, physical disk and cgroup limits unavailable",
+    "contention": "Concurrent native TLS build; timings variable"
+  },
+  "sqlite_version": "3.55.0",
+  "rows": 100000,
+  "repeats": 9,
+  "atom_encrypted_bytes": 13867968,
+  "sqlite_bytes": 9015296,
+  "atom_bulk_insert_seconds": 4.982678039,
+  "sqlite_batch_insert_seconds": 2.379171991,
+  "comparisons": [
+    {
+      "case": "scan",
+      "exact_result": [
+        [
+          33334
+        ]
+      ],
+      "atom_p50_ms": 204.547346,
+      "sqlite_p50_ms": 120.219372,
+      "atom_p95_ms": 448.914966,
+      "sqlite_p95_ms": 335.930264,
+      "atom_plan": [
+        [
+          "TABLE SCAN"
+        ]
+      ]
+    },
+    {
+      "case": "indexed_residual",
+      "exact_result": [
+        [
+          260
+        ]
+      ],
+      "atom_p50_ms": 8.286499,
+      "sqlite_p50_ms": 9.676246,
+      "atom_p95_ms": 31.817352,
+      "sqlite_p95_ms": 20.03011,
+      "atom_plan": [
+        [
+          "NONUNIQUE B+ POSTING TREE LOOKUP ix_bucket"
+        ]
+      ]
+    },
+    {
+      "case": "primary_projection",
+      "exact_result": [
+        [
+          "မြန်မာ"
+        ]
+      ],
+      "atom_p50_ms": 0.043431,
+      "sqlite_p50_ms": 0.014046,
+      "atom_p95_ms": 0.171111,
+      "sqlite_p95_ms": 0.100678,
+      "atom_plan": [
+        [
+          "PRIMARY B+ TREE LOOKUP"
+        ]
+      ]
+    }
+  ]
+}

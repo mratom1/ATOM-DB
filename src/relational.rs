@@ -142,7 +142,7 @@ pub(crate) use decimal_type::DecimalAccumulator;
 pub use temporal_type::{Date,Time,Timestamp};
 #[path="json_type.rs"]
 mod json_type;
-pub use json_type::{Json,MAX_JSON_BYTES};
+pub use json_type::{Json,JsonPath,MAX_JSON_BYTES};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Column {
     pub name: String,

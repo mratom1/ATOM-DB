@@ -1,6 +1,30 @@
 name: ATOM DB post-quantum and migration validation
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'src/sql.rs'
+      - 'src/sql_analytics.rs'
+      - 'src/json_type.rs'
+      - 'src/relational.rs'
+      - 'src/server.rs'
+      - 'src/remote_sql.rs'
+      - 'tests/relational_tls_server.rs'
+      - 'tests/sql_snapshot.rs'
+      - 'tests/json_type.rs'
+      - '.github/workflows/pq-migration-validation.yml'
+  pull_request:
+    paths:
+      - 'src/sql.rs'
+      - 'src/sql_analytics.rs'
+      - 'src/json_type.rs'
+      - 'src/relational.rs'
+      - 'src/server.rs'
+      - 'src/remote_sql.rs'
+      - 'tests/relational_tls_server.rs'
+      - 'tests/sql_snapshot.rs'
+      - 'tests/json_type.rs'
+      - '.github/workflows/pq-migration-validation.yml'
 permissions:
   contents: read
 jobs:

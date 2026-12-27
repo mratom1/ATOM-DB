@@ -555,3 +555,27 @@ fn local_point_abi_rejects_actual_authenticated_remote_handle(){
     // Real authorized API remains functional, and private table is still denied.
     let mut reader=f.client("reader",READ);assert_eq!(execute(&mut reader,"SELECT id FROM public_data WHERE id=0",&[]).0,server::OK);denied(&mut reader,"SELECT * FROM private_data",&[]);drop(reader);f.shutdown();
 }
+
+#[test]
+fn actual_tls_json_path_batch_acl_legacy_denial_and_snapshot(){
+ use atomdb::relational::Json;
+ let mut f=Fixture::new();
+ f.db.sql("ALTER TABLE public_data ADD COLUMN doc JSON; ALTER TABLE private_data ADD COLUMN doc JSON;",|_|Ok(())).unwrap();
+ let v=Value::Json(Json::parse(r#"{"name":"မြန်မာ","n":1.00,"inner":[{"a":"😀"}]}"#).unwrap());
+ f.db.prepared("UPDATE public_data SET doc=? WHERE id=0",&[v],|_|Ok(())).unwrap();
+ f.db.sql("UPDATE private_data SET doc='{\"name\":\"secret\"}' WHERE id=1",|_|Ok(())).unwrap();
+ let mut r=f.client("reader",READ);let mut w=f.client("writer",WRITE);
+ denied(&mut r,"SELECT JSON_VALUE(doc,'$.name') FROM public_data WHERE id=0",&[]);
+ denied(&mut r,"SELECT id FROM public_data WHERE JSON_VALUE(doc,'$.name')='မြန်မာ'",&[]);
+ let mut events=vec![];
+ assert_eq!(r.execute_batch("SELECT JSON_VALUE(doc,?),JSON_EXTRACT(doc,'$.n') FROM public_data WHERE id=0 AND JSON_VALUE(doc,'$.name')=?",&[Value::Text("$.inner[0].a".into()),Value::Text("မြန်မာ".into())],10,8192,|e|{events.push(e);Ok(true)}).unwrap(),server::OK);
+ assert_eq!(events.iter().find(|e|e.kind==remote_sql::ROW).unwrap().values,vec![Value::Text("😀".into()),Value::Json(Json::parse("1.00").unwrap())]);
+ let mut callbacks=0;
+ assert_eq!(r.execute_batch("SELECT JSON_VALUE(doc,'$.name') FROM private_data",&[],10,8192,|_|{callbacks+=1;Ok(true)}).unwrap(),server::DENIED);assert_eq!(callbacks,0);
+ assert_eq!(r.begin_snapshot().unwrap(),server::OK);
+ assert_eq!(execute(&mut w,"UPDATE public_data SET doc='{\"name\":\"changed\"}' WHERE id=0",&[]).0,server::OK);
+ let mut rows=vec![];
+ assert_eq!(r.snapshot_query("SELECT JSON_VALUE(doc,'$.name') FROM public_data WHERE id=0",&[],10,8192,|e|{if e.kind==remote_sql::ROW{rows.push(e.values);}Ok(true)}).unwrap(),server::OK);
+ assert_eq!(rows,vec![vec![Value::Text("မြန်မာ".into())]]);
+ drop(r);drop(w);f.shutdown();
+}

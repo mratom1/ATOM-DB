@@ -291,3 +291,14 @@ Exclusive ordinary local relational databases may explicitly call `RelDb::enable
 The core workflow builds the native embedded engine, stages an OS/architecture-specific archive with commit identity, tests the bundled Python SDK against its bundled library (without a source-tree library override), executes packaged CLI CRUD/integrity checks, and on Unix compiles and executes the C smoke program against the bundled library. Windows C ABI is exercised through the packaged Python ctypes tests; the standalone C compiler smoke is not claimed there. A passing main push uploads the archive and SHA-256 checksum as an Actions artifact for 14 days. The archive also contains individual file checksums and a dependency-license inventory. Download from the [core workflow](https://github.com/mratom1/ATOM-DB/actions/workflows/ci.yml), select a successful run/OS, extract, verify the checksum, and read PACKAGE.json and PACKAGED_TEST_RESULT.txt. The bundled platform library is discovered by the Python SDK: set PYTHONPATH to the extracted sdk/python directory and import atomdb. The preview includes native C ABI, CLI and Python, not all language-specific binary packages, Studio installers or server/distributed deployment packages.
 
 မြန်မာ။ GitHub Actions မှ native embedded SDK archive ကို platform အလိုက် ထုတ်သည်။ Archive ထဲက library ဖြင့် Python test၊ CLI CRUD/integrity နှင့် Unix C smoke ကို အစစ်အမှန် စမ်းပြီးမှ upload လုပ်သည်။ Windows မှာ bundled Python ctypes ဖြင့် C ABI ကို စမ်းသည်။ Archive ကို ဖြည်ပြီး checksum စစ်၊ PACKAGE.json နှင့် PACKAGED_TEST_RESULT.txt ဖတ်ပါ။ Python အတွက် ဖြည်ထားသည့် sdk/python ကို PYTHONPATH သတ်မှတ်ပြီး atomdb import လုပ်ပါ။ ဤ preview ထဲတွင် Studio installer၊ server/cluster distribution နှင့် SDK language အားလုံး၏ binary package မပါသေးပါ။
+
+
+JSON path extraction uses Rust `atomdb::relational::JsonPath::parse` and
+`Json::extract_json` / `Json::scalar_text`. For the typed SQL/Python API:
+`db.query_typed("SELECT JSON_VALUE(doc,?), JSON_EXTRACT(doc,'$.n') FROM t WHERE id=?", ("$.name", Unsigned(1)))`.
+Text scalar and exact JSON typed fragment are distinct results. See SQL details
+for path and legacy-remote constraints.
+
+မြန်မာ။ Rust SDK နှင့် Python typed SQL မှ path တစ်ခု သတ်မှတ်၍ JSON အတွင်း
+scalar စာသား သို့မဟုတ် မူရင်း JSON fragment ကို ရယူနိုင်သည်။ JSON_EXTRACT
+typed result အတွက် typed SDK method သုံးပါ။

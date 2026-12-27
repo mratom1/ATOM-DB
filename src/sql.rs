@@ -2,7 +2,7 @@
 //! Explicitly unsupported statements fail; a script is atomic unless wrapped in ROLLBACK.
 use crate::{
     Error, Result,
-    relational::{CheckOp,TableConstraints,Column, RelDb, RelTx, Row, Schema, Type, Value},
+    relational::{CheckOp,TableConstraints,Column, JsonPath, RelDb, RelTx, Row, Schema, Type, Value},
 };
 #[path="sql_analytics.rs"]
 mod analytics;
@@ -151,6 +151,63 @@ impl Literal {
         }
     }
 }
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct JsonExpr{column:String,path:JsonPath,scalar:bool}
+impl JsonExpr{
+    fn index(&self,schema:&Schema)->Result<usize>{
+        let i=schema.column_index(&self.column)?;
+        if schema.columns[i].data_type!=Type::Json{return Err(Error::Invalid("JSON path function requires JSON column"));}
+        Ok(i)
+    }
+    fn label(&self)->String{format!("{}({},{})",if self.scalar{"json_value"}else{"json_extract"},self.column,self.path.as_str())}
+    fn result(&self,value:&Value)->Result<Value>{
+        match value{
+            Value::Null=>Ok(Value::Null),
+            Value::Json(j) if self.scalar=>Ok(j.scalar_text(&self.path)?.map_or(Value::Null,|v|Value::Text(v.into_owned()))),
+            Value::Json(j)=>Ok(j.extract_json(&self.path)?.map_or(Value::Null,Value::Json)),
+            _=>Err(Error::Corrupt("JSON path row type")),
+        }
+    }
+    fn matches(&self,value:&Value,test:&JsonPredicate)->Result<bool>{
+        if matches!(value,Value::Null){return Ok(matches!(test,JsonPredicate::IsNull));}
+        let Value::Json(j)=value else{return Err(Error::Corrupt("JSON path row type"));};
+        match test{
+            JsonPredicate::Eq(Value::Null)=>Ok(false),
+            JsonPredicate::Eq(Value::Text(expected)) if self.scalar=>Ok(j.scalar_text(&self.path)?.is_some_and(|v|v.as_ref()==expected)),
+            JsonPredicate::Eq(Value::Json(expected)) if !self.scalar=>Ok(j.extract(&self.path)?.is_some_and(|v|v==expected.as_str())),
+            JsonPredicate::IsNull if self.scalar=>Ok(j.scalar_text(&self.path)?.is_none()),
+            JsonPredicate::IsNull=>Ok(j.extract(&self.path)?.is_none()),
+            _=>Err(Error::Invalid("JSON path predicate type")),
+        }
+    }
+}
+#[derive(Clone,Debug)]
+enum JsonPredicate{Eq(Value),IsNull}
+#[derive(Clone,Debug,PartialEq,Eq)]
+enum SimpleProjection{Column(String),Json(JsonExpr)}
+#[derive(Clone,Debug)]
+enum OutputField{Id,Column(usize),Json(usize,JsonExpr)}
+fn resolve_projection(schema:&Schema,projection:&[SimpleProjection])->Result<(Vec<String>,Vec<OutputField>)>{
+    let mut names=Vec::new();let mut fields=Vec::new();
+    if projection==[SimpleProjection::Column("*".into())]{
+        names.push("id".into());fields.push(OutputField::Id);
+        for (i,col) in schema.columns.iter().enumerate(){names.push(col.name.clone());fields.push(OutputField::Column(i));}
+    }else{for expr in projection{
+        match expr{
+            SimpleProjection::Column(c) if c=="id"=>{names.push(c.clone());fields.push(OutputField::Id);},
+            SimpleProjection::Column(c)=>{names.push(c.clone());fields.push(OutputField::Column(schema.column_index(c)?));},
+            SimpleProjection::Json(j)=>{names.push(j.label());fields.push(OutputField::Json(j.index(schema)?,j.clone()));},
+        }
+    }}
+    Ok((names,fields))
+}
+fn json_projection(projection:&[SimpleProjection])->bool{projection.iter().any(|p|matches!(p,SimpleProjection::Json(_)))}
+fn json_filter(filter:Option<&Filter>)->bool{
+    match filter{Some(Filter::Json(..))=>true,Some(Filter::And(fs))=>fs.iter().any(|f|json_filter(Some(f))),_=>false}
+}
+fn projected_bytes(v:&Value)->usize{
+    match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),_=>32}
+}
 #[derive(Clone, Debug)]
 enum Filter {
     Eq(String, Literal),
@@ -158,6 +215,7 @@ enum Filter {
     Prefix(String, String),
     IsNull(String),
     Match(String,String),
+    Json(JsonExpr,JsonPredicate),
     And(Vec<Filter>),
 }
 #[derive(Clone,Copy,Debug)]
@@ -194,7 +252,7 @@ enum Stmt {
     Insert(String, Option<Vec<String>>, Vec<Vec<Literal>>),
     Select {
         table: String,
-        projection: Vec<String>,
+        projection: Vec<SimpleProjection>,
         count: bool,
         filter: Option<Filter>,
         limit: Option<u64>,
@@ -288,14 +346,31 @@ impl Parser {
             _ => Err(Error::Invalid("expected SQL literal")),
         }
     }
-    fn filter(&mut self) -> Result<Filter> {
+    fn json_expr(&mut self,scalar:bool)->Result<JsonExpr>{
+        let column=self.ident()?;self.expect(',')?;
+        let path=match self.literal()?{Literal::Text(s)|Literal::Bound(Value::Text(s))=>JsonPath::parse(&s)?,_=>return Err(Error::Invalid("JSON path needs a text literal or bound text"))};
+        self.expect(')')?;Ok(JsonExpr{column,path,scalar})
+    }
+    fn filter_atom(&mut self)->Result<Filter>{
         let col=self.ident()?;
-        let first=self.filter_at(col)?;
+        if (col=="json_value"||col=="json_extract")&&self.sym('('){
+            let expr=self.json_expr(col=="json_value")?;
+            if self.sym('='){
+                let expected=self.literal()?.typed(if expr.scalar{Type::Text}else{Type::Json})?;
+                return Ok(Filter::Json(expr,JsonPredicate::Eq(expected)));
+            }
+            if self.kw("is"){self.need("null")?;return Ok(Filter::Json(expr,JsonPredicate::IsNull));}
+            return Err(Error::Invalid("JSON path WHERE supports = or IS NULL"));
+        }
+        self.filter_at(col)
+    }
+    fn filter(&mut self) -> Result<Filter> {
+        let first=self.filter_atom()?;
         if !self.kw("and"){return Ok(first);}
         let mut filters=vec![first];
         loop{
             if filters.len()>=16{return Err(Error::Invalid("WHERE AND predicate limit"));}
-            let col=self.ident()?;filters.push(self.filter_at(col)?);
+            filters.push(self.filter_atom()?);
             if !self.kw("and"){break;}
         }
         Ok(Filter::And(filters))
@@ -342,6 +417,7 @@ impl Parser {
         let name=self.ident()?;
         if self.sym('.') {return Ok(Projection::Column(format!("{name}.{}",self.ident()?)));}
         if !self.sym('('){return Ok(Projection::Column(name));}
+        if name=="json_value"||name=="json_extract"{return Ok(Projection::Json(self.json_expr(name=="json_value")?));}
         let function=match name.as_str(){"count"=>Aggregate::Count,"sum"=>Aggregate::Sum,"avg"=>Aggregate::Avg,"min"=>Aggregate::Min,"max"=>Aggregate::Max,_=>return Err(Error::Invalid("unsupported aggregate function"))};
         let column=if self.sym('*'){if function!=Aggregate::Count{return Err(Error::Invalid("only COUNT accepts *"));}None}else{Some(self.ident()?)};
         self.expect(')')?;Ok(Projection::Aggregate(function,column))
@@ -648,7 +724,7 @@ impl Parser {
                 return Ok(Stmt::Sort(SortQuery{table,projection,filter,distinct,order,limit,offset}));
             }
             let order_by_id=!order.is_empty();
-            let projection=if count{vec![]}else{projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("unsupported projection"))}).collect::<Result<Vec<_>>>()?};
+            let projection=if count{vec![]}else{projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(SimpleProjection::Column(c)),Projection::Json(j)=>Ok(SimpleProjection::Json(j)),_=>Err(Error::Invalid("unsupported projection"))}).collect::<Result<Vec<_>>>()?};
             return Ok(Stmt::Select{table,projection,count,filter,limit,offset,order_by_id});
         }
         if self.kw("update") {
@@ -711,6 +787,7 @@ fn predicate_ref(schema:&Schema,row:&Row,filter:Option<&Filter>)->Result<bool>{
             };
             Ok(match op{Comparison::Lt=>a<b,Comparison::Le=>a<=b,Comparison::Gt=>a>b,Comparison::Ge=>a>=b})
         }
+        Some(Filter::Json(expr,test))=>{let i=expr.index(schema)?;expr.matches(&row.values[i],test)},
         Some(Filter::Match(c,q))=>{
             let i=schema.column_index(c)?;
             if schema.columns[i].data_type!=Type::Text{return Err(Error::Invalid("MATCH requires TEXT column"));}
@@ -754,6 +831,7 @@ fn validate_filter_ref(schema:&Schema,f:Option<&Filter>)->Result<()>{
             }
             Ok(())
         }
+        Some(Filter::Json(expr,_))=>{expr.index(schema)?;Ok(())},
         Some(Filter::Match(c,q))=>{
             let i=schema.column_index(c)?;
             if schema.columns[i].data_type!=Type::Text{return Err(Error::Invalid("MATCH requires TEXT column"));}
@@ -907,9 +985,8 @@ fn explain_query(tx:&mut RelTx<'_>,stmt:&Stmt,out:&mut dyn FnMut(Event)->Result<
         Stmt::Sort(q)=>sorting::explain(tx,q,out),
         Stmt::Select{table,projection,filter,count,order_by_id,..}=>{
             let t=tx.table(table)?;validate_filter(&t.schema,filter)?;
-            if !*count&&projection!=&["*"]{for col in projection{if col!="id"{t.schema.column_index(col)?;}}}
-            let names=if projection==&["*"]{std::iter::once("id".into()).chain(t.schema.columns.iter().map(|c|c.name.clone())).collect::<Vec<_>>()}else{projection.clone()};
-            let covering=if *count{None}else{choose_covering(&t,filter,&names)?};
+            let (names,_)=if *count{(Vec::new(),Vec::new())}else{resolve_projection(&t.schema,projection)?};
+            let covering=if *count||json_projection(projection){None}else{choose_covering(&t,filter,&names)?};
             let label=if let Some((index,_))=covering{format!("COVERING UNIQUE B+ INDEX-ONLY EQUALITY LOOKUP {index}")}else{plan_label(&choose_plan(&t,filter,*count,*order_by_id)?)};
             out(Event::Columns(vec!["plan".into()]))?;out(Event::Row(vec![Value::Text(label)]))
         }
@@ -1074,16 +1151,9 @@ fn execute(
             let plan=choose_plan(&t,&filter,count,order_by_id)?;
             let schema = t.schema.clone();
             validate_filter(&schema, &filter)?;
-            let names = if count {
-                vec!["count".into()]
-            } else if projection == vec!["*"] {
-                std::iter::once("id".into())
-                    .chain(schema.columns.iter().map(|c| c.name.clone()))
-                    .collect()
-            } else {
-                projection
-            };
-            if !count{
+            let has_json=json_projection(&projection);
+            let (names,fields)=if count{(vec!["count".into()],Vec::new())}else{resolve_projection(&schema,&projection)?};
+            if !count&&!has_json{
                 if let Some((index,key))=choose_covering(&t,&filter,&names)?{
                     out(Event::Columns(names.clone()))?;
                     if limit!=Some(0)&&offset==0{
@@ -1093,20 +1163,6 @@ fn execute(
                     return Ok(());
                 }
             }
-            let indices = if count {
-                Vec::new()
-            } else {
-                names
-                    .iter()
-                    .map(|n| {
-                        if n == "id" {
-                            Ok(None)
-                        } else {
-                            schema.column_index(n).map(Some)
-                        }
-                    })
-                    .collect::<Result<Vec<_>>>()?
-            };
             out(Event::Columns(names))?;
             if limit == Some(0)||count&&offset>0 {
                 return Ok(());
@@ -1118,14 +1174,19 @@ fn execute(
                     if !count&&skip>0{skip-=1;return Ok(true);}
                     n = n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
                     if !count {
-                        out(Event::Row(
-                            indices
-                                .iter()
-                                .map(|i| {
-                                    i.map_or(Value::Unsigned(row.id), |i| row.values[i].clone())
-                                })
-                                .collect(),
-                        ))?;
+                        if has_json{
+                            let mut values=Vec::with_capacity(fields.len());let mut bytes=0usize;
+                            for field in &fields{
+                                control.check()?;
+                                let v=match field{OutputField::Id=>Value::Unsigned(row.id),OutputField::Column(i)=>row.values[*i].clone(),OutputField::Json(i,j)=>j.result(&row.values[*i])?};
+                                bytes=bytes.checked_add(projected_bytes(&v)).ok_or(Error::Invalid("JSON projection bytes"))?;
+                                if bytes>16*1024*1024{return Err(Error::Invalid("JSON projection exceeds 16 MiB"));}
+                                values.push(v);
+                            }
+                            out(Event::Row(values))?;
+                        }else{
+                            out(Event::Row(fields.iter().map(|field|match field{OutputField::Id=>Value::Unsigned(row.id),OutputField::Column(i)=>row.values[*i].clone(),OutputField::Json(..)=>unreachable!("non-JSON projection")}).collect()))?;
+                        }
                     }
                 }
                 Ok(count || limit.is_none_or(|l| n < l))
@@ -1365,7 +1426,7 @@ pub fn execute_script_controlled(
 /// once; syntax, schema and bound types are checked before or during execution.
 /// This is not a cached cost-based query plan, and does not bind identifiers.
 #[derive(Clone,Debug)]
-struct PrimaryTemplate{table:String,projection:Vec<String>,count:bool,limit:Option<u64>,offset:u64,order_by_id:bool}
+struct PrimaryTemplate{table:String,projection:Vec<SimpleProjection>,count:bool,limit:Option<u64>,offset:u64,order_by_id:bool}
 impl PrimaryTemplate{
     fn try_compile(tokens:&[Tok],parameters:usize)->Option<Self>{
         if parameters!=1{return None;}
@@ -1531,8 +1592,8 @@ fn authorize_remote_statement(tx:&mut RelTx<'_>,stmt:&Stmt,authorize:&mut impl F
         }
     }
         let new_filter=match stmt{
-            Stmt::Select{filter,..}=>matches!(filter,Some(Filter::And(_)|Filter::Match(..))),
-            Stmt::Explain(inner)=>matches!(inner.as_ref(),Stmt::Select{filter:Some(Filter::And(_)|Filter::Match(..)),..}),
+            Stmt::Select{filter,projection,..}=>json_projection(projection)||json_filter(filter.as_ref())||matches!(filter,Some(Filter::And(_)|Filter::Match(..))),
+            Stmt::Explain(inner)=>match inner.as_ref(){Stmt::Select{filter,projection,..}=>json_projection(projection)||json_filter(filter.as_ref())||matches!(filter,Some(Filter::And(_)|Filter::Match(..))),_=>false},
             _=>false,
         };
         if new_filter&&!expanded{return Err(Error::Invalid("remote SQL statement denied"));}
