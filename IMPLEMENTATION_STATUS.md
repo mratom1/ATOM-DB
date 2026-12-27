@@ -223,3 +223,9 @@ Six platform wheel jobs [52134547913](https://github.com/mratom1/ATOM-DB/actions
 User configured pending OIDC publisher; [52137442120](https://github.com/mratom1/ATOM-DB/actions/runs/52137442120) prepare and publish succeeded. Public PyPI API returned six wheels, all pinned SHA-256 identical to independently verified CI and GitHub release assets. Fresh venv installed atomdb-sdk==0.4.0 directly from pypi.org and actual encrypted CRUD/reopen PASS. Source uses Apache-2.0, native embedded scope. npm registry pending.
 
 မြန်မာ။ PyPI public registry တွင် wheel ၆ မျိုး တင်အောင်မြင်ပြီး pip တိုက်ရိုက် install နှင့် encrypted CRUD/reopen စစ်အောင်ထားသည်။
+
+### Public npm publication — 2026-12-27
+
+All six Node-API platform consumers and universal package passed [CI](https://github.com/mratom1/ATOM-DB/actions/runs/52139323293); fresh Linux consumer installed the published 0.4.0 from npm and verified encrypted CRUD, UINT64 max, Myanmar Unicode/emoji, blobs, savepoints, wrong password, reopen, and embedded-only remote rejection. Published universal tarball SHA-256: `b3c9f4de2bb8363c31d4be47c601463ed2ec1ea15f45e153e1534f4371627f4a`. The public package is embedded-only. GitHub release universal tarball was downloaded and separately installed/tested.
+
+မြန်မာ။ npm registry တင်ပြီး native platform ၆ မျိုးနှင့် public install အစစ်၊ encrypted CRUD၊ မြန်မာစာ၊ password မှားလျှင် ပယ်ချခြင်း၊ database ပြန်ဖွင့်ခြင်း စစ်အောင်သည်။ ပြည့်စုံသော production readiness သို့မဟုတ် mobile physical runtime ဟု မဆိုလိုပါ။

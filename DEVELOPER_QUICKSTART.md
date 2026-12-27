@@ -1,6 +1,6 @@
 # ATOM DB Developer SDK 0.4.0 — development preview
 
-Choose embedded for offline mobile/desktop/server-local storage, or remote for an application backend connecting to ATOM DB server. Both use the independent Rust engine and .atomdb files. The current [licensed native SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) has Windows, Linux and macOS x64/ARM64, Android AAR, and iOS XCFramework packages. The following older integrated Linux bundle examples remain scoped to that historical format. Python wheel distribution is live on PyPI; native Node tarball consumer CI remains in progress. No full production certification.
+Choose embedded for offline mobile/desktop/server-local storage, or remote for an application backend connecting to ATOM DB server. Both use the independent Rust engine and .atomdb files. The current [licensed native SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) has Windows, Linux and macOS x64/ARM64, Android AAR, and iOS XCFramework packages. The following older integrated Linux bundle examples remain scoped to that historical format. Python wheel distribution is live on PyPI; Node.js/TypeScript is live on npm; all six native consumer gates passed. No full production certification.
 
 ## Start here — Linux x86-64 developer bundle
 
@@ -13,7 +13,7 @@ Native library: native/linux-x64/libatomdb.so. CLI/server and static library are
 
 ### Python
 
-Install the local wheel (no public index):
+Install from PyPI: `python -m pip install atomdb-sdk`. For the historical local wheel (no public index):
 
     python -m pip install --no-index packages/atomdb_sdk-0.4.0-py3-none-linux_x86_64.whl
     python examples/developer/python/quickstart.py notes.atomdb
@@ -27,6 +27,8 @@ Install the local wheel (no public index):
 Use each() to stream large results; query collection is bounded. The packaged wheel bundles the matching native library and discovers it automatically.
 
 ### Node.js / TypeScript
+
+Public install: `npm install @mratom/atomdb`; GitHub fallback: `npm install https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-0.4.0-universal.tgz`. Universal package selects the matching native library at runtime; embedded only. The following historical local bundle example is also supported.
 
     mkdir my-app && cd my-app
     npm init -y
@@ -167,9 +169,9 @@ The source examples are in `examples/developer/` and `examples/sdk_quickstart.rs
 [dependencies]
 atomdb = { git = "https://github.com/mratom1/ATOM-DB.git", tag = "sdk-0.4.0-licensed-20261227" }
 ```
-The release includes the native C ABI header and library; Android uses the verified AAR and Java/Kotlin wrapper; iOS uses the XCFramework. For public Python and npm registry installs, the package names are `atomdb-sdk` and `@mratom/atomdb`. The Python wheels have all six native consumer gates passed, including manylinux_2_28 repair; the npm universal gate remains in progress. Public PyPI publication succeeded; use pip install atomdb-sdk. Node npm publishing still requires the verified package and maintainer account authentication. No mandatory ATOM service or internet is needed for embedded use once installed.
+The release includes the native C ABI header and library; Android uses the verified AAR and Java/Kotlin wrapper; iOS uses the XCFramework. For public Python and npm registry installs, the package names are `atomdb-sdk` and `@mratom/atomdb`. The Python wheels have all six native consumer gates passed, including manylinux_2_28 repair; the npm universal gate passed. Public PyPI and npm publication succeeded; use `pip install atomdb-sdk` and `npm install @mratom/atomdb`. Both passed fresh Linux consumer installation and encrypted CRUD/reopen. No mandatory ATOM service or internet is needed for embedded use once installed.
 
-မြန်မာ။ GitHub Release မှ OS/CPU ကိုက်ညီသည့် native SDK ရယူပါ။ Python wrapper ကို PYTHONPATH ထည့်၍ app ထဲမှာ တိုက်ရိုက် import လုပ်နိုင်သည်။ Linux x64 released SDK ကို download၊ SHA စစ်၊ သီးခြား consumer directory မှ native encrypted CRUD/reopen အမှန်တကယ် စမ်းအောင်ပြီးဖြစ်သည်။ Source code ကိုလည်း clone လုပ်၍ Rust build သို့မဟုတ် Git dependency အဖြစ် ခေါ်နိုင်သည်။ Python wheel/npm artifact များကို platform အလိုက် install runtime စစ်နေသည်။ Public registry ပေါ် မတင်ရသေးသရွေ့ public install command အောင်ပြီးဟု မဆိုလိုပါ။
+မြန်မာ။ GitHub Release မှ OS/CPU ကိုက်ညီသည့် native SDK ရယူပါ။ Python wrapper ကို PYTHONPATH ထည့်၍ app ထဲမှာ တိုက်ရိုက် import လုပ်နိုင်သည်။ Linux x64 released SDK ကို download၊ SHA စစ်၊ သီးခြား consumer directory မှ native encrypted CRUD/reopen အမှန်တကယ် စမ်းအောင်ပြီးဖြစ်သည်။ Source code ကိုလည်း clone လုပ်၍ Rust build သို့မဟုတ် Git dependency အဖြစ် ခေါ်နိုင်သည်။ Python wheel/npm artifact များကို platform ၆ မျိုးစလုံး install runtime စမ်းပြီး public registry နှစ်ခုစလုံး တင်ထားသည်။ Public registry မှလည်း အသစ် install လုပ်ပြီး encrypted CRUD/reopen အောင်သည်။
 
 
 ### GitHub Python packages: automatic OS/CPU selection

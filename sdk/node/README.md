@@ -1,6 +1,12 @@
 # ATOM DB Node / TypeScript SDK (developer preview)
 
-Install the matching native `.tgz` for your operating system and architecture:
+Install from [npm](https://www.npmjs.com/package/@mratom/atomdb):
+
+```sh
+npm install @mratom/atomdb
+```
+
+For offline install, use the matching native or [universal GitHub tarball](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-0.4.0-universal.tgz):
 
 ```sh
 npm install --offline /absolute/path/atomdb-embedded-0.4.0-linux-x64-COMMIT.tgz
@@ -13,12 +19,12 @@ operations. It has no npm runtime dependencies and no install-time build hooks.
 Each platform artifact is produced only after a real, isolated offline npm
 installation and consumer CRUD test pass. Use the artifact for the exact host
 OS (Linux, macOS, Windows) and CPU (x64 or ARM64); do not infer availability
-from the CI configuration alone. Windows may require the matching Microsoft Visual C++ runtime. The universal tarball is assembled only after all six native packages pass and itself passes an isolated npm install and native consumer test on the assembler host. It contains all six architecture-specific native libraries. This preview is not published to npm.
+from the CI configuration alone. Windows may require the matching Microsoft Visual C++ runtime. The universal tarball is assembled only after all six native packages pass and itself passes an isolated npm install and native consumer test on the assembler host. It contains all six architecture-specific native libraries. The universal package is published on npm as 0.4.0; all six targets and the fresh public-registry consumer test passed.
 
 ```js
 const { Database } = require('@mratom/atomdb');
 const password = Buffer.from(process.env.MY_DB_PASSWORD || 'local-demo-password');
-const db = new Database('example.atomdb', { create: true, password, journaled: true });
+const db = new Database('example.atomdb', { create: true, password, journaled: process.platform !== 'win32' });
 try {
   db.execute('CREATE TABLE words(id UNSIGNED PRIMARY KEY, word TEXT)');
   db.execute('INSERT INTO words VALUES(?,?)', [1n, 'မြန်မာ']);
@@ -43,7 +49,7 @@ packaged distributions.
 
 ## မြန်မာလို အသုံးပြုနည်း
 
-ကိုယ်သုံးမည့် OS နှင့် CPU architecture တူညီသည့် npm `.tgz` ဖိုင်ကို ရွေးပြီး
+`npm install @mratom/atomdb` ဖြင့် public registry မှ ထည့်နိုင်သည်။ OS/CPU အလိုက် library ကို အလိုအလျောက် ရွေးပေးသည်။ Offline install အတွက် ကိုယ်သုံးမည့် OS နှင့် CPU architecture တူညီသည့် npm `.tgz` ဖိုင် သို့မဟုတ် universal GitHub tarball ကို ရွေးပြီး
 `npm install --offline` ဖြင့် ထည့်သွင်းနိုင်သည်။ အင်တာနက်၊ အကောင့်၊ license
 key သို့မဟုတ် server မလိုအပ်ဘဲ ကိုယ့်စက်အတွင်း database ဖန်တီးပြီး SQL ဖြင့်
 ဖတ်ခြင်း၊ ရေးခြင်း၊ ပြင်ခြင်းနှင့် ဖျက်ခြင်းများ လုပ်နိုင်သည်။ Password နှင့်

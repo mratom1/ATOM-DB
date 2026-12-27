@@ -336,3 +336,9 @@ All six OS/CPU wheels passed real pip install and encrypted CRUD/reopen in isola
 **PyPI live — Python:** `python -m pip install atomdb-sdk`. [0.4.0 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
 
 မြန်မာ။ PyPI တွင် Python embedded SDK ကို တင်ပြီးဖြစ်သည်။ pip က ကိုယ့် OS/CPU အတွက် wheel တစ်ခုသာ ရွေးမည်။
+
+### Public npm — Node.js / TypeScript
+
+`npm install @mratom/atomdb` ([npm 0.4.0](https://www.npmjs.com/package/@mratom/atomdb)). All six Node-API platform consumers and universal package passed [CI](https://github.com/mratom1/ATOM-DB/actions/runs/52139323293); fresh Linux consumer installed the published 0.4.0 from npm and verified encrypted CRUD, UINT64 max, Myanmar Unicode/emoji, blobs, savepoints, wrong password, reopen, and embedded-only remote rejection. Published universal tarball SHA-256: `b3c9f4de2bb8363c31d4be47c601463ed2ec1ea15f45e153e1534f4371627f4a`.
+
+မြန်မာ။ npm package ကို public registry တင်ပြီး fresh install၊ မြန်မာစာ၊ encrypted CRUD/reopen စစ်အောင်မြင်သည်။ Windows/Linux/macOS x64/ARM64 library ၆ မျိုးပါဝင်ပြီး ကိုယ့် OS/CPU ကို runtime မှာ ရွေးသည်။ Remote server မပါဝင်ပါ။
