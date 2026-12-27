@@ -1,0 +1,80 @@
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/sql-fast-draft)
+warning: unused import: `BTreeSet`
+ --> src/lib.rs:3:34
+  |
+3 | use std::collections::{BTreeMap, BTreeSet, HashMap};
+  |                                  ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` on by default
+
+warning: function `crc_table` is never used
+  --> src/lib.rs:83:10
+   |
+83 | const fn crc_table() -> [u32; 256] {
+   |          ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `CRC_TABLE` is never used
+   --> src/lib.rs:102:7
+    |
+102 | const CRC_TABLE: [u32; 256] = crc_table();
+    |       ^^^^^^^^^
+
+warning: function `slicing_tables` is never used
+   --> src/lib.rs:103:10
+    |
+103 | const fn slicing_tables() -> [[u32; 256]; 8] {
+    |          ^^^^^^^^^^^^^^
+
+warning: constant `CRC_SLICES` is never used
+   --> src/lib.rs:118:7
+    |
+118 | const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
+    |       ^^^^^^^^^^
+
+warning: function `crc_update_portable` is never used
+   --> src/lib.rs:120:4
+    |
+120 | fn crc_update_portable(mut c: u32, d: &[u8]) -> u32 {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `encode_page` is never used
+   --> src/lib.rs:365:4
+    |
+365 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:430:4
+    |
+430 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 8 warnings (run `cargo fix --lib -p atomdb` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 2m 24s
+     Running tests/compact_raw_churn.rs (target/release/deps/compact_raw_churn-6596c5b01c9f6015)
+
+running 1 test
+test same_format_copy_preserves_plain_and_encrypted_originals ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.30s
+
+     Running tests/compressed_raw.rs (target/release/deps/compressed_raw-e1f61603106bed9c)
+
+running 2 tests
+test compressed_copy_and_plain_size ... ok
+test lossless_encrypted_mixed_records_and_crud ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.68s
+
+     Running tests/packed_raw.rs (target/release/deps/packed_raw-ce11b1602a940238)
+
+running 4 tests
+test encrypted_bulk_and_mode_isolation ... ok
+test sparse_and_zero_length_bulk_boundaries ... ok
+test variable_records_large_gaps_overflow_crud_and_rollback ... ok
+test verified_non_destructive_copy ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.84s
+

@@ -37,6 +37,16 @@ impl CompactRawDb {
     pub fn check(&mut self)->Result<u64> { self.verify_each(|_,_|Ok(())) }
     pub fn stats(&self)->Result<Stats>{self.db.stats()}
     pub fn configure_buffers(&mut self,read_bytes:usize,dirty_bytes:usize)->Result<()> { self.db.configure_buffers(read_bytes,dirty_bytes) }
+    /// Compact into a new independent database of the same native format.
+    /// The original remains untouched; do not replace it in place or treat
+    /// the copy as the same database identity/history.
+    pub fn compact_copy(&mut self,destination:impl AsRef<Path>,credentials:Option<(&[u8],Option<&[u8;32]>)>)->Result<crate::compact::CompactReport>{
+        let version=self.db.stats()?.format_version;
+        if !matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION){
+            return Err(Error::Invalid("invalid compact raw source format"));
+        }
+        copy_to_mode(&mut self.db,destination.as_ref(),credentials,version)
+    }
 }
 /// Non-destructive conversion: preserve all logical records and encryption state.
 /// Staging is created in the destination directory and published only after exact reopen.
@@ -48,7 +58,7 @@ pub fn copy_to_compressed(source:&mut Db,dest:impl AsRef<Path>,credentials:Optio
 }
 fn copy_to_mode(source:&mut Db,dest:&Path,credentials:Option<(&[u8],Option<&[u8;32]>)>,target_mode:u32)->Result<crate::compact::CompactReport>{
     let stats=source.stats()?;
-    if stats.format_version!=super::VERSION||stats.header_degraded||stats.encrypted!=credentials.is_some(){
+    if (stats.format_version!=super::VERSION&&stats.format_version!=target_mode)||stats.header_degraded||stats.encrypted!=credentials.is_some(){
         return Err(Error::Invalid("healthy native raw source required; encrypted source requires encrypted destination"));
     }
     if credentials.is_some_and(|(p,_)|p.is_empty()||p.len()>1024){return Err(Error::Invalid("invalid destination credential"));}

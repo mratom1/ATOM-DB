@@ -234,3 +234,12 @@ atomdb --encrypted password.txt compressed-copy existing-encrypted-native-raw.at
 Rust: `CompactRawDb::create_compressed`, `open_compressed`, `create_compressed_encrypted`, `open_compressed_encrypted`, followed by the same transaction/get/scan/verify APIs. The copy utility accepts healthy mode-1 native raw source only, never overwrites its input or existing destination, and verifies every logical key and value before publishing. The current C ABI and SQL table APIs do not expose mode 6 as a relational format.
 
 မြန်မာ။ Mode 6 အသစ်ကို compressed-create ဖြင့် စတင်ပြီး compressed-put/get/delete/scan/check ကို အသုံးပြုနိုင်သည်။ မူလ raw ဖိုင်မှ compressed-copy ပြောင်းပါက source ကို မပြောင်းဘဲ target အသစ်မှာ record တစ်ခုချင်း တူညီမှု စစ်သည်။ SQL database အစားထိုး mode မဟုတ်ပါ။
+
+### Same-mode offline raw compaction (development)
+```sh
+atomdb packed-compact old-packed.atomdb new-packed.atomdb
+atomdb --encrypted password.txt compressed-compact old-compressed.atomdb new-compressed.atomdb
+```
+Rust: `CompactRawDb::compact_copy(destination, credentials)`, with optional destination credentials only for an encrypted source. It creates a separate same-format database, verifies all live keys/values and publishes without clobbering; old file is unchanged and the new database has an independent identity/generation history. This reclaims physical size in a replacement *copy*, not automatic in-place page reuse. Applications must close the old file and deliberately adopt the verified new file; preserve the original and any relevant backups, snapshots and references until the owner approves cutover. No automatic deletion.
+
+မြန်မာ။ packed-compact/compressed-compact ဖြင့် မလိုအပ်တော့သော page များ မပါသော database အသစ်ကို ဖန်တီးနိုင်သည်။ မူလဖိုင်နှင့် identity/history မဖျက်ပါ။ Database အသစ်မှ key/value အားလုံးအတိအကျစစ်ပြီးမှ ထုတ်ပေးသည်။ လက်ရှိဖိုင်ကို အလိုအလျောက် အစားမထိုးပါ၊ online page reuse မဟုတ်ပါ။

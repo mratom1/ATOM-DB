@@ -12,6 +12,7 @@ fn main()->Result<()>{
     let mut args=std::env::args().skip(1);
     let dir=args.next().expect("temp directory");
     let mode=args.next().expect("raw|packed|compressed|compressed-enc");
+    let compact_after=args.next().is_some_and(|x|x=="compact");
     let temp=tempfile::tempdir_in(dir)?;let p=temp.path().join("mixed.atomdb");
     let pw=b"benchmark only";
     let compressed=mode=="compressed"||mode=="compressed-enc";
@@ -56,5 +57,29 @@ fn main()->Result<()>{
     assert_eq!(count,N);assert_eq!(i,N+OPS);
     samples.sort_by(f64::total_cmp);
     println!("mode={mode} initial_records={N} exact_verified={count} operations={} before_bytes={before} after_bytes={after} growth_bytes={} mutation_s={elapsed:.6} batch_p50_ms={:.3} batch_p95_ms={:.3} exact_verify_s={:.6}",OPS*3,after-before,samples[4],samples[9],start.elapsed().as_secs_f64());
+
+    if compact_after {
+        assert!(packed,"compact option requires packed/compressed mode");
+        let q=temp.path().join("compacted.atomdb");
+        let mut source=if encrypted{CompactRawDb::open_compressed_encrypted(&p,pw,None)?}
+            else if compressed{CompactRawDb::open_compressed(&p)?}else{CompactRawDb::open(&p)?};
+        let start=Instant::now();
+        let report=source.compact_copy(&q,encrypted.then_some((&pw[..],None)))?;
+        let compact_s=start.elapsed().as_secs_f64();
+        assert_eq!(report.records,N);assert_eq!(report.source_bytes,after);
+        drop(source);
+        assert_eq!(std::fs::metadata(&p)?.len(),after);
+        i=0;
+        let mut verify=|k:u64,v:&[u8]|{
+            while mutations.get(&i)==Some(&false){i+=1;}
+            assert_eq!(k,i);let marker=if k>=N{2}else if mutations.get(&k)==Some(&true){1}else{0};
+            assert_eq!(v,value(k,marker));i+=1;Ok(())
+        };
+        let mut reopened=if encrypted{CompactRawDb::open_compressed_encrypted(&q,pw,None)?}
+            else if compressed{CompactRawDb::open_compressed(&q)?}else{CompactRawDb::open(&q)?};
+        let checked=reopened.verify_each(&mut verify)?;
+        assert_eq!(checked,N);assert_eq!(i,N+OPS);
+        println!("mode={mode} compact_s={compact_s:.6} source_bytes={} compacted_bytes={} reclaimed_bytes={} exact_verified={checked}",report.source_bytes,report.destination_bytes,report.source_bytes.saturating_sub(report.destination_bytes));
+    }
     Ok(())
 }

@@ -1,0 +1,4 @@
+mode=compressed-enc initial_records=1000000 exact_verified=1000000 operations=30000 before_bytes=9140520 after_bytes=73740704 growth_bytes=64600184 mutation_s=7.081563 batch_p50_ms=462.430 batch_p95_ms=1542.347 exact_verify_s=2.489835
+mode=compressed-enc compact_s=6.086916 source_bytes=73740704 compacted_bytes=9239784 reclaimed_bytes=64500920 exact_verified=1000000
+mode=packed initial_records=1000000 exact_verified=1000000 operations=30000 before_bytes=68550656 after_bytes=156471296 growth_bytes=87920640 mutation_s=1.131346 batch_p50_ms=110.265 batch_p95_ms=149.127 exact_verify_s=0.295426
+mode=packed compact_s=1.544140 source_bytes=156471296 compacted_bytes=68550656 reclaimed_bytes=87920640 exact_verified=1000000
