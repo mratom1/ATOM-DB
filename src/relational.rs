@@ -1477,14 +1477,16 @@ mod tests {
         crate::sql::execute_script(&mut db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,v TEXT); INSERT INTO t VALUES(1,'old')", |_|Ok(())).unwrap();
         let old=db.db.m;
         crate::sql::execute_script(&mut db,"UPDATE t SET v='new' WHERE id=1", |_|Ok(())).unwrap();
+        drop(db); // Windows exclusive locks also protect against external raw reads.
         let before=std::fs::read(&path).unwrap();
+        let mut db=RelDb::open_encrypted(&path,b"snapshot guard fixture",None).unwrap();
         let mut reader=db.snapshot_read_transaction(old).unwrap();
         assert_eq!(reader.get("t",1).unwrap().unwrap().values,vec![Value::Text("old".into())]);
         assert!(reader.insert("t",Row{id:2,values:vec![Value::Text("x".repeat(10000))]}).is_err());
         assert!(reader.commit().is_err());
-        assert_eq!(std::fs::read(&path).unwrap(),before);
         assert_eq!(db.get("t",1).unwrap().unwrap().values,vec![Value::Text("new".into())]);
         assert!(db.get("t",2).unwrap().is_none());
+        drop(db);assert_eq!(std::fs::read(&path).unwrap(),before);
     }
     #[test]
     fn auto_id_catalog_bounds_and_semantic_watermark_corruption(){

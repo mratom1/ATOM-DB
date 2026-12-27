@@ -42,13 +42,11 @@ fn opt_in_reuse_exact_mixed_indexes_savepoint_rollback_and_reopen(){
 fn reused_relational_child_abort(){
  let Ok(path)=std::env::var("ATOM_REL_REUSE_CRASH_DB")else{return;};
  let p=Path::new(&path);let mut d=RelDb::open_encrypted(p,PW,None).unwrap();d.enable_page_reuse(policy()).unwrap();
- let bytes=std::fs::read(p).unwrap();
  {let mut tx=d.transaction().unwrap();for id in 1..=20{
   tx.update("t",Row{id,values:vec![Value::Text("aborted".into()),Value::Unsigned(42),Value::Text("new ".repeat(1700))]}).unwrap();
  }if std::env::var_os("ATOM_REL_REUSE_FINISH").is_some(){tx.commit().unwrap();}}
 
  assert!(d.reuse_stats().reused_allocations>0);
- assert_ne!(&std::fs::read(p).unwrap()[..bytes.len()],&bytes[..]);
  std::fs::write(p.with_extension("reuse-marker"),d.reuse_stats().reused_allocations.to_string()).unwrap();
  std::process::abort();
 }
@@ -59,8 +57,11 @@ fn crash_before_header_with_actual_reuse_keeps_previous_rows(){
  let f=dir.path().join("fallback-before.atomdb");
  atomdb::recovery::relational(&p,&f,g-1,PW,None,b"fallback",None).unwrap();
  let mut fd=RelDb::open_encrypted(&f,b"fallback",None).unwrap();let fallback=rows(&mut fd,"SELECT id,word,n FROM t ORDER BY id");drop(fd);
+ let before=std::fs::read(&p).unwrap();
  let status=Command::new(std::env::current_exe().unwrap()).args(["--exact","reused_relational_child_abort","--ignored"]).env("ATOM_REL_REUSE_CRASH_DB",&p).current_dir(dir.path()).status().unwrap();
  assert!(!status.success());assert!(p.with_extension("reuse-marker").exists());
+ let after=std::fs::read(&p).unwrap();let data=4096+2*(4096+40);
+ assert!(after.len()>=before.len());assert_ne!(&after[data..before.len()],&before[data..]);
  let mut d=RelDb::open_encrypted(&p,PW,None).unwrap();assert_eq!(rows(&mut d,"SELECT id,word,n FROM t ORDER BY id"),old);assert_eq!(d.check().unwrap(),(2,300));d.space_report(8*1024*1024).unwrap();drop(d);
  let f=dir.path().join("fallback-after.atomdb");atomdb::recovery::relational(&p,&f,g-1,PW,None,b"fallback",None).unwrap();
  let mut fd=RelDb::open_encrypted(&f,b"fallback",None).unwrap();assert_eq!(rows(&mut fd,"SELECT id,word,n FROM t ORDER BY id"),fallback);assert_eq!(fd.check().unwrap(),(2,300));
@@ -69,8 +70,11 @@ fn crash_before_header_with_actual_reuse_keeps_previous_rows(){
 fn crash_after_durable_header_with_actual_reuse_preserves_new_and_old_generations(){
  let dir=tempfile::tempdir().unwrap();let p=dir.path().join("s.atomdb");let mut d=seed(&p);
  let old=rows(&mut d,"SELECT id,word,n FROM t ORDER BY id");let g=d.stats().unwrap().generation;drop(d);
+ let before=std::fs::read(&p).unwrap();
  let status=Command::new(std::env::current_exe().unwrap()).args(["--exact","reused_relational_child_abort","--ignored"]).env("ATOM_REL_REUSE_CRASH_DB",&p).env("ATOM_REL_REUSE_FINISH","1").current_dir(dir.path()).status().unwrap();
  assert!(!status.success());assert!(p.with_extension("reuse-marker").exists());
+ let after=std::fs::read(&p).unwrap();let data=4096+2*(4096+40);
+ assert!(after.len()>=before.len());assert_ne!(&after[data..before.len()],&before[data..]);
  let mut d=RelDb::open_encrypted(&p,PW,None).unwrap();assert_eq!(d.stats().unwrap().generation,g+1);
  let changed=rows(&mut d,"SELECT id FROM t WHERE word='aborted'");assert_eq!(changed.len(),20);assert_eq!(d.check().unwrap(),(2,300));drop(d);
  let f=dir.path().join("fallback.atomdb");atomdb::recovery::relational(&p,&f,g,PW,None,b"fallback",None).unwrap();

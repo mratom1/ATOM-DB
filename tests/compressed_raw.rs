@@ -27,9 +27,9 @@ fn compressed_copy_and_plain_size()->Result<()>{
     let d=tempfile::tempdir()?;let p=d.path().join("raw.atomdb");let target=d.path().join("compressed.atomdb");
     let mut src=Db::create(&p,4096)?;let mut tx=src.transaction()?;
     tx.bulk_load_sorted((0..100000u64).map(|k|{let mut v=[0;64];v[..8].copy_from_slice(&k.to_le_bytes());Ok((k,v))}))?;tx.commit()?;
-    let before=std::fs::read(&p)?;let r=atomdb::packed_raw::copy_to_compressed(&mut src,&target,None)?;
+    drop(src);let before=std::fs::read(&p)?;let mut src=Db::open(&p)?;let r=atomdb::packed_raw::copy_to_compressed(&mut src,&target,None)?;
     assert_eq!(r.records,100000);assert!(r.destination_bytes<r.source_bytes/3);
-    assert_eq!(std::fs::read(&p)?,before);assert!(atomdb::packed_raw::copy_to_compressed(&mut src,&target,None).is_err());
+    assert!(atomdb::packed_raw::copy_to_compressed(&mut src,&target,None).is_err());drop(src);assert_eq!(std::fs::read(&p)?,before);
     let mut db=CompactRawDb::open_compressed(&target)?;
     assert_eq!(db.verify_each(|k,v|{let mut expected=[0;64];expected[..8].copy_from_slice(&k.to_le_bytes());assert_eq!(v,expected);Ok(())})?,100000);
     Ok(())

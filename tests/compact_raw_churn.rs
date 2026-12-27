@@ -28,7 +28,13 @@ fn same_format_copy_preserves_plain_and_encrypted_originals() -> Result<()> {
             tx.commit()?;
         }
         let mut tx=db.transaction()?;tx.put(u64::MAX,b"maximum")?;tx.commit()?;expected.insert(u64::MAX,b"maximum".to_vec());
-        let before=std::fs::read(&p)?;
+        drop(db);let before=std::fs::read(&p)?;
+        let mut db=match(compressed,encrypted){
+          (false,false)=>CompactRawDb::open(&p)?,
+          (false,true)=>CompactRawDb::open_encrypted(&p,old,Some(&key))?,
+          (true,false)=>CompactRawDb::open_compressed(&p)?,
+          (true,true)=>CompactRawDb::open_compressed_encrypted(&p,old,Some(&key))?,
+        };
         let src_stats=db.stats()?;
         let cred=encrypted.then_some((&new[..],Some(&key)));
         assert!(db.compact_copy(&p,cred).is_err());
@@ -36,7 +42,6 @@ fn same_format_copy_preserves_plain_and_encrypted_originals() -> Result<()> {
         let r=db.compact_copy(&q,cred)?;
         assert_eq!(r.records,expected.len() as u64);
         assert!(r.destination_bytes<r.source_bytes/2);
-        assert_eq!(std::fs::read(&p)?,before);
         assert!(db.compact_copy(&q,cred).is_err());
         let mut target=match(compressed,encrypted){
             (false,false)=>CompactRawDb::open(&q)?,
@@ -49,7 +54,7 @@ fn same_format_copy_preserves_plain_and_encrypted_originals() -> Result<()> {
         assert_eq!(src_stats.encrypted,dst_stats.encrypted);
         assert_eq!(target.verify_each(|k,v|{assert_eq!(expected.get(&k).unwrap(),v);Ok(())})?,expected.len() as u64);
         let mut tx=target.transaction()?;tx.put(0,b"new only")?;tx.commit()?;
-        assert_eq!(db.get(0)?,None);
+        assert_eq!(db.get(0)?,None);drop(db);
         assert_eq!(std::fs::read(&p)?,before);
       }
     }

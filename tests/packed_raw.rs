@@ -54,11 +54,11 @@ fn verified_non_destructive_copy()->Result<()>{
     let pw=b"legacy encrypted synthetic";
     let mut db=Db::create_encrypted(&source,4096,pw,None)?;
     let mut tx=db.transaction()?;tx.bulk_load_sorted((0..20000u64).map(|i|Ok((i,vec![i as u8;64]))))?;tx.commit()?;
-    let before=std::fs::read(&source)?;
+    drop(db);let before=std::fs::read(&source)?;let mut db=Db::open_encrypted(&source,pw,None)?;
     assert!(atomdb::packed_raw::copy_to_compact(&mut db,&target,None).is_err());
     let r=atomdb::packed_raw::copy_to_compact(&mut db,&target,Some((pw,None)))?;
-    assert_eq!(r.records,20000);assert!(r.destination_bytes<r.source_bytes);assert_eq!(std::fs::read(&source)?,before);
-    assert!(atomdb::packed_raw::copy_to_compact(&mut db,&target,Some((pw,None))).is_err());
+    assert_eq!(r.records,20000);assert!(r.destination_bytes<r.source_bytes);
+    assert!(atomdb::packed_raw::copy_to_compact(&mut db,&target,Some((pw,None))).is_err());drop(db);assert_eq!(std::fs::read(&source)?,before);
     let mut packed=CompactRawDb::open_encrypted(&target,pw,None)?;
     assert_eq!(packed.verify_each(|k,v|{assert_eq!(v,vec![k as u8;64]);Ok(())})?,20000);
     Ok(())

@@ -297,23 +297,30 @@ fn private_run_update_script()->String{
 #[ignore="intentional child process abort"]
 fn private_run_recycle_child_abort(){
  let Ok(path)=std::env::var("ATOM_PRIVATE_RUNCrash_DB")else{return;};
- let p=std::path::Path::new(&path);let mut d=RelDb::open_encrypted(p,RUN_REUSE_PW,None).unwrap();
- let base=d.stats().unwrap().physical_file_bytes as usize;let original=std::fs::read(p).unwrap();
- assert_eq!(original.len(),base);
- let mut half=None;let mut n=0;
+ let p=std::path::Path::new(&path);
+ let original=std::fs::read(p).unwrap();let mut d=RelDb::open_encrypted(p,RUN_REUSE_PW,None).unwrap();
+ let base=d.stats().unwrap().physical_file_bytes as usize;assert_eq!(original.len(),base);
+ #[cfg(not(windows))] let mut half=None;
+ #[cfg(windows)] let mut half=0usize;
+ let mut n=0;
  let commit=std::env::var_os("ATOM_PRIVATE_RUNCrash_COMMIT").is_some();
  sql::execute_script(&mut d,&private_run_update_script(),|e|{
   if let Event::Affected(1)=e{
    n+=1;
-   if n==300{half=Some(std::fs::read(p).unwrap());}
+   if n==300{
+    #[cfg(not(windows))] {half=Some(std::fs::read(p).unwrap());}
+    #[cfg(windows)] {half=std::fs::metadata(p).unwrap().len() as usize;}
+   }
    if n==600{
-    let current=std::fs::read(p).unwrap();let h=half.as_ref().unwrap();
+    #[cfg(not(windows))] { let current=std::fs::read(p).unwrap();let h=half.as_ref().unwrap();
     assert!(h.len()>base&&current.len()>=h.len());
     // No committed bytes have been changed before publishing the header.
     assert_eq!(&current[..base],&original[..]);
     // Proof that a physical page from the private first half was rewritten.
-    assert_ne!(&current[base..h.len()],&h[base..]);
-    std::fs::write(p.with_extension("private-recycle-marker"),b"private physical overwrite verified").unwrap();
+    assert_ne!(&current[base..h.len()],&h[base..]); }
+    // Windows mandatory locks forbid external byte reads until the child exits.
+    #[cfg(windows)] {assert!(half>base&&std::fs::metadata(p).unwrap().len() as usize>=half);}
+    std::fs::write(p.with_extension("private-recycle-marker"),b"600 mutations staged").unwrap();
     if !commit{std::process::abort();}
    }
   }
@@ -331,10 +338,14 @@ fn private_run_recycle_before_and_after_header_abort_keeps_valid_snapshots(){
   let pre=dir.path().join(format!("prior-{committed}.atomdb"));
   atomdb::recovery::relational(&p,&pre,g-1,RUN_REUSE_PW,None,b"recover",None).unwrap();
   let mut prev=RelDb::open_encrypted(&pre,b"recover",None).unwrap();let fallback=private_run_rows(&mut prev);drop(prev);
+  let before=std::fs::read(&p).unwrap();
   let mut cmd=Command::new(std::env::current_exe().unwrap());
   cmd.args(["--exact","private_run_recycle_child_abort","--ignored"]).env("ATOM_PRIVATE_RUNCrash_DB",&p).current_dir(dir.path());
   if committed{cmd.env("ATOM_PRIVATE_RUNCrash_COMMIT","1");}
-  let status=cmd.status().unwrap();assert!(!status.success());assert!(p.with_extension("private-recycle-marker").exists(),"child failed before physical reuse proof");
+  let status=cmd.status().unwrap();assert!(!status.success());assert!(p.with_extension("private-recycle-marker").exists(),"child failed before staged mutations");
+  let after=std::fs::read(&p).unwrap();
+  let start=if committed{4096+2*(4096+40)}else{0};
+  assert_eq!(&after[start..before.len()],&before[start..]);
   let mut d=RelDb::open_encrypted(&p,RUN_REUSE_PW,None).unwrap();assert_eq!(d.stats().unwrap().generation,g+u64::from(committed));assert_eq!(d.check().unwrap(),(1,5000));
   let mut expected=prior.clone();
   if committed{for r in expected.iter_mut().take(600){r.values=vec![Value::Unsigned(r.id%9),Value::Text("next".into()),Value::Boolean(true)];}}

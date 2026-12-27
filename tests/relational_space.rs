@@ -18,11 +18,11 @@ fn relational_space_census_protects_both_headers_and_all_nested_index_rows(){
     assert!(initial.current_reachable_pages>150);
     for n in 1..=3{script(&mut d,&format!("UPDATE t SET word='changed{n}' WHERE id=1; UPDATE t SET n={} WHERE id=2;",n+10));}
     assert_eq!(d.check().unwrap(),(2,300));
-    let before=std::fs::read(&p).unwrap();let report=d.space_report(8*1024*1024).unwrap();
+    drop(d);let before=std::fs::read(&p).unwrap();let mut d=RelDb::open_encrypted(&p,b"fixture",None).unwrap();let report=d.space_report(8*1024*1024).unwrap();
     assert_eq!(report.allocated_pages,report.current_reachable_pages+report.fallback_only_pages+report.unreachable_both_pages);
     assert!(report.fallback_only_pages>0&&report.unreachable_both_pages>0);
     assert_eq!(report.unreachable_logical_bytes,report.unreachable_both_pages*4096);
-    assert!(d.space_report(2).is_err());assert_eq!(std::fs::read(&p).unwrap(),before);
-    drop(d);let mut d=RelDb::open_encrypted(&p,b"fixture",None).unwrap();
+    assert!(d.space_report(2).is_err());drop(d);assert_eq!(std::fs::read(&p).unwrap(),before);
+    let mut d=RelDb::open_encrypted(&p,b"fixture",None).unwrap();
     assert_eq!(d.space_report(8*1024*1024).unwrap(),report);assert_eq!(d.check().unwrap(),(2,300));
 }
