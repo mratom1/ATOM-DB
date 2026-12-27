@@ -1,5 +1,5 @@
 """Strict-PQ loopback catalog permissions and metadata paging, no customer data."""
-import argparse, pathlib, sys, tempfile, os, select, subprocess
+import argparse, pathlib, sys, tempfile, os, select, subprocess, time
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'sdk/python'))
 from atomdb import connect_remote, AtomError, Unsigned
@@ -22,7 +22,7 @@ def main():
                 run('openssl','genpkey','-algorithm','ML-DSA-65','-outform','DER','-out',der);run(server,'key-public',der,pub);groups.extend([name,role,acl,auth,pub])
             users=d/'users';run(server,'users-create-rel-key',users,ident,*groups)
             root,rootkey=cert_pair(d,'pq-root','ML-DSA-65');cert,key=cert_pair(d,'pq-server','ML-DSA-65',root,rootkey)
-            proc=subprocess.Popen([str(x) for x in (server,'serve-rel',db,pw,users,cert,key,d/'audit','127.0.0.1:0','--require-owner-keys','--rel-journal','--strict-pq-certs')],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            proc=subprocess.Popen([str(x) for x in (server,'serve-rel',db,pw,users,cert,key,d/'audit','127.0.0.1:0','--require-owner-keys','--rel-journal','--strict-pq-certs','--session-idle-ms','8000')],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             try:
                 if not select.select([proc.stdout],[],[],30)[0]:raise RuntimeError('server timeout')
                 line=proc.stdout.readline()
@@ -36,6 +36,10 @@ def main():
                 with conn('owner') as o:
                     assert set(r[1] for r in o.query('SHOW TABLES LIMIT 20'))=={'shown','secret'}
                     assert o.query('SHOW STATUS')
+                    time.sleep(6)  # survives original five-second I/O timeout
+                    assert o.query('SELECT label FROM shown')==[('visible',)]
+                    time.sleep(9)
+                    denied(lambda:o.query('SELECT label FROM shown'))
                 for role in ('reader','writer'):
                     with conn(role) as r:
                         assert [t[1] for t in r.query('SHOW TABLES LIMIT 1 OFFSET 0')]==['shown']
@@ -59,7 +63,7 @@ def main():
                     assert o.query('SELECT label FROM shown')==[('visible',)]
                     # DDL remains outside this remote protocol surface.
                     denied(lambda:o.execute('DROP TABLE shown RESTRICT'))
-                print('PASS: strict-PQ remote catalog filters ACL before pagination; direct writer CRUD; reader, private metadata, status and DDL denied')
+                print('PASS: strict-PQ remote catalog, bounded idle session, direct writer CRUD; reader, private metadata, status and DDL denied')
             finally:
                 proc.terminate();proc.wait(timeout=15)
     finally:os.umask(old)

@@ -579,3 +579,28 @@ fn actual_tls_json_path_batch_acl_legacy_denial_and_snapshot(){
  assert_eq!(rows,vec![vec![Value::Text("မြန်မာ".into())]]);
  drop(r);drop(w);f.shutdown();
 }
+
+#[test]
+fn interactive_catalog_idle_keeps_acl_and_bounded_shutdown(){
+    let mut f=Fixture::new();
+    let mut reader=f.client("reader",READ);
+    let (st,events)=execute(&mut reader,"SHOW TABLES LIMIT 1 OFFSET 0",&[]);
+    assert_eq!(st,server::OK);
+    let rows:Vec<_>=events.iter().filter(|e|e.kind==remote_sql::ROW).collect();
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0].values[1],Value::Text("public_data".into()));
+    let (st,events)=execute(&mut reader,"SHOW TABLES LIMIT 1 OFFSET 1",&[]);
+    assert_eq!(st,server::OK);
+    assert!(events.iter().all(|e|e.kind!=remote_sql::ROW));
+    denied(&mut reader,"DESCRIBE private_data",&[]);
+    denied(&mut reader,"SHOW STATUS",&[]);
+    assert_eq!(execute(&mut reader,"DESCRIBE public_data",&[]).0,server::OK);
+    // Above the old five-second authenticated read deadline: a human
+    // can inspect/edit SQL without needing to authenticate for every action.
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    assert_eq!(execute(&mut reader,"SELECT word FROM public_data WHERE id=0",&[]).0,server::OK);
+    let start=std::time::Instant::now();
+    f.shutdown(); // active but idle authenticated connection
+    assert!(start.elapsed()<std::time::Duration::from_secs(8),"server shutdown must not wait the full idle period");
+    drop(reader);
+}

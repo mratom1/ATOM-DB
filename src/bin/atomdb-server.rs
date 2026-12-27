@@ -462,7 +462,7 @@ fn main_run(a:&[String])->Result<()>{
             // Local-only default. Explicit non-loopback opt-in requires
             // final --allow-remote argument; no implicit public binding.
             let addr=a.get(8).map(String::as_str).unwrap_or("127.0.0.1:7040").parse::<SocketAddr>().map_err(|_|Error::Invalid("invalid listen address"))?;
-            let mut options=Options::default();let mut db_key=None;let mut rel_journal=false;let mut flags=a.iter().skip(9);
+            let mut options=Options::default();let mut session_idle_timeout=None;let mut db_key=None;let mut rel_journal=false;let mut flags=a.iter().skip(9);
             #[cfg(unix)]
             let mut managed_key=None;
             #[cfg(unix)]
@@ -538,6 +538,7 @@ fn main_run(a:&[String])->Result<()>{
                 },
                 #[cfg(all(unix,feature="server-pq"))]
                 "--data-key-rotation-stdin"=>dek_control=true,
+                "--session-idle-ms"=>session_idle_timeout=Some(Duration::from_millis(flags.next().ok_or(Error::Invalid("missing session idle timeout"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid session idle timeout"))?)),
                 "--query-timeout-ms"=>options.query_timeout=Duration::from_millis(flags.next().ok_or(Error::Invalid("missing query timeout"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query timeout"))?),
                 "--max-query-work"=>options.max_query_work=flags.next().ok_or(Error::Invalid("missing query work budget"))?.parse::<u64>().map_err(|_|Error::Invalid("invalid query work budget"))?,
                 "--db-key-file"=>{
@@ -652,6 +653,7 @@ fn main_run(a:&[String])->Result<()>{
             // Validate account control before announcing listener.
             #[cfg(feature="server-pq")]
             let mut account_handle=if account_control{Some(server.account_reload_handle()?)}else{None};
+            if let Some(timeout)=session_idle_timeout{server.set_relational_idle_timeout(timeout)?;}
             println!("ATOM DB TLS server listening at {} ({}, authentication required)",server.local_addr()?,profile);
             #[cfg(all(unix,feature="server-pq"))]
             if let Some(cp)=activation{println!("AUTH3-ACTIVATION READY epoch={} fingerprint={}",cp.epoch,fingerprint_text(cp.fingerprint));}

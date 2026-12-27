@@ -497,7 +497,7 @@ pub use replica_follow::{ReplicaFollower,ReplicaFollowPolicy,ReplicaFollowStep,R
 struct RawPartition{first:u64,last:u64,binding:Vec<u8>}
 struct State{
     db:Backend,protocol:&'static [u8],auth:AuthState,tls:Arc<TlsConfig>,audit:Audit,
-    rate:Mutex<Rate>,auth_active:Arc<AtomicUsize>,options:Options,
+    rate:Mutex<Rate>,auth_active:Arc<AtomicUsize>,options:Options,session_idle_ms:AtomicUsize,
     raw_partition:Option<RawPartition>,
     #[cfg(all(unix,feature="server-pq"))]
     pull:Option<replica_pull::PullState>,
@@ -562,7 +562,7 @@ impl Server{
         let listener=TcpListener::bind(addr)?;listener.set_nonblocking(true)?;
         let audit=Audit::open(audit_path,options.max_audit_bytes)?;
         let rate=Rate{peers:BTreeMap::new(),window:options.auth_window,limit:options.attempts_per_window};
-        let state=Arc::new(State{db,protocol,auth:AuthState::new(users),tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options,raw_partition,#[cfg(all(unix,feature="server-pq"))]pull:None});
+        let state=Arc::new(State{db,protocol,auth:AuthState::new(users),tls,audit,rate:Mutex::new(rate),auth_active:Arc::new(AtomicUsize::new(0)),options,session_idle_ms:AtomicUsize::new(300_000),raw_partition,#[cfg(all(unix,feature="server-pq"))]pull:None});
         Ok(Self{listener,state,monitor:Monitor{active:Arc::new(AtomicUsize::new(0)),rejected:Arc::new(AtomicUsize::new(0))}})
     }
     pub fn local_addr(&self)->Result<SocketAddr>{Ok(self.listener.local_addr()?)}
@@ -583,6 +583,16 @@ impl Server{
         let result=account_reload::attach_durable(&self.state,dir.as_ref(),management_key,minimum);
         if result.is_err(){self.state.auth.failed_closed.store(true,Ordering::Release);}
         result
+    }
+
+    /// Set the bounded interactive SQL idle wait before serve(). Existing
+    /// Options struct and raw-server network behavior remain compatible.
+    pub fn set_relational_idle_timeout(&mut self,timeout:Duration)->Result<()>{
+        if !matches!(&self.state.db,Backend::Relational(_))||timeout<Duration::from_secs(1)||timeout>Duration::from_secs(300){
+            return Err(Error::Invalid("relational idle timeout outside bounds"));
+        }
+        self.state.session_idle_ms.store(timeout.as_millis() as usize,Ordering::Relaxed);
+        Ok(())
     }
 
     pub fn serve(self,stop:Arc<AtomicBool>)->Result<()>{
@@ -643,10 +653,37 @@ impl Write for DeadlineSocket{
 fn read_frame(r:&mut impl Read,max:usize)->Result<Option<Zeroizing<Vec<u8>>>>{
     let mut h=[0;4];
     if r.read(&mut h[..1])?==0{return Ok(None);}
+    finish_frame(r,h,max)
+}
+fn finish_frame(r:&mut impl Read, mut h:[u8;4], max:usize)->Result<Option<Zeroizing<Vec<u8>>>>{
     r.read_exact(&mut h[1..])?;
     let n=u32::from_be_bytes(h)as usize;
     if n==0||n>max{return Err(Error::Invalid("protocol frame length"));}
     let mut b=Zeroizing::new(vec![0;n]);r.read_exact(&mut b)?;Ok(Some(b))
+}
+/// Authenticated relational sessions may idle while a human edits SQL.
+/// Poll at the existing short network timeout so shutdown remains bounded.
+/// Once the first plaintext frame byte arrives, the rest of the frame still
+/// has the original absolute I/O deadline. No unauthenticated timeout changes.
+fn read_authenticated_frame(
+    stream:&mut StreamOwned<ServerConnection,DeadlineSocket>,max:usize,
+    idle:Duration,stop:&AtomicBool,
+)->Result<Option<Zeroizing<Vec<u8>>>>{
+    let end=Instant::now()+idle;
+    loop{
+        if stop.load(Ordering::Acquire){return Ok(None);}
+        let now=Instant::now();
+        let Some(remaining)=end.checked_duration_since(now).filter(|t|!t.is_zero())else{return Ok(None);};
+        stream.sock.deadline=now+remaining.min(stream.sock.timeout);
+        let mut h=[0;4];
+        match stream.read(&mut h[..1]){
+            Ok(0)=>return Ok(None),
+            Ok(1)=>{stream.sock.reset();return finish_frame(stream,h,max);},
+            Ok(_)=>return Err(Error::Invalid("invalid first frame byte")),
+            Err(e)if matches!(e.kind(),io::ErrorKind::TimedOut|io::ErrorKind::WouldBlock)=>continue,
+            Err(e)=>return Err(e.into()),
+        }
+    }
 }
 fn write_frame(w:&mut impl Write,body:&[u8])->Result<()>{
     let n=u32::try_from(body.len()).map_err(|_|Error::Invalid("protocol frame length"))?;
@@ -736,7 +773,14 @@ impl State{
         loop{
             if stop.load(Ordering::Acquire){break;}
             stream.sock.reset();
-            let b=match read_frame(&mut stream,self.options.max_value_bytes+9){
+            let frame=if matches!(&self.db,Backend::Relational(_)){
+                {
+                    let idle=Duration::from_millis(self.session_idle_ms.load(Ordering::Relaxed) as u64);
+                    let idle=snapshot.as_ref().map_or(idle,|(_,deadline)|idle.min(deadline.saturating_duration_since(Instant::now())));
+                    read_authenticated_frame(&mut stream,self.options.max_value_bytes+9,idle,stop)
+                }
+            }else{read_frame(&mut stream,self.options.max_value_bytes+9)};
+            let b=match frame{
                 Ok(Some(b))=>b,Ok(None)=>break,
                 Err(e)=>{self.audit.log(peer,&name,"frame","malformed")?;return Err(e);}
             };
