@@ -1,0 +1,50 @@
+   Compiling libc v0.2.192
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling subtle v2.6.1
+   Compiling cpufeatures v0.2.17
+   Compiling zeroize v1.8.1
+   Compiling bitflags v2.13.2
+   Compiling generic-array v0.14.7
+   Compiling base64ct v1.8.3
+   Compiling block-buffer v0.10.4
+   Compiling inout v0.1.4
+   Compiling opaque-debug v0.3.1
+   Compiling linux-raw-sys v0.12.1
+   Compiling getrandom v0.2.16
+   Compiling getrandom v0.3.4
+   Compiling rand_core v0.6.4
+   Compiling fastrand v2.5.0
+   Compiling crypto-common v0.1.7
+   Compiling rustix v1.1.7
+   Compiling cipher v0.4.4
+   Compiling digest v0.10.7
+   Compiling universal-hash v0.5.1
+   Compiling blake2 v0.10.6
+   Compiling poly1305 v0.8.0
+   Compiling chacha20 v0.9.1
+   Compiling aead v0.5.2
+   Compiling password-hash v0.5.0
+   Compiling once_cell v1.21.4
+   Compiling chacha20poly1305 v0.10.1
+   Compiling argon2 v0.5.3
+   Compiling tempfile v3.20.0
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/dense-performance-draft)
+warning: function `decode_page` is never used
+   --> src/lib.rs:346:4
+    |
+346 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` on by default
+
+warning: `atomdb` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 34s
+     Running tests/dense.rs (target/release/deps/dense-04c4f466e0d0e800)
+
+running 2 tests
+test dense_encrypted_roundtrip_and_modes ... ok
+test dense_rejects_invalid_rows_and_preserves_existing ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.04s
+

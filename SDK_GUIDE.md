@@ -176,3 +176,37 @@ Developer သည် offline Embedded SDK သို့မဟုတ် remote Serv
 The trusted node-serve-raw CLI and ElectionNetwork.attach_native_raw now attach an encrypted raw-policy replica, automatically apply committed entries, and provide explicit local status/native-check. [Usage](DISTRIBUTED_DETAILS.md#online-native-raw-application-on-the-strict-pq-listener). Local operator reads are not a globally linearizable remote SQL API.
 
 မြန်မာလို — server run နေတုန်း quorum commit ပြီးသည့် raw data ကို native database ထဲ အလိုအလျောက်သွင်းနိုင်သည်။
+
+## မြန်မာဘာသာဖြင့် SDK ရွေးချယ်ခြင်းနှင့် ပေါင်းစည်းသုံးစွဲခြင်း
+
+Native developer kit ကို ဖြည်ပြီး သင့် OS/architecture အတွက် build ထားသော binary ကို ရွေးပါ။ Release checksum နှင့် platform ID စစ်ပြီးမှ သွင်းပါ။ Package registry တွင် အားလုံး production publish ဖြစ်ထားသည်ဟု မယူဆပါနှင့်။ DEVELOPER_QUICKSTART.md တွင် စမ်းပြီးသား exact install commands၊ DEVELOPER_QUICKSTART_MM.md တွင် မြန်မာလမ်းညွှန်ရှိပါသည်။
+
+### Rust နှင့် CLI
+Rust app မှ native `Db` ကို raw key/value၊ `RelDb` ကို typed relational table များအတွက် ဖွင့်ပါ။ Transaction ဖွင့်ပြီး insert/update/delete လုပ်၍ commit လုပ်မှ durable result ရရှိသည်။ Error ဖြစ်လျှင် commit မလုပ်ပါနှင့်။ Encrypted API မှ password/optional key file ပေးနိုင်သည်။ CLI command ကို help ဖြင့်စစ်ပြီး အထက်ပါ actual examples ကို သုံးပါ။ Database file တစ်ခုကို တစ်ပြိုင်နက် writable handles အများကြီးဖွင့်မည့်အစား supported shared transaction API သုံးပါ။
+
+### C/C++ နှင့် language wrappers
+`include/atomdb.h` တွင် handle၊ return status၊ typed values နှင့် callback/lifetime စည်းမျဉ်းများရှိသည်။ C/C++ မှ native shared/static library ကို architecture ကိုက်ညီအောင် link လုပ်ပါ။ Handle ပိတ်ခြင်း၊ error code စစ်ခြင်းနှင့် buffer ownership အတိုင်း free လုပ်ခြင်း အရေးကြီးသည်။ ABI capability မေးပြီးမှ UUID၊ DECIMAL၊ temporal၊ JSON အစရှိသည့် extended types သုံးပါ။ မထောက်ပံ့သော type ကို string/float အဖြစ် မသိမသာ ပြောင်းမသုံးပါနှင့်။
+
+### Flutter/Dart
+Dart FFI အသုံးပြုသော local package နှင့် OS အလိုက် native library လိုသည်။ Windows တွင် DLL၊ Linux/macOS native library format၊ Android အတွက် ABI ကိုက်ညီသည့် .so ကို package ထဲ သွင်းရသည်။ UI main isolate ကို block မဖြစ်စေရန် ကြီးမားသော work ကို isolate သို့ရွှေ့၍ bounded results ပြပါ။ Flutter Android/macOS/iOS အပြည့်အစုံ runtime verification မပြီးသေးပါ။
+
+### Android Kotlin / Java
+JNI adapter နှင့် Java API wrapper သည် native library ကိုခေါ်သည်။ Java Linux JVM actual smoke ကို စမ်းထားသည်။ Android အတွက် arm64-v8a/x86_64 binary နှင့် supported Android API ချိန်ကိုက်ရန်လိုသည်။ App private storage တွင် database ကိုထား၊ app မှ permission မလိုအပ်သော path သုံးပါ။ Actual ARM64 physical Android runtime၊ AAR distribution နှင့် latest JNI platform verification မပြီးသေးပါ။
+
+### Python
+Local wheel ကို သတ်မှတ် platform မှ install လုပ်ပြီး connect/open လုပ်ကာ SQL ကို parameterized values ပေးပါ။ Encrypted local database သည် internet မလိုဘဲ run နိုင်သည်။ Remote mode မှာ user ၏ own endpoint၊ trusted CA/pin/key file နှင့် account credentials ရှိရမည်။ Python native wheel install၊ embedded နှင့် strict TLS remote smoke ကို Linux မှာ စမ်းထားသည်။
+
+### Go
+Go cgo module မှ native library/headers ကို architecture အလိုက် ချိတ်ပေးရသည်။ Local handle lifetime ကို ထိန်း၍ transaction နှင့် streaming API သုံးပါ။ Native library မရှိခြင်းကို SQLite fallback မသုံးပါ။ Linux embedded/remote smoke ကို verification report ထဲ ကြည့်ပါ။
+
+### JavaScript / TypeScript
+Node N-API local package သည် native binary လိုသည်။ Browser သို့ တန်းယူ၍ အပြည့်အဝအလုပ်လုပ်မည် မဟုတ်ပါ။ Node backend မှ local file သို့မဟုတ် ATOM DB server ကို ချိတ်နိုင်သည်။ Web frontend တွင် backend API ကို သုံးပြီး DB credential/private key ကို client JS ထဲ မထည့်ပါနှင့်။ WASM native storage API အပြည့်အစုံကို မစမ်းရသေးပါ။
+
+### C#/.NET
+Linux RID native binary ပါသော local NuGet package ကို developer kit မှ စမ်းသုံးနိုင်သည်။ Handle disposal၊ typed parameter နှင့် streaming result ကို ပါဝင်သော sample အတိုင်း စီမံပါ။ Windows/macOS RID production packages နှင့် extended types အားလုံး runtime gate လိုသေးပါသည်။
+
+### Server SDK နှင့် permission
+Remote client က TLS CA/hostname/pin၊ account proof ကို သက်ဆိုင်ရာ developer ပိုင် server နှင့် တိုက်ရိုက်အတည်ပြုသည်။ Password/private key ကို query string၊ browser JavaScript၊ GitHub source တွင် မထည့်ပါနှင့်။ Read-only account ကို user-facing read workload အတွက် သီးသန့်သုံးပါ။ Write ခွင့်ရှိသူများကိုသာ writer role ပေးပါ။ Permission သည် public key ကပ်ထားရုံဖြင့် မပြီးဘဲ server authentication နှင့် ACL အရ စစ်သည်။ Network က ပြတ်သွားသော write ကို အောင်/မအောင် မသေချာလျှင် server state ကို စစ်ပြီးမှ retry လုပ်ပါ။
+
+### Offline application
+Embedded mode ကိုရွေးပါက user data အားလုံးကို device ပိုင်ရှင်၏ local .atomdb တွင် ထိန်းနိုင်သည်။ ATOM ပိုင် server သို့ account သွင်းရန်၊ data transfer လုပ်ရန် မလိုပါ။ Backup/export လုပ်လိုမှ အလိုအလျောက်မဟုတ်ဘဲ app/owner policy အတိုင်း ပြုလုပ်ပါ။ Data migration မတိုင်မီ original database backup၊ row count နှင့် type checks အရင်လုပ်ပါ။

@@ -82,3 +82,22 @@ See [distributed details](DISTRIBUTED_DETAILS.md#authenticated-raw-batch-members
 ## မြန်မာလို အနှစ်ချုပ်
 
 .atomdb သည် ကိုယ်ပိုင် binary file format ဖြစ်သည်။ v1 raw၊ v2 relational နှင့် quorum-proven raw application အတွက် သီးခြား encrypted v3 ရှိသည်။ Checked 64-bit record/page ID နှင့် offset အသုံးပြု၍ data page ရေးပြီး sync ဖြစ်မှ alternate header publish လုပ်သည်။ Encrypted mode တွင် page/header authentication ပါသည်။ Mode မကိုက်သော API မှ ဖိုင်ကို ပြင်ခွင့်မပေးပါ။
+
+## မြန်မာဘာသာဖြင့် native file format အသေးစိတ်
+
+ATOM DB သည် SQLite သို့မဟုတ် အခြား engine ၏ database file မဟုတ်ပါ။ `.atomdb` ဖိုင်၏ header မှ format version၊ page size၊ root page ID၊ committed generation နှင့် record count တို့ကို စစ်ဆေးပြီး မူရင်း native B+ tree ကို တိုက်ရိုက်ဖတ်သည်။ Page size 4၊ 8၊ 16၊ 32၊ 64 KiB ရွေးနိုင်သည်။ Value သေးလျှင် slotted leaf ထဲသိမ်းပြီး ကြီးလျှင် overflow page အစဉ်လိုက် ချိတ်သိမ်းသည်။ Page ID၊ offset နှင့် row count ကို 64-bit checked arithmetic အသုံးပြုသည်။ Tree node မမှန်ခြင်း၊ pointer လွန်ခြင်း၊ size/CRC မမှန်ခြင်းကို reject လုပ်ခြင်းဖြင့် malformed file ကြောင့် engine မတော်တဆ မှားဖတ်ခြင်း ကာကွယ်သည်။ CRC ကို encryption authentication ဟု မယူဆပါနှင့်။
+
+- **Format v1 (raw):** u64 primary key နှင့် variable value bytes သို့မဟုတ် blob ကို တိုက်ရိုက်သိမ်းနိုင်သည်။ `.atomrows` stream သည် transferable raw record export ဖြစ်၍ encrypted database ဖိုင်နှင့် တူညီခြင်းမဟုတ်ပါ။
+- **Format v2 (relational):** Catalog metadata မှ table ID၊ column type၊ constraint/index descriptors နှင့် table root တို့ကို သီးခြားစီ ထိန်းထားသည်။ Primary records နှင့် secondary B+ / hash posting structures တို့ တစ်ခုတည်းသော commit generation အဖြစ် publish ဖြစ်သည်။ Catalog descriptor version အသစ်ကို အဟောင်း engine မသိလျှင် safely reject ဖြစ်ရမည်။ Unsupported engine ဖြင့် write မလုပ်ပါနှင့်။
+- **Encrypted backing ATOMENC1:** Logical page များအား external authenticated physical frames အဖြစ် သိမ်းပြီး password/optional key file မှ derived key၊ random nonce နှင့် address/identity AAD ကို သုံးသည်။ File size သည် framing ကြောင့် logical bytes ထက် အနည်းငယ်ပိုနိုင်သည်။
+- **ATOMENC2:** Wrapped data key ကို credential rotation/rekey scope တွင် သုံးသည်။ External manager/checkpoint/backup policy ကို SECURITY_DETAILS.md အတိုင်း ထိန်းပါ။
+- **Format v3 (quorum-applied raw):** Fixed membership quorum proof အရ raw batch ကို native root သို့ apply လုပ်သည့် marker ပါသော dedicated mode ဖြစ်သည်။ Native raw v1 သို့မဟုတ် relational v2 ဖြင့် ordinary write မလုပ်နိုင်စေရန် mode ခွဲထားသည်။ Replicated log နှင့် native data file သည် သီးခြား encrypted files ဖြစ်သည်။
+- **Compatibility:** Versioned format တစ်ခုကို သက်ဆိုင်ရာ SDK/engine ဖြင့်သာ ဖွင့်ပါ။ Migration၊ rekey၊ restore၊ compaction တို့အတွက် new destination file ထုတ်ပြီး exact verification ပြုလုပ်ပါ။ Original ဖိုင်ကို ပြင်မီ backup သိမ်းပါ။
+
+## Dedicated encrypted native dense mode4
+
+Specialized immutable fixed-width contiguous-key snapshots. Native header version 4 and authenticated envelope mode 4 distinguish it from ordinary mode1/raw, mode2/relational and mode3/quorum. Older readers and ordinary raw/relational opens reject mode4.
+
+In dense leaf page type 4, after normal page CRC and type/reserved bytes, offset 8 contains u32 count, offset 12 contains u32 width, offset 16 contains u64 base key; packed values begin at offset 24, no per-row slot or redundant key. Key of row i is base+i with checked arithmetic. Width 1..512 bytes, count bounded by page size, canonical zero padding; standard B+ interior pages use full u64 separators. Empty and high-u64 datasets tested, no overflow. Native encrypted backing uses existing authenticated random-access frames and durable alternate root publication. Point lookup uses inner search and direct packed leaf offset; streaming verification checks exact key continuity and width across leaves. Arbitrary insert/update/delete/SQL not offered in this checkpoint. See `src/dense.rs` and `examples/dense_bench.rs`.
+
+မြန်မာလို — Record တစ်ခုချင်းစီ၏ key နှင့် slot metadata ကို မထပ်သိမ်းဘဲ base ID + row offset နဲ့ တွက်နိုင်သဖြင့် အရွယ်အစား 75% ခန့်သက်သာသည့် 8-byte synthetic workload ကို စမ်းခဲ့သည်။ Data value ကိုတော့ အပြည့်အဝ သိမ်းထားသည်။ Width တူညီမှု၊ ID အစဉ်နှင့် overflow ကို စစ်ဆေး၍ native encrypted page ထဲ pack လုပ်သည်။ Ordinary raw/relational SDK ဖြင့် ဖွင့်မရစေရန် mode ခွဲထားသည်။ စမ်းသပ်မှု သီးသန့် scope ကို BENCHMARKS.md တွင် ကြည့်ပါ။

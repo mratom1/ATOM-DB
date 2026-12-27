@@ -952,3 +952,9 @@ CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 cargo run 
 ## မြန်မာလို အနှစ်ချုပ်
 
 Native storage၊ SQL၊ type/constraint၊ index၊ transaction/savepoint၊ corruption နှင့် benchmark အစမ်းရလဒ်များကို သက်ဆိုင်ရာအပိုင်းတွင် မူရင်း command နှင့်တကွ ကြည့်နိုင်သည်။ Dataset၊ hardware နှင့် workload ကို တွဲဖတ်ပါ။
+
+## Dense encrypted immutable native mode4 — actual 1B scope
+
+Focused release `cargo test --release --locked --test dense -- --test-threads=1` passed 2/0. Tests verify 100,003 exact 8-byte values with high u64 endpoint, range and point reads, mode separation, wrong password, tamper detection, hole/invalid width rejection and no overwrite. See `qa_reports/dense-focused-20261226.txt`. The independent 1B benchmark used actual source `examples/dense_bench.rs`, 1B contiguous keys/8-byte stored values on the encrypted native backing; 1B exact after reopen, 99.151913 s durable build, 58.879535 s full value verification, 8,009,924,040 physical bytes, 66,824 KiB peak RSS. Original logs and host measurements in `benchmarks/dense-linux-20261226.json`, companion logs and BENCHMARKS.md. No mutable SQL or distributed billion-record claim. The immutable mode has no UPDATE/DELETE/SQL interface.
+
+မြန်မာလို — u64 အဆုံးသတ်တန်ဖိုးအထိ record အတိအကျဖတ်နိုင်ခြင်း၊ encrypted page မှားထားသည်ကို သိနိုင်ခြင်း၊ wrong password နှင့် wrong format ဖွင့်ခြင်းကို ပယ်ခြင်း၊ ဖိုင်ရှိပြီးသားကို overwrite မလုပ်ခြင်း စမ်းသပ်အောင်မြင်ခဲ့သည်။ Cloud ပေါ်တွင် 1 ဘီလီယံ record ကို အမှန်တကယ် ရေးသွင်းပြီး ပြန်ဖွင့်၍ key/value အားလုံးတစ်လုံးချင်း စစ်ခဲ့သည်။ အသေးစိတ် latency/အရွယ်/RAM နှင့် reproducible command ကို BENCHMARKS.md တွင် ဖော်ပြထားသည်။

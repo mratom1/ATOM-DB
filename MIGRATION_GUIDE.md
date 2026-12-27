@@ -32,3 +32,19 @@ Support richer SQLite schema mapping through explicit migration reports before c
 ## မြန်မာလို အနှစ်ချုပ်
 
 အခြား database မှ ပြောင်းရွှေ့မီ မူရင်းကို backup ယူထားပါ။ Export/import သို့မဟုတ် ထောက်ပံ့ထားသော migration tool ဖြင့် ATOM DB ဖိုင်အသစ်ထဲ ထည့်ပြီး row count၊ Unicode၊ type၊ key နှင့် constraints ကို ပြန်စစ်ပါ။ အောင်ပြီးမှ app connection ပြောင်းပါ။ SQLite migration အချို့ ရှိသော်လည်း MySQL၊ PostgreSQL၊ MongoDB၊ Parquet အပြည့်အစုံကို မပြီးသေးပါ။
+
+## မြန်မာဘာသာဖြင့် လက်တွေ့ migration အသေးစိတ်
+
+SQLite ပြောင်းမည့်အခါ source schema ကို `--plan` ဖြင့် read-only စစ်ပါ။ SQLite table/column အမည်၊ primary id၊ type၊ NULL/NOT NULL နှင့် index များ အားလုံး supported subset ထဲဝင်မှ ဆက်ပါ။ Plan အောင်ခြင်းသည် data အားလုံးမှန်သည်ဟု မဆိုပါ။ Source ဖွင့်နေစဉ် SQLite ၏ snapshot API မှ stable snapshot ယူရသည်။ Live file ကို WAL မပါဘဲ ကူးယူခြင်း မပြုပါနှင့်။
+
+```sh
+cargo build --release --locked --lib
+python tools/migration/sqlite_to_atomdb.py source.sqlite --plan
+python tools/migration/sqlite_to_atomdb.py source.sqlite migrated.atomdb --library target/release/libatomdb.so
+```
+
+Tool သည် source ကို read-only ဖွင့်၍ typed parameter ဖြင့် bounded batches ထည့်သည်။ Unicode၊ ID နှင့် column values အားလုံးကို မူရင်းနှင့် တိုက်စစ်ပြီး database ကို ပိတ်ဖွင့်သည့်အခါလည်း exact results စစ်သည်။ Malformed/unsupported schema or rows တွေ့လျှင် destination publish မလုပ်ပါ။ Source ကို မပြောင်းဖျက်ပါ။ Password နှင့် optional external key file ပေး၍ encrypted storage ဖန်တီးနိုင်သည်။ Unsupported schema (complex primary key၊ generated columns၊ triggers၊ views၊ composite/partial indexes စသည်) ကို တိတ်တဆိတ် အချက်အလက်ဖြုတ်ပြီး import မလုပ်ပါ။
+
+CSV/JSONL အတွက် typed schema JSON ကို အရင်သတ်မှတ်ပါ။ UTF-8 strings၊ integer/unsigned၊ finite REAL၊ BOOLEAN၊ BLOB နှင့် NULL mapping များကို tools/migration/README.md ရှိ contract အတိုင်း ပြုလုပ်ရမည်။ CLI ထဲတွင် `records.py import jsonl SOURCE NEW.atomdb --schema SCHEMA.json` သို့ `import csv` သုံးနိုင်သည်။ `export` လုပ်ရာတွင် plaintext ဖြစ်မည့် output ကို explicit `--allow-plaintext-export` ဖြင့် ခွင့်ပြုရသည်။ Destination မူရင်းရှိပြီးသားဆို overwrite မလုပ်ပါ။ DECIMAL/UUID/JSON/DATE စသည့် extended types မပါသေးပါ။ Streaming ဖြင့် row-by-row တိုက်စစ်ပေးသော်လည်း multiple-table/FK mapping၊ direct MySQL/PostgreSQL/MongoDB connectors နှင့် Parquet မပြည့်စုံသေးပါ။
+
+Migration အပြီး Developer ကိုယ်တိုင် app connection၊ backup/restore၊ actual CRUD၊ Unicode၊ existing queries နှင့် constraints verification လုပ်ပြီးမှ cutover လုပ်ပါ။ Database server name ပြောင်းရုံဖြင့် SQL dialect အားလုံး အလိုအလျောက်အဆင်ပြေမည် မဟုတ်ပါ။ Original source ကို verified backup နဲ့ ဆက်သိမ်းထားသင့်သည်။

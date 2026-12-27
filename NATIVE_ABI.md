@@ -22,14 +22,7 @@ Distribute the exact target binary and `include/atomdb.h` together:
 
 This is a packaging layout, not a claim that every binary has been built or
 runtime validated. See TEST_REPORT_SDK.md for exact evidence. Do not mix
-architecture artifacts or device/simulator binaries. The Android file is a
-native library, not a Java JNI wrapper or AAR. Flutter can access the C ABI
-with dart:ffi; no tested Dart wrapper is included yet. iOS integrate the
-static library and header via native build tooling; XCFramework packaging,
-Swift/Objective-C, JNI and Kotlin wrappers remain future work. There is no
-network/remote ABI, no open multi-call native transaction API, and no WebAssembly
-claim. Raw calls perform the existing per-operation durable transaction;
-SQL supports one atomic script or one typed bound statement.
+architecture artifacts or device/simulator binaries. The Android file listed is a native library, not a complete released AAR. Dart FFI and Java JNI wrappers now exist and were executed on Linux; Dart also has earlier Windows evidence. Python, Go, Node, and C# embedded and strict TLS remote examples were executed on Linux. Native remote ABI extensions and explicit remote SQL batches are available; see SDK_GUIDE.md and TEST_REPORT_SDK.md for precise scope. Interactive multi-call native transactions, latest complete Android/iOS/macOS runtime, XCFramework and WebAssembly remain unverified. Raw calls perform the existing per-operation durable transaction; SQL supports atomic script, typed bound statement and scoped remote batch.
 
 Build native platform: `cargo build --release --locked` with Rust >=1.90.
 For Android use NDK clang linker for target/API level and `rustup target add`
@@ -98,7 +91,7 @@ Dart/FFI, Python ctypes, C#, Go/cgo, JNI and Node-API can bind this contract.
 Native wrappers must map pointer-sized size_t, uint64_t, struct alignment,
 callback lifetimes and exact unsigned values; JavaScript Number/Dart signed
 int or Java long cannot represent full u64 unsigned arithmetic without explicit
-conversion. No official production wrapper yet. Android and iOS app storage
+conversion. The shipped development wrappers described in SDK_GUIDE.md are not production-certified. Android and iOS app storage
 permissions and file path resolution remain caller responsibilities.
 
 Security boundaries and threat model inherited from SECURITY.md; ABI does not

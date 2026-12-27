@@ -63,7 +63,7 @@ mod platform{
     #[cfg(feature="server-pq")]
     fn serve(a:&[String])->Result<()>{
         use std::{io::{BufRead,self},sync::{Arc,atomic::{AtomicBool,Ordering}},thread,time::Duration};
-        let raw=a[1]=="node-serve-raw";let expected=if raw{22}else{19};
+        let raw=matches!(a[1].as_str(),"node-serve-raw"|"node-serve-raw-auto");let automatic=matches!(a[1].as_str(),"node-serve-auto"|"node-serve-raw-auto");let expected=if raw{22}else{19};
         if a.len()!=expected&&a.len()!=expected+1{return Err(invalid("node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS; node-serve-raw additionally DB PASSWORD_FILE KEY_FILE_OR_NONE; optional --allow-remote"));}
         let allow=a.get(expected).is_some_and(|v|v=="--allow-remote");
         if a.len()==expected+1&&!allow{return Err(invalid("unknown election listener option"));}
@@ -76,6 +76,8 @@ mod platform{
         }
         let control=network.control();let addr=network.local_addr()?;
         let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();
+        let auto=if automatic{Some(Arc::new(atomdb::server::AutoElection::new(control.clone(),atomdb::server::AutoConfig::default())?))}else{None};
+        let auto_worker=auto.as_ref().map(|auto|{let auto=auto.clone();let flag=stop.clone();thread::spawn(move||auto.run(flag))});
         let worker=thread::spawn(move||network.serve(flag));
         println!("election_listener_ready=true addr={addr}");io::stdout().flush()?;
         let result=(||->Result<()>{
@@ -86,7 +88,7 @@ mod platform{
                 if n>8192||line.last()!=Some(&b'\n'){return Err(invalid("bounded election control line"));}
                 line.pop();if line.last()==Some(&b'\r'){line.pop();}
                 let cmd=std::str::from_utf8(&line).map_err(|_|invalid("election control UTF8"))?;
-                if worker.is_finished(){return Err(invalid("election network worker stopped"));}
+                if worker.is_finished()||auto_worker.as_ref().is_some_and(|w|w.is_finished()){return Err(invalid("election network/automatic worker stopped"));}
                 if cmd=="stop"{break;}
                 if cmd=="status"{
                     let (state,native)=control.state_with_native()?;
@@ -118,6 +120,22 @@ mod platform{
                         println!("election_campaign term={} votes={} unavailable={} denied={} superseded={} certified={}",report.term,report.votes,report.unavailable,report.denied,report.superseded,certified);Ok(())
                     })();
                     if let Err(e)=attempt{println!("election_control_error {e}");}
+                }else if cmd=="auto-status"{
+                    if let Some(auto)=auto.as_ref(){
+                        let s=auto.status()?;
+                        println!("auto_status term={} leader={} ready={} contacting_majority={}",s.term,s.leader.map(|id|text_hex(&id)).unwrap_or_else(||"none".into()),s.ready,s.contacting_majority);
+                    }else{println!("election_control_error automatic election disabled");}
+                }else if cmd=="heartbeat-status"{
+                    if let Some(h)=control.heartbeat_hint()?{println!("heartbeat_status term={} leader={} sequence={} age_ms={}",h.term,text_hex(&h.leader),h.sequence,h.age_ms);}
+                    else{println!("heartbeat_status none=true");}
+                }else if cmd.starts_with("heartbeat\t"){
+                    let attempt=(||->Result<()>{
+                        let fields:Vec<_>=cmd.split('\t').collect();
+                        let ["heartbeat",cert,sequence]=fields.as_slice()else{return Err(invalid("heartbeat requires CERT_FILE and SEQUENCE"));};
+                        let report=control.heartbeat_once(&read(cert,e::MAX_CERTIFICATE_BYTES,false)?,number(sequence)?)?;
+                        println!("heartbeat_result term={} sequence={} acknowledged={} unavailable={} majority={} superseded={}",report.term,report.sequence,report.acknowledged,report.unavailable,report.majority,report.superseded);Ok(())
+                    })();
+                    if let Err(error)=attempt{println!("election_control_error {error}");}
                 }else if cmd.starts_with("catchup\t"){
                     let attempt=(||->Result<()>{
                         let fields:Vec<_>=cmd.split('\t').collect();
@@ -128,7 +146,7 @@ mod platform{
                         Ok(())
                     })();
                     if let Err(error)=attempt{println!("election_control_error {error}");}
-                }else if cmd.starts_with("replicate\t")||cmd.starts_with("replicate-resume\t"){
+                }else if cmd.starts_with("replicate\t")||cmd.starts_with("replicate-resume\t")||cmd.starts_with("resolve-inherited\t")||cmd.starts_with("auto-replicate\t"){
                     let attempt=(||->Result<()>{
                         let fields:Vec<_>=cmd.split('\t').collect();
                         let report=match fields.as_slice(){
@@ -138,6 +156,8 @@ mod platform{
                                 control.replicate(&election,&bytes)?
                             }
                             ["replicate-resume",index]=>control.resume_replication(number(index)?)?,
+                            ["resolve-inherited",cert]=>control.resolve_inherited(&read(cert,e::MAX_CERTIFICATE_BYTES,false)?)?,
+                            ["auto-replicate",payload]=>auto.as_ref().ok_or(invalid("automatic election disabled"))?.replicate(&Zeroizing::new(read(payload,e::MAX_LOG_PAYLOAD,false)?))?,
                             _=>return Err(invalid("replicate requires CERT and PAYLOAD_FILE or exact resume index")),
                         };
                         let native=control.native_status()?;
@@ -155,7 +175,8 @@ mod platform{
             Ok(())
         })();
         stop.store(true,Ordering::Release);let joined=worker.join().map_err(|_|Error::Poisoned)?;
-        result?;joined
+        let automatic=if let Some(w)=auto_worker{w.join().map_err(|_|Error::Poisoned)?}else{Ok(())};
+        result?;joined?;automatic
     }
     pub fn run(a:&[String])->Result<()>{
         match arg(a,1)?{
@@ -245,7 +266,7 @@ mod platform{
                 write_out(&output[0],&n.state()?.checkpoint.to_bytes())?;report(&n)?;
             }
             #[cfg(feature="server-pq")]
-            "node-serve"|"node-serve-raw"=>serve(a)?,
+            "node-serve"|"node-serve-raw"|"node-serve-auto"|"node-serve-raw-auto"=>serve(a)?,
             #[cfg(feature="server-pq")]
             "network-request"=>{
                 if a.len()!=13{return Err(invalid("network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS"));}
@@ -269,7 +290,7 @@ mod platform{
                 let m=membership(a)?;let r=e::verify_certificate(&m,&read(arg(a,7)?,e::MAX_CERTIFICATE_BYTES,false)?)?;
                 println!("historical_election_certificate=true term={} candidate={} request_digest={}",r.term,text_hex(&r.candidate),text_hex(&r.request_digest()));
             }
-            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\nnode-log-enable COMMON OLD_FLOOR NEW_FLOOR (empty genesis only; no native DB apply)\nnode-log-check COMMON OLD_FLOOR INDEX EXPECTED_FILE\nnode-raw-create COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE PAGE_SIZE\nnode-raw-apply COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE MAX_ENTRIES\nnode-raw-check COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE KEY EXPECTED_FILE_OR_ABSENT\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nserver-pq only: node-serve-raw same arguments plus DB PASSWORD_FILE KEY_FILE_OR_NONE before optional --allow-remote.\nTrusted stdin: status, native-check<TAB>KEY<TAB>EXPECTED_FILE_OR_ABSENT, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, replicate<TAB>CERT_FILE<TAB>PAYLOAD_FILE, replicate-resume<TAB>INDEX, catchup<TAB>PEER_HEX<TAB>START_INDEX<TAB>MAX_COUNT, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
+            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\nnode-log-enable COMMON OLD_FLOOR NEW_FLOOR (empty genesis only; no native DB apply)\nnode-log-check COMMON OLD_FLOOR INDEX EXPECTED_FILE\nnode-raw-create COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE PAGE_SIZE\nnode-raw-apply COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE MAX_ENTRIES\nnode-raw-check COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE KEY EXPECTED_FILE_OR_ABSENT\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nserver-pq only: node-serve-raw same arguments plus DB PASSWORD_FILE KEY_FILE_OR_NONE before optional --allow-remote. Add -auto to opt into supervised automatic election/contact.\nTrusted stdin: status, auto-status, auto-replicate<TAB>PAYLOAD_FILE, native-check<TAB>KEY<TAB>EXPECTED_FILE_OR_ABSENT, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, replicate<TAB>CERT_FILE<TAB>PAYLOAD_FILE, replicate-resume<TAB>INDEX, resolve-inherited<TAB>CERT_FILE, heartbeat<TAB>CERT_FILE<TAB>SEQUENCE, heartbeat-status, catchup<TAB>PEER_HEX<TAB>START_INDEX<TAB>MAX_COUNT, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
             _=>return Err(invalid("unknown election command"))
         }
         Ok(())

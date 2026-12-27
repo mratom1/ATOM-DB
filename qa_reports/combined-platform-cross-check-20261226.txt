@@ -1,0 +1,63 @@
+=== x86_64-pc-windows-msvc ===
+target=x86_64-pc-windows-msvc exit=0
+346 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` on by default
+
+warning: `atomdb` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 49.71s
+=== aarch64-linux-android ===
+target=aarch64-linux-android exit=0
+346 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` on by default
+
+warning: `atomdb` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 50.72s
+=== x86_64-linux-android ===
+target=x86_64-linux-android exit=0
+346 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` on by default
+
+warning: `atomdb` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 31.98s
+=== aarch64-apple-darwin ===
+target=aarch64-apple-darwin exit=0
+346 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` on by default
+
+warning: `atomdb` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 18.98s
+=== aarch64-apple-ios ===
+target=aarch64-apple-ios exit=0
+346 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` on by default
+
+warning: `atomdb` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 15.33s
+=== aarch64-apple-ios-sim ===
+target=aarch64-apple-ios-sim exit=0
+346 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` on by default
+
+warning: `atomdb` (lib) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 16.82s
+=== wasm32-unknown-unknown ===
+target=wasm32-unknown-unknown exit=101
+    |         ^^^ use of unresolved module or unlinked crate `imp`
+    |
+    = help: if you wanted to use a crate named `imp`, use `cargo add imp` to add it to your `Cargo.toml`
+
+For more information about this error, try `rustc --explain E0433`.
+error: could not compile `getrandom` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...

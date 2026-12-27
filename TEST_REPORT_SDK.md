@@ -264,3 +264,26 @@ Exact frozen native source archive SHA-256 8cf8f5e0341a985a090fb22e8e594f11a2cc3
 ## မြန်မာလို အနှစ်ချုပ်
 
 SDK/platform ရလဒ်များကို အမှန်တကယ် run ခဲ့သော OS၊ native library၊ CLI နှင့် app အလိုက် ခွဲထားသည်။ Compile အောင်ခြင်းနှင့် real device runtime အောင်ခြင်း မတူပါ။ မိမိ platform နှင့် binary ကိုက်ညီမှုကို စစ်ပါ။
+
+## Current-source cross-target embedded Rust checks — 2026-12-26
+
+Executed `cargo check --release --locked --no-default-features --lib --target TARGET` using Rust 1.90, actual installed target standard libraries, same cumulative inherited/covered/heartbeat/auto-election + dense native candidate (not later draft source). Cross-check is type/cfg/dependency verification, **not** final linked SDK binaries, package validation or device runtime.
+
+| Target | Actual result |
+|---|---|
+| x86_64-pc-windows-msvc | PASS |
+| aarch64-linux-android | PASS |
+| x86_64-linux-android | PASS |
+| aarch64-apple-darwin | PASS |
+| aarch64-apple-ios | PASS |
+| aarch64-apple-ios-sim | PASS |
+| wasm32-unknown-unknown | FAIL: getrandom unsupported target configuration (no browser storage/runtime claim) |
+
+Exact exit codes and compiler output: `qa_reports/combined-platform-cross-check-20261226.txt`. This extends compile evidence without changing previous verified Windows and Android runtime claims, and does not certify Apple runtime. Windows MSVC linker/SDK, Android NDK/device/emulator, Xcode SDK and Apple runtime must still be validated independently.
+
+### မြန်မာလို OS နှင့် SDK စမ်းသပ်မှု
+Cloud တွင် target standard library များကို အမှန်တကယ် download/install လုပ်ပြီး Windows x64 MSVC၊ Android ARM64/x86_64၊ macOS ARM64၊ iOS device/simulator ARM64 အတွက် independent embedded Rust library ကို compiler အဆင့် type/cfg/dependency check လုပ်ခဲ့သည်။ Target ခြောက်ခုစလုံး exit 0 ဖြစ်သည်။ ဒီစမ်းသပ်မှုသည် binary link လုပ်ခြင်း၊ Windows installer/APK/XCFramework package ထုတ်ခြင်း၊ device ပေါ် runtime စမ်းခြင်း မဟုတ်ပါ။ Browser wasm32-unknown-unknown မှာ random source dependency မထောက်ပံ့သေးသော error ဖြစ်သည်။ Locking၊ encryption randomness နှင့် file-system semantics ကို လုံခြုံစွာ ထိန်းနိုင်သည့် WASM/WASI integration သီးခြားလိုပါသည်။
+
+WASI preview1 continuation: actual `cargo check --release --locked --no-default-features --lib --target wasm32-wasip1` and `cargo build --release --locked --no-default-features --bin atomdb --target wasm32-wasip1` both passed. The linked .wasm CLI ran under Node v24 WASI and printed help. Actual database create failed closed with “operation not supported on this platform”; no file-lock bypass and no successful database runtime claimed. Logs `qa_reports/wasi-cross-check-20261226.txt`, `wasi-build-20261226.txt`, `wasi-runtime-20261226.txt`. WASI host locking/durability integration is a genuine blocker, distinct from browser WASM.
+
+မြန်မာလို — wasm32-wasip1 format .wasm အဖြစ် CLI ကို တကယ် compile/link လုပ်နိုင်ပြီး Node WASI တွင် help အမှန်ပေါ်ခဲ့သည်။ သို့သော် actual database create တွင် platform မှ operation မထောက်ပံ့သော error ပြန်လာ၍ လုံခြုံရေး file-lock ကို ဖြုတ်မထားပါ။ WASI runtime DB အောင်သည်ဟု မဆိုနိုင်သေးပါ။ Browser WASM နှင့် WASI target သီးခြားဖြစ်သည်။

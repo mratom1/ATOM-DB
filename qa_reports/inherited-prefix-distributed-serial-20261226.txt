@@ -1,0 +1,11 @@
+    Finished `release` profile [optimized] target(s) in 0.95s
+     Running tests/distributed.rs (target/release/deps/distributed-2f56ae88089752d5)
+
+running 4 tests
+test complete_unsigned_domain_sorted_lookup_and_transaction_scope ... ok
+test malformed_map_rejects_gaps_overlap_duplicate_identity_endpoint_and_replication ... ok
+test real_nodes::strict_identity_auth_acl_and_unavailable_shard_never_fall_back ... ok
+test real_nodes::three_native_tls_nodes_exact_routing_bounded_cache_and_reopened_data ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.21s
+

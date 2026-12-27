@@ -1,0 +1,14 @@
+(node:7) ExperimentalWarning: WASI is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+ATOM DB 0.4.0 (experimental)
+Optional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...
+With encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE
+Unix managed journaled DEK rotation: managed-key-generate NEW_KEY_FILE (no encrypted prefix); managed-rel-create DIR MANAGEMENT_KEY_FILE [PAGE_SIZE]; managed-rel-import SOURCE MANAGEMENT_KEY_FILE NEW_DIR NEW_PASSWORD_FILE [NEW_KEY_FILE]; managed-rel-status/check DIR MANAGEMENT_KEY_FILE; managed-rel-checkpoint DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; managed-rel-verify-checkpoint DIR MANAGEMENT_KEY_FILE TRUSTED_MINIMUM_FILE; managed-rel-sql DIR MANAGEMENT_KEY_FILE SQL; managed-rel-rekey DIR MANAGEMENT_KEY_FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]; managed-rel-inspect DIR MANAGEMENT_KEY_FILE; managed-rel-recover DIR MANAGEMENT_KEY_FILE IDENTITY EXPECTED_EPOCH INTENDED_GENERATION NEW_PASSWORD_FILE [NEW_KEY_FILE]
+compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]
+rel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]
+rotatable-create FILE [PAGE_SIZE]
+rel-rotatable-create FILE [PAGE_SIZE]
+(node:16) ExperimentalWarning: WASI is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+ATOM DB: I/O: operation not supported on this platform
+WASI linked CLI executes help, actual native create failed; no file-lock bypass.

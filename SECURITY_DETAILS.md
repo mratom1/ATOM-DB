@@ -1411,3 +1411,59 @@ Optional default-off `server` feature: authenticated TLS 1.3 relational single-s
 ## မြန်မာလို အနှစ်ချုပ်
 
 လုံခြုံရေးပုံစံ၊ encryption format၊ key lifecycle၊ recovery၊ authenticated journal၊ backup နှင့် PQ certificate အသေးစိတ်များကို ဤစာမျက်နှာတွင် စုထားသည်။ Audited KDF/AEAD သုံး၍ page တစ်ခုချင်းကို အတည်ပြုကာကွယ်သည်။ Key ကို လုံခြုံစွာထိန်းပါ။ Data ပျက်စီးမှုတွေ့လျှင် fail-closed ဖြစ်စေပြီး user data ကို အလိုအလျောက် ဖျက်ခြင်း မပြုပါ။
+
+## မြန်မာဘာသာဖြင့် လုံခြုံရေးနှင့် ပြန်လည်ရယူခြင်း အသေးစိတ်လမ်းညွှန်
+
+### Account durable activation
+Server account အချက်အလက်ကို ပြောင်းတိုင်း အတည်ပြုထားသော operator သာ epoch အသစ်နှင့် authenticated journal မှတ်တမ်းကို သုံး၍ activate လုပ်နိုင်သည်။ Account အသစ်ကို ခွင့်မပြုမီ ပြောင်းလဲမှုက disk ပေါ်တွင် durable ဖြစ်ရန်လိုသည်။ Restart လုပ်သည့်အခါ trusted minimum checkpoint နှင့် journal ကို ပြန်စစ်သည်။ အဟောင်း account state ကို ပြန်တင်ခြင်းအား ကာကွယ်ရန် checkpoint ကို state ဖိုင်နှင့် တစ်နေရာတည်း မထားသင့်ပါ။ Operator ကိုယ်တိုင် provision ရသည့် Unix strict-PQ scope ဖြစ်သည်။
+
+### Account key lifecycle
+Account တစ်ခုချင်းစီတွင် သီးသန့် private key ထားပြီး server က public key ကိုသာ သိရန် ရည်ရွယ်ထားသည်။ Credential enrollment၊ key rotation၊ lost-key recovery နှင့် revoke တို့ကို trusted operator commands ဖြင့် လုပ်နိုင်သည်။ Key အသစ်ကို owner device ပေါ်တွင် generate လုပ်ပြီး public key ကိုသာ ပို့ပါ။ Password plaintext ကို command line၊ code သို့မဟုတ် log ထဲ မထည့်ပါနှင့်။ Account recovery သည် duplicate/fake owner မဖြစ်စေရန် operator မှ ယုံကြည်ရသည့် recovery process ဖြင့် အတည်ပြုရသည်။ Private key ပျောက်ဆုံးခြင်းကို public key မှ ပြန်ထုတ်၍ မရပါ။
+
+### Account live reload
+Server ပိတ်ဖွင့်ရုံမဟုတ်ဘဲ AUTH3 live control မှ authenticated account activation/revocation ကို လုပ်နိုင်သည်။ လက်ရှိ session များအတွက် admission/write barrier ထား၍ revoke ပြီးသော credential နဲ့ write အသစ်မဝင်စေရန် ထိန်းသည်။ အဟောင်း active session တွေကို အလိုအလျောက် ဘာသာပြောင်းပေးမည် မဟုတ်ပါ။ Trusted local control ကို public HTTP endpoint အဖြစ် မထုတ်ပါနှင့်။
+
+### Backup
+အပြည့်အစုံ snapshot backup ကို XChaCha20-Poly1305 authenticated archive ဖြင့် ထုတ်နိုင်သည်။ Password အပြင် 32-byte external key file သုံးနိုင်သည်။ Restore မပြုမီ archive ၏ အပိုင်းအားလုံးကို authentication နှင့် digest စစ်သည်။ အတည်ပြုပြီးမှ destination ဖိုင်အသစ် ထုတ်သည်။ Existing destination ကို overwrite မလုပ်ပါ။ Backup file နှင့် password/key file ကို ခွဲထားသင့်သည်။ Backup ကို ပုံမှန် restore-test လုပ်ပါ။ Backup ရှိခြင်းတစ်ခုတည်းဖြင့် recovery အောင်သည်ဟု မဆိုနိုင်ပါ။
+
+### Encrypted commit journal
+COW engine တွင် data page အသစ်တွေကို commit မတိုင်မီတည်ဆောက်ပြီး authenticated commit-intent journal မှတ်တမ်းဖြင့် crash အကြားအခြေအနေကို ခွဲခြားနိုင်သည်။ Disk သို့ commit ရောက်မရောက်ကို အတည်ပြုပြီး explicit recovery လုပ်နိုင်သည်။ Writer တစ်ခု၏ publication ordering ကို စမ်းထားသော်လည်း arbitrary SQL logical WAL နှင့် full cross-platform power-loss guarantees မဟုတ်သေးပါ။ Recovery သည် မူရင်းဖိုင်ကို တိတ်တဆိတ်ပြင်ဖျက်ခြင်း မဟုတ်ဘဲ သီးခြား destination သို့ ထုတ်သည်။
+
+### Encrypted compaction
+UPDATE/DELETE ပြီး ကျန်နေသော COW history ကြောင့် ဖိုင်ကြီးလာလျှင် offline compaction သုံးနိုင်သည်။ Existing encrypted database မှ လက်ရှိ row/schema/index ကို streaming ဖြင့် ဖိုင်အသစ်ထဲ ထည့်ပြီး ပြန်ဖွင့်စစ်သည်။ Credential ပြောင်းနိုင်သည်။ Source ကို မဖျက်ပါ။ Output hash/row checks အောင်မှ ကိုယ်တိုင် backup/cutover policy အတိုင်း ပြောင်းပါ။ Online vacuum နှင့် concurrent compaction မတူပါ။
+
+### Encrypted recovery
+Header တစ်ခု ပျက်စီးလျှင် မသေချာသော header ကို အလိုအလျောက် လက်ခံမထားပါ။ Authenticated surviving generation ကို inspect လုပ်၊ ရွေးချယ်ပြီး output အသစ်ထုတ်နိုင်သည်။ မှတ်တမ်းများ ပြတ်နေလျှင် explicit error ဖြစ်ရမည်။ ပေးထားသော password မှားခြင်းကြောင့် source database ကို ဖျက်သည့် စနစ် မပါ။ Repair အတွက်လည်း မူရင်းဖိုင်ကို အရင် backup ထုတ်ပါ။
+
+### Live encryption (ATOMENC1)
+ATOM DB native file သည် 4–64 KiB page အလိုက် encryption နှင့် authentication လုပ်သဖြင့် data ကြီးတစ်ခုလုံးကို decrypt လုပ်ပြီး memory ထဲမထားရပါ။ Password မှ Argon2id ဖြင့် key derivation လုပ်ပြီး optional 32-byte key file ထည့်နိုင်သည်။ Page/frame တစ်ခုချင်းစီကို random nonce နှင့် AAD ဖြင့် file identity၊ mode၊ page address တွင် ချိတ်ထားသည်။ Wrong password၊ tamper သို့မဟုတ် malformed file တွင် fail-closed error ပြန်သည်။ Chunk Locker .atom archive နှင့် တူညီသော ဖိုင်အမျိုးအစား မဟုတ်ပါ။ AEAD သည် authentication ပြုလုပ်သော်လည်း external anchor မပါလျှင် ယခင်က အမှန်တကယ် valid snapshot ကို rollback လုပ်ထားခြင်းအား သီးသန့်အမြဲမသိနိုင်ပါ။
+
+### Managed DEK rotation
+Credential rewrap နှင့် actual data-encryption key rotation သည် မတူပါ။ DEK rotation မှာ data page များကို key အသစ်ဖြင့် ပြန်encrypt လုပ်ထားသည့် verified file အသစ်အဖြစ် cutover ပြုလုပ်သည်။ Manager key နှင့် trusted minimum checkpoint ကို သီးသန့်ထိန်းသိမ်းပါ။ Managed Unix relational server သည် writer ကို quiesce လုပ်ပြီး အတည်ပြုချက်ရမှ ပြောင်းသည်။ Crash ဖြစ်လျှင် pending rotation intent ကို စစ်၍ အမှန်တကယ် state ကို ပြန်လည်ရွေးနိုင်သည်။ အတွင်း RAM/SSD hardware secure erasure သို့မဟုတ် nonblocking လုံးဝအပြည့်အစုံဟု မဆိုနိုင်ပါ။
+
+### Owner key AUTH3
+Database identity ကို 16-byte pin အဖြစ် trusted လမ်းကြောင်းမှ client သို့ အရင်ပေးပါ။ Password နှင့် ML-DSA-65 account private key ပိုင်ဆိုင်ကြောင်း single-use challenge ကို TLS session ဖြင့် ချိတ်ဆက်ထားသော proof နဲ့ အတည်ပြုပေးသည်။ Password တစ်ခုတည်း သို့မဟုတ် public key ရှိရုံဖြင့် restricted server role မရပါ။ Root/owner private key ကို client app ထဲ hardcode မလုပ်ပါနှင့်။ User data သည် ATOM developer ပိုင် VPS မှ ဖြတ်ရန်မလို၊ သက်ဆိုင်ရာပိုင်ရှင်၏ ကိုယ်ပိုင် server ကိုသာ တိုက်ရိုက်ချိတ်နိုင်သည်။
+
+### Post-quantum security
+Strict profile သည် X25519MLKEM768 hybrid key exchange နှင့် TLS 1.3၊ ML-DSA-65 identity အပါအဝင် ပြင်ပမှစစ်ဆေးပြီးသော cryptographic primitives ကို အသုံးပြုသည်။ PQ profile ကို သေချာ pin သတ်မှတ်ထားသော client သည် unsupported classical fallback ကို ခွင့်မပြုသင့်ပါ။ Post-quantum ဟုရေးရုံဖြင့် attack အားလုံးကို ကာကွယ်နိုင်ခြင်း မဟုတ်ပါ။ Key ပေါက်ကြားခြင်း၊ endpoint malware၊ implementation bug၊ account misuse၊ denial-of-service တို့ကိုလည်း ကာကွယ်ရသည်။
+
+### PQ certificate policy
+Strict-PQ server certificate chain နှင့် CertificateVerify algorithm နှစ်ခုစလုံးကို policy အရ စစ်ဆေးသည်။ Trust root၊ hostname နှင့် independent leaf/identity pin ကို မှန်ကန်စွာ provision လုပ်ပါ။ မကိုက်ညီသော certificate၊ classical-only policy၊ pin ချော်ခြင်းကို downgrade မလုပ်ဘဲ connection ပိတ်သင့်သည်။ Certificate renewal/revocation automation နှင့် external production CA deployment လုံးဝမပြီးသေးပါ။
+
+### Relational journal
+Relational table၊ catalog၊ index updates တို့သည် တစ်ခုတည်းသော native COW generation အဖြစ် commit ဖြစ်သည်။ Authenticated intent journal သည် row တင်မက schema/index အတူ crash ordering အတွက် အသုံးဝင်သည်။ Remote journaled server နှင့် explicit atomic batch ကို စမ်းထားသည်။ Logical SQL WAL replay အပြည့်အစုံ၊ general concurrent isolation၊ platform တူညီမှု စသည် မပြီးသေးပါ။
+
+### Rollback anchor
+Page encryption က အဟောင်း valid ဖိုင်ကို ပြန်ပေးထားခြင်းအား တစ်ခုတည်းနဲ့ မကာကွယ်နိုင်သောကြောင့် အပြင်ဘက်တွင် DB identity နှင့် minimum generation ကို ချိတ်ဆက်ထားသော authenticated pin သိမ်းထားနိုင်သည်။ App ကိုယ်တိုင် anchor ကို state အဟောင်းမှ regenerate မလုပ်ပါနှင့်။ တိုက်ခိုက်သူသည် database နှင့် anchor အတူ rollback လုပ်နိုင်ပါက ကာကွယ်မှု မပြည့်စုံပါ။ Independent trusted custody လိုသည်။
+
+### Rotatable credentials
+Password/optional key file ပြောင်းခြင်းမှာ data page များ၏ DEK ကို မပြောင်းဘဲ encrypted wrapper ကို ပြောင်းခြင်း ဖြစ်နိုင်သည်။ Credential အဟောင်းမသုံးနိုင်တော့အောင် verification နှင့် cutover ပြုလုပ်ရသည်။ Data key ပေါက်ကြားခဲ့ပါက wrapper ပြောင်းရုံ မလုံလောက်၊ actual DEK rotation လိုပါသည်။ Existing ATOMENC1 ကို migrate/adopt လုပ်မည့်အခါ backup နဲ့ exact verification အရင်လုပ်ပါ။
+
+### Secure relational TLS server
+Developer ကိုယ်တိုင် run လုပ်သော server မှ relational SQL ကို TLS မှတစ်ဆင့် execute ခွင့်ပေးသည်။ Account role (reader/writer/admin)၊ table ID ACL၊ FK dependency permission၊ type validation၊ bounded frames၊ rate limiting စစ်ထားသည်။ Reader က write မလုပ်နိုင်ရ။ Prepared parameter အသုံးပြုပါ။ Network server ၏ credentials၊ authorization file နှင့် private keys ကို public static directory ထဲ မထည့်ပါနှင့်။ Server management၊ pooling၊ arbitrary SQL၊ remote ACL administration အပြည့်အစုံ မဖြစ်သေးပါ။
+
+### Secure raw TLS server
+Raw key/value ကို dedicated TLS protocol ဖြင့် ဖတ်ရေးနိုင်သည်။ Raw နှင့် relational ALPN ခွဲထားသဖြင့် mode မတော်တဆရောသုံးခြင်း တားသည်။ Size/connection limit နှင့် TLS trust စစ်သည်။ Public access ရရန် firewall မှ လိုသလောက်သာ ဖွင့်ပါ၊ test credential မသုံးပါနှင့်။ Remote server အပေါ် data owner ကိုယ်တိုင်ထိန်းချုပ်နိုင်ပြီး ATOM owner relay မလိုပါ။
+
+### Release security checklist
+Release လုပ်မီ သက်ဆိုင်ရာ platform မှ actual build/run tests၊ hostile file/fuzz၊ crash recovery၊ backup restore၊ credential rotation/revocation၊ network wrong-pin/auth tests၊ data loss regressions၊ dependency vulnerability နှင့် independent security review စစ်ရန်လိုသည်။ Test အောင်ခဲ့သည့် feature နယ်ပယ်နှင့် မစမ်းရသေးသည့် နယ်ပယ် ခွဲ၍ မှတ်တမ်းတင်ပါ။ ဤအဆင့်သည် independent audit သို့မဟုတ် အကြွင်းမဲ့လုံခြုံရေးအာမခံချက် မဟုတ်ပါ။

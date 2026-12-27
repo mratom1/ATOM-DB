@@ -19,7 +19,7 @@ SELECT word, meaning FROM terms WHERE word LIKE 'he%' LIMIT 10;
 COMMIT;
 ```
 
-Not implemented: DROP/ALTER TABLE, SQL comments, joins, GROUP BY/HAVING, other aggregations, DISTINCT, OFFSET, expressions, multiple predicates, secondary string indexes, composite/deferred/cascading foreign keys, arbitrary CHECK expressions, decimal/date/UUID/JSON types, named parameters and reusable physical query plans, cost optimizer, WAL/MVCC/concurrent connections. Unsupported syntax is rejected, not silently simulated. Plain execute_script rejects unbound parameters; use PreparedStatement or execute_prepared for safe typed values. No production compatibility claim.
+Current implementation extends this initial subset: restricted transactional ALTER/DROP, typed Decimal/Date/Time/Timestamp/UUID/JSON, bounded analytical queries and joins, flat AND, text/composite/partial/covering/full-text indexes, FK/DEFAULT/CHECK, explicit remote atomic batches and scoped point/range MVCC are documented below and in the current feature matrix. Unsupported syntax is rejected, not silently simulated. General expressions/predicates, arbitrary ALTER, broad joins, composite/deferred/cascading foreign keys, named parameters and reusable physical plans, full cost optimizer and general logical WAL/SQL MVCC remain incomplete. Plain execute_script rejects unbound parameters; use PreparedStatement or execute_prepared. No production SQL compatibility claim.
 
 ## Typed prepared-statement API
 

@@ -2,13 +2,13 @@
 
 Independent, Rust-native database engine for embedded applications and experimental TLS servers. No SQLite, PostgreSQL, MySQL, MongoDB or other database engine is used as storage. Embedded operation stores data locally without an account, internet connection or central ATOM service. Self-hosted server/distributed operation uses the developer's own configured endpoints; no mandatory relay through the ATOM project owner's server, and no owner-server access to user data is needed. An optional separately chosen hosting service is not part of the core data path.
 
-**Unreleased 0.4.0 · 330 Linux release tests passed across unit, integration and serial TLS suites, zero failed (18 intentional subprocess helpers ignored). Not production-ready.**
+**Unreleased 0.4.0 · 335 Linux release tests passed across unit, integration and serial TLS suites, zero failed (18 intentional subprocess helpers ignored). Not production-ready.**
 
 ## Start here
 
 - [Implementation status — what works and what is left](IMPLEMENTATION_STATUS.md)
 - [Detailed feature matrix against the master specification](CURRENT_FEATURE_MATRIX.md)
-- [Developer quickstart (English)](DEVELOPER_QUICKSTART.md) · [မြန်မာ](DEVELOPER_QUICKSTART_MM.md)
+- [Developer quickstart (English)](DEVELOPER_QUICKSTART.md) · [မြန်မာ](DEVELOPER_QUICKSTART_MM.md) · [မြန်မာ User Guide](USER_GUIDE_MM.md)
 - [SDK integration](SDK_GUIDE.md) · [SQL compatibility](SQL_COMPATIBILITY.md)
 - [Security](SECURITY.md) · [Current limitations](KNOWN_LIMITATIONS.md)
 - [Architecture](ARCHITECTURE.md) · [Storage format](STORAGE_FORMAT.md) · [Benchmarks](BENCHMARKS.md)
@@ -23,7 +23,7 @@ Rust 1.90.0, locked dependencies:
 ```sh
 rustup toolchain install 1.90.0 --profile minimal
 cargo +1.90.0 fetch --locked
-cargo +1.90.0 test --locked --offline --features server-pq --release -- --test-threads=2
+cargo +1.90.0 test --locked --offline --features server-pq --release -- --test-threads=1
 cargo +1.90.0 build --release --locked --offline --features server-pq --lib --bins
 ```
 
@@ -45,11 +45,13 @@ target/release/atomdb sql relational.atomdb "CREATE TABLE words (id INTEGER PRIM
 
 Raw reads print hexadecimal. Compaction writes a new destination and preserves the source. For protected databases, use the explicit [live encryption](SECURITY_DETAILS.md#doc-live-encryption-format), [backup](SECURITY_DETAILS.md#doc-backup-format) and [recovery](SECURITY_DETAILS.md#doc-encrypted-recovery) interfaces. Use only synthetic test data until production gates are passed.
 
+**Measured:** native specialized encrypted mode4 stored and re-verified 1,000,000,000 actual 8-byte contiguous-key records (99.15 s durable build, 58.88 s exact readback, 8.01 GB, 65.26 MiB peak process RSS). See [workload and limits](BENCHMARKS.md#actual-1000000000-record-encrypted-dense-snapshot--2026-12-26). This is not a general mutable SQL workload.
+
 ## Source and packaging
 
 Native engine and CLI: `src/`; language bindings: `sdk/`; Flutter Studio: `studio/`; deployment examples: `deploy/`. Platform-specific runtime evidence is recorded separately in the matrix. The archive contains no Git remote or separate open-source license; the owner controls distribution. Current full production installers, universal SDK packages and Apple runtime verification are not yet complete.
 
-Latest engine evidence: [release verification logs and report](TEST_REPORT_DISTRIBUTED.md#online-quorum-only-native-application-2026-12-26) and [replica verification](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report), including online quorum-only native raw application, exact historical committed catch-up and safe older uncommitted conflict repair, signed raw-batch membership, quorum-only encrypted native apply and atomic marker, encrypted replicated-log entries and majority commit proofs, strict-PQ network append/ACK/commit receipts and election campaigns and fixed-membership durable majority election certificates, automatic independent native-verifying checkpoint authority, signed-target strict-PQ follower, offline retry and restart, revocation, exact recovery and bounded native/SQL batch updates.
+Latest engine evidence: [release verification logs and report](TEST_REPORT_DISTRIBUTED.md#inherited-committed-prefix-signed-heartbeat-and-native-automatic-failover--2026-12-26) and [replica verification](TEST_REPORT_DISTRIBUTED.md#doc-replica-archive-shipping-test-report), including actual opt-in three-node native raw automatic leader failover, signed heartbeat, inherited barrier and covered prefix, online quorum-only native raw application, exact historical committed catch-up and safe older uncommitted conflict repair, signed raw-batch membership, quorum-only encrypted native apply and atomic marker, encrypted replicated-log entries and majority commit proofs, strict-PQ network append/ACK/commit receipts and election campaigns and fixed-membership durable majority election certificates, automatic independent native-verifying checkpoint authority, signed-target strict-PQ follower, offline retry and restart, revocation, exact recovery and bounded native/SQL batch updates.
 
 ## Detailed documentation
 

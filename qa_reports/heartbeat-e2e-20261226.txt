@@ -1,0 +1,5 @@
+PASS historical network exact committed prefix catch-up, missing predecessor refusal, retransmission from independent peer, exact three-node bytes after reopen
+PASS separate native encrypted mode-3 file on each node; exact committed replicas; restart no duplicate application
+PASS actual online native apply on each committed node; native reads while listener running; startup replays fresh native file before readiness
+PASS signed current-term strict-PQ heartbeat contact, exact node receipt, replay and stale-term refusal; no commit or lease from heartbeat
+PASS strict-PQ network append/ACK/commit receipt 3 V2 processes; minority accepted not committed; exact resume; failed floor withheld ACK, recovered exact log; wrong leaf before payload; stale certificate and malformed frame rejected; missing prefix refused; independent committed byte checks and no plaintext journal

@@ -1,0 +1,29 @@
+Running tests/relational.rs (target/release/deps/relational-e2d1bcf83dc0cd5c)
+
+running 7 tests
+test crash_table_writer ... ignored, child abort helper
+test invalid_type_duplicate_and_null_do_not_commit ... ok
+test multiple_roots_same_keys_utf8_rollback_reopen ... FAILED
+
+running 1 test
+test catalog_crash_preserves_previous_snapshot ... ok
+test raw_v1_unchanged_and_mode_separation ... ok
+test sql_real_crud_and_atomic_script ... ok
+test multiple_table_bulk_bounded_range ... ok
+
+failures:
+
+---- multiple_roots_same_keys_utf8_rollback_reopen stdout ----
+
+thread 'multiple_roots_same_keys_utf8_rollback_reopen' panicked at tests/relational.rs:82:36:
+called `Result::unwrap()` on an `Err` value: Invalid("database already locked")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    multiple_roots_same_keys_utf8_rollback_reopen
+
+test result: FAILED. 5 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+error: test failed, to rerun pass `--test relational`
+

@@ -1,0 +1,1 @@
+PASS three independent automatically elected strict-PQ processes; leader termination, newer automatic election, native quorum write, restarted old leader caught up by signed contact without stale writes, exact native values

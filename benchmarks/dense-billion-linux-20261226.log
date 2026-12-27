@@ -1,0 +1,3 @@
+start dense 1000000000 free=15682359296
+mode=dense records=1000000000 width=8 page_size=65536 encryption=on durable_commit=on load_s=99.151913 records_per_s=10085534 bytes=8009924040 open_s=0.545230 verify_s=58.879535 exact_verified=1000000000 p50_us=406.441 p95_us=3628.463 p99_us=8563.940 max_us=58545.854
+exit=0 peak_rss_kib=66824 user_s=103.588612 sys_s=60.827384

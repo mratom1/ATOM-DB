@@ -2,15 +2,18 @@
 //! The certificate is historical election evidence, not a leadership lease,
 //! native write capability, replicated log, or failover protocol.
 use super::*;
-use crate::consensus_election::{self as e,Checkpoint,ElectionNode,NodeId,NodeState,Request,VerifiedMembership,Vote,EntryHeader,AppendAck,CommitCertificate,CommitReceipt};
+use crate::consensus_election::{self as e,Checkpoint,ElectionNode,NodeId,NodeState,Request,VerifiedMembership,Vote,EntryHeader,AppendAck,CommitCertificate,CommitReceipt,AdoptionReceipt,CoveredCommitReceipt,Heartbeat,HeartbeatReceipt};
 use blake2::{Blake2b512,Digest};
 use crate::replicated_apply::ReplicatedRawDb;
 use std::{path::PathBuf,os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt}};
 
 pub const ELECTION_ALPN:&[u8]=b"atomdb-election-v1";
 pub const REPLICATED_LOG_ALPN:&[u8]=b"atomdb-replicated-log-v1";
-const APPEND:u8=1;const COMMIT:u8=2;const HISTORICAL:u8=3;
-const MAX_LOG_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
+const APPEND:u8=1;const COMMIT:u8=2;const HISTORICAL:u8=3;const ADOPT:u8=4;const COVERED:u8=5;const HEARTBEAT:u8=6;
+const MAX_HIST_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
+const MAX_ADOPT_FRAME:usize=17+2*e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_ANCESTRY_BYTES;
+const MAX_COVERED_FRAME:usize=17+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES+e::MAX_ANCESTRY_BYTES;
+const MAX_LOG_FRAME:usize=if MAX_ADOPT_FRAME>MAX_COVERED_FRAME{MAX_ADOPT_FRAME}else{MAX_COVERED_FRAME};
 const MAX_MAP:usize=32768;
 const MAX_FLOORS:u64=65536;
 const MAX_STAGE:usize=64;
@@ -92,6 +95,46 @@ impl ElectionPeerMap{
         let ack=AppendAck::verify(&self.membership,election,head,&r.data)?;
         if ack.voter!=node{return Err(bad("replicated append ACK differs from pinned endpoint node"));}
         Ok(r.data)
+    }
+    pub fn heartbeat(&self,node:NodeId,election:&[u8],artifact:&[u8],timeout:Duration)->Result<HeartbeatReceipt>{
+        if election.len()>e::MAX_CERTIFICATE_BYTES||artifact.len()!=e::HEARTBEAT_BYTES{return Err(bad("heartbeat network bounds"));}
+        Heartbeat::verify(&self.membership,election,artifact)?;
+        let mut client=self.pinned_client(node,timeout,REPLICATED_LOG_ALPN)?;
+        let mut frame=Zeroizing::new(Vec::with_capacity(5+election.len()+artifact.len()));frame.push(HEARTBEAT);
+        frame.extend_from_slice(&(election.len()as u32).to_be_bytes());frame.extend_from_slice(election);frame.extend_from_slice(artifact);
+        let r=client.request_bounded(&frame,e::HEARTBEAT_RECEIPT_BYTES+1)?;
+        if r.status!=OK{return Err(bad("peer did not confirm current heartbeat"));}
+        let receipt=HeartbeatReceipt::verify(&self.membership,election,artifact,&r.data)?;
+        if receipt.node!=node{return Err(bad("heartbeat receipt differs from pinned endpoint node"));}
+        Ok(receipt)
+    }
+    pub fn adopt_entry(&self,node:NodeId,current:&[u8],old:&[u8],artifact:&[u8],chain:&[u8],timeout:Duration)->Result<AdoptionReceipt>{
+        if current.len()>e::MAX_CERTIFICATE_BYTES||old.len()>e::MAX_CERTIFICATE_BYTES||artifact.len()<e::ENTRY_HEADER_BYTES||artifact.len()>e::MAX_ENTRY_BYTES||chain.len()>e::MAX_ANCESTRY_BYTES{return Err(bad("inherited network artifact bounds"));}
+        e::verify_certificate(&self.membership,current)?;
+        let h=EntryHeader::verify(&self.membership,old,&artifact[..e::ENTRY_HEADER_BYTES])?;
+        let mut client=self.pinned_client(node,timeout,REPLICATED_LOG_ALPN)?;
+        let mut frame=Zeroizing::new(Vec::with_capacity(17+current.len()+old.len()+artifact.len()+chain.len()));
+        frame.push(ADOPT);for size in [current.len(),old.len(),artifact.len(),chain.len()]{frame.extend_from_slice(&(size as u32).to_be_bytes());}
+        frame.extend_from_slice(current);frame.extend_from_slice(old);frame.extend_from_slice(artifact);frame.extend_from_slice(chain);
+        let r=client.request_bounded(&frame,e::ADOPTION_RECEIPT_BYTES+1)?;
+        if r.status!=OK{return Err(bad("peer did not acknowledge inherited adoption"));}
+        let receipt=AdoptionReceipt::verify(&self.membership,current,h.position(),&r.data)?;
+        if receipt.node!=node{return Err(bad("inherited adoption receipt differs from pinned node"));}
+        Ok(receipt)
+    }
+    pub fn install_covered_entry(&self,node:NodeId,election:&[u8],artifact:&[u8],proof:&[u8],chain:&[u8],timeout:Duration)->Result<CoveredCommitReceipt>{
+        if election.len()>e::MAX_CERTIFICATE_BYTES||artifact.len()<e::ENTRY_HEADER_BYTES||artifact.len()>e::MAX_ENTRY_BYTES||proof.len()>e::MAX_COMMIT_CERTIFICATE_BYTES||chain.is_empty()||chain.len()>e::MAX_ANCESTRY_BYTES{return Err(bad("covered historical network artifact bounds"));}
+        let h=EntryHeader::verify(&self.membership,election,&artifact[..e::ENTRY_HEADER_BYTES])?;
+        CommitCertificate::verify(&self.membership,proof)?;
+        let mut client=self.pinned_client(node,timeout,REPLICATED_LOG_ALPN)?;
+        let mut frame=Zeroizing::new(Vec::with_capacity(17+election.len()+artifact.len()+proof.len()+chain.len()));
+        frame.push(COVERED);for size in [election.len(),artifact.len(),proof.len(),chain.len()]{frame.extend_from_slice(&(size as u32).to_be_bytes());}
+        frame.extend_from_slice(election);frame.extend_from_slice(artifact);frame.extend_from_slice(proof);frame.extend_from_slice(chain);
+        let r=client.request_bounded(&frame,e::COVERED_RECEIPT_BYTES+1)?;
+        if r.status!=OK{return Err(bad("covered peer did not confirm committed ancestor"));}
+        let receipt=CoveredCommitReceipt::verify(&self.membership,h.position(),proof,&r.data)?;
+        if receipt.node!=node{return Err(bad("covered commit receipt differs from pinned node"));}
+        Ok(receipt)
     }
     pub fn install_committed_entry(&self,node:NodeId,election:&[u8],artifact:&[u8],proof:&[u8],timeout:Duration)->Result<CommitReceipt>{
         if election.len()>e::MAX_CERTIFICATE_BYTES||artifact.len()<e::ENTRY_HEADER_BYTES||artifact.len()>e::MAX_ENTRY_BYTES||proof.len()>e::MAX_COMMIT_CERTIFICATE_BYTES{return Err(bad("historical network artifact bounds"));}
@@ -186,7 +229,7 @@ impl FloorSink{
         File::open(&self.dir)?.sync_all()?;self.last=Some(c);Ok(())
     }
 }
-struct Inner{node:ElectionNode,floor:FloorSink,failed:bool,native:Option<ReplicatedRawDb>,native_failed:bool,native_last_verified:u64}
+struct Inner{node:ElectionNode,floor:FloorSink,failed:bool,native:Option<ReplicatedRawDb>,native_failed:bool,native_last_verified:u64,last_heartbeat:Option<(u64,NodeId,u64,Instant)>}
 impl Inner{
     fn state(&self)->Result<NodeState>{if self.failed{Err(Error::Poisoned)}else{self.node.state()}}
     fn persist(&mut self)->Result<()>{
@@ -213,11 +256,15 @@ impl Inner{
 }
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub struct NativeApplyStatus{pub enabled:bool,pub healthy:bool,pub last_verified_applied_index:u64,pub committed_index:u64}
+#[derive(Clone,Copy,Debug)]
+pub struct HeartbeatHint{pub term:u64,pub leader:NodeId,pub sequence:u64,pub age_ms:u64}
+#[derive(Debug)]
+pub struct HeartbeatReport{pub term:u64,pub sequence:u64,pub acknowledged:usize,pub unavailable:usize,pub superseded:bool,pub majority:bool,pub peers:Vec<HeartbeatReceipt>}
 pub struct CampaignReport{pub term:u64,pub votes:usize,pub unavailable:usize,pub denied:usize,pub superseded:bool,pub certificate:Option<Vec<u8>>}
 pub struct ReplicationReport{pub position:e::LogPosition,pub accepted:usize,pub unavailable:usize,pub local_committed:bool,pub remote_committed:usize,pub superseded:bool}
 /// Shared owner of the exclusive native ElectionNode. Campaign network I/O
 /// never holds the node mutex; an inbound newer-term grant can supersede it.
-pub struct ElectionControl{inner:Mutex<Inner>,peers:ElectionPeerMap,timeout:Duration}
+pub struct ElectionControl{inner:Mutex<Inner>,peers:ElectionPeerMap,timeout:Duration,operation:Mutex<()>}
 impl ElectionControl{
     pub fn state(&self)->Result<NodeState>{self.inner.lock().map_err(|_|Error::Poisoned)?.state()}
     pub fn native_status(&self)->Result<NativeApplyStatus>{self.inner.lock().map_err(|_|Error::Poisoned)?.native_status()}
@@ -232,6 +279,49 @@ impl ElectionControl{
         let result={let Inner{node,native,..}=&mut *inner;native.as_mut().ok_or(bad("native replica not attached"))?.get(node,key)};
         match result{Ok(value)=>Ok((value.map(Zeroizing::new),status.last_verified_applied_index)),Err(error)=>{inner.native_failed=true;Err(error)}}
 
+    }
+    pub fn verified_election(&self,certificate:&[u8])->Result<Request>{e::verify_certificate(&self.peers.membership,certificate)}
+    pub fn replicated_log_enabled(&self)->Result<bool>{let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;inner.node.replicated_log_enabled()}
+    pub fn committed_position_at(&self,index:u64)->Result<e::LogPosition>{
+        let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
+        if index>s.committed.index{return Err(bad("index not in committed log"));}
+        if index==0{Ok(e::LogPosition::GENESIS)}else{Ok(inner.node.accepted_header(index)?.position())}
+    }
+    pub fn heartbeat_hint(&self)->Result<Option<HeartbeatHint>>{
+        let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
+        Ok(inner.last_heartbeat.filter(|(term,_,_,_)|*term==s.term).map(|(term,leader,sequence,at)|HeartbeatHint{term,leader,sequence,age_ms:at.elapsed().as_millis().min(u64::MAX as u128)as u64}))
+    }
+    fn receive_heartbeat(&self,election:&[u8],artifact:&[u8])->Result<Vec<u8>>{
+        let h=Heartbeat::verify(&self.peers.membership,election,artifact)?;
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
+        if h.term<s.term||inner.last_heartbeat.is_some_and(|(term,leader,sequence,_)|h.term==term&&(h.leader!=leader||h.sequence<=sequence)){
+            return Err(bad("stale or replayed certified heartbeat"));
+        }
+        let receipt=inner.node.observe_heartbeat(election,artifact)?;inner.persist()?;
+        inner.last_heartbeat=Some((h.term,h.leader,h.sequence,Instant::now()));Ok(receipt)
+    }
+    /// One bounded, operator-triggered current-term contact attempt. A
+    /// majority observation is point-in-time evidence, never a read/write lease.
+    pub fn heartbeat_once(&self,election:&[u8],sequence:u64)->Result<HeartbeatReport>{
+        let artifact={let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;
+            let artifact=inner.node.heartbeat(election,sequence)?;inner.persist()?;artifact};
+        let h=Heartbeat::verify(&self.peers.membership,election,&artifact)?;let mut peers=Vec::new();let mut unavailable=0;
+        let current=|s:NodeState|s.term==h.term&&s.checkpoint.node==h.leader&&s.voted_for==Some(h.leader)&&s.request_digest==h.request_digest;
+        if current(self.state()?){
+            // Fixed membership caps this fanout at 14 peers. A slow or
+            // unavailable peer cannot serially delay all other contact.
+            let replies=thread::scope(|scope|{
+                let mut jobs=Vec::new();
+                for peer in self.peers.endpoints.keys().copied().filter(|p|*p!=h.leader){
+                    let artifact=&artifact;
+                    jobs.push(scope.spawn(move||self.peers.heartbeat(peer,election,artifact,self.timeout)));
+                }
+                jobs.into_iter().map(|job|job.join().unwrap_or(Err(Error::Poisoned))).collect::<Vec<_>>()
+            });
+            for reply in replies{match reply{Ok(receipt)=>peers.push(receipt),Err(_)=>unavailable+=1}}
+        }
+        let superseded=!current(self.state()?);let acknowledged=peers.len()+1;
+        Ok(HeartbeatReport{term:h.term,sequence:h.sequence,acknowledged,unavailable,superseded,majority:!superseded&&acknowledged>=self.peers.membership.quorum(),peers})
     }
     fn grant(&self,artifact:&[u8])->Result<Option<Vec<u8>>>{
         // Reject malformed/signature failures before contending on node state.
@@ -254,6 +344,14 @@ impl ElectionControl{
         // fails. The local status separately exposes native recovery required.
         let _=inner.apply_native();Ok(receipt)
     }
+    fn adopt_inherited(&self,current:&[u8],old:&[u8],artifact:&[u8],chain:&[u8])->Result<Vec<u8>>{
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;
+        let receipt=inner.node.adopt_entry(current,old,artifact,chain)?;inner.persist()?;Ok(receipt)
+    }
+    fn install_covered(&self,election:&[u8],artifact:&[u8],proof:&[u8],chain:&[u8])->Result<Vec<u8>>{
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;
+        let receipt=inner.node.install_covered_entry_receipt(election,artifact,proof,chain)?;inner.persist()?;let _=inner.apply_native();Ok(receipt)
+    }
     fn install_historical(&self,election:&[u8],artifact:&[u8],proof:&[u8])->Result<Vec<u8>>{
         let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;
         let receipt=inner.node.install_committed_entry_receipt(election,artifact,proof)?;inner.persist()?;let _=inner.apply_native();Ok(receipt)
@@ -268,14 +366,56 @@ impl ElectionControl{
         self.peers.peer(peer)?;let mut confirmed=0;
         for offset in 0..limit{
             let index=start.checked_add(offset as u64).ok_or(bad("historical catch-up index overflow"))?;
-            let (cert,artifact,proof)={let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
-                if index>s.committed.index{break;}inner.node.committed_artifact(index)?};
-            if self.peers.install_committed_entry(peer,&cert,&artifact,&proof,self.timeout).is_err(){break;}
+            let (cert,artifact,proof,chain)={let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
+                if index>s.committed.index{break;}inner.node.covered_committed_artifact(index)?};
+            let ok=if chain.is_empty(){self.peers.install_committed_entry(peer,&cert,&artifact,&proof,self.timeout).is_ok()}
+                else{self.peers.install_covered_entry(peer,&cert,&artifact,&proof,&chain,self.timeout).is_ok()};
+            if !ok{break;}
             confirmed+=1;
         }
         Ok(confirmed)
     }
+    /// Resolve a newly elected candidate's authenticated inherited tail by
+    /// preserving exact old entry identities, then committing a current-term
+    /// barrier through the same distinct-majority durable ACK path.
+    pub fn resolve_inherited(&self,election:&[u8])->Result<ReplicationReport>{
+        let _operation=self.operation.lock().map_err(|_|Error::Poisoned)?;
+        let request=e::verify_certificate(&self.peers.membership,election)?;
+        let current=|s:NodeState|s.checkpoint.node==request.candidate&&s.term==request.term&&s.voted_for==Some(request.candidate)&&s.request_digest==request.request_digest();
+        if request.last.index<=request.committed.index||request.last.index-request.committed.index>e::MAX_INHERITED_ENTRIES as u64{return Err(bad("inherited resolution requires bounded nonempty certified tail"));}
+        {
+            let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
+            if !current(s){return Err(bad("inherited resolution no longer current elected candidate"));}
+            if inner.native_failed&&s.last==request.last{return Err(bad("native apply recovery required before new barrier"));}
+            if s.last!=request.last{
+                let (_,artifact)=inner.node.accepted_artifact(s.last.index)?;let h=inner.node.accepted_header(s.last.index)?;
+                if !Self::current(s,h)||h.previous!=request.last||&artifact[e::ENTRY_HEADER_BYTES..]!=crate::replicated_apply::BARRIER_PAYLOAD{
+                    return Err(bad("inherited resolution requires exact latest barrier or certified tail"));
+                }
+            }
+        }
+        // Retrieve each original artifact once, send it to the remaining
+        // peers outside the lock, and never treat adoption as an old ACK.
+        let mut remaining=self.peers.endpoints.keys().copied().filter(|p|*p!=request.candidate).collect::<Vec<_>>();
+        for index in request.committed.index.checked_add(1).ok_or(bad("inherited index overflow"))?..=request.last.index{
+            let (old,artifact,chain)={let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;if !current(inner.state()?){return Err(bad("inherited resolution superseded"));}inner.node.adoption_artifact(election,index)?};
+            remaining.retain(|peer|self.peers.adopt_entry(*peer,election,&old,&artifact,&chain,self.timeout).is_ok());
+        }
+        let (artifact,ack)={
+            let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
+            if !current(s){return Err(bad("inherited resolution superseded before barrier"));}
+            let result=if s.last==request.last{inner.node.propose_entry(election,crate::replicated_apply::BARRIER_PAYLOAD)?}
+            else{
+                let (cert,artifact)=inner.node.accepted_artifact(s.last.index)?;let h=inner.node.accepted_header(s.last.index)?;
+                if !Self::current(s,h)||h.previous!=request.last||&artifact[e::ENTRY_HEADER_BYTES..]!=crate::replicated_apply::BARRIER_PAYLOAD{return Err(bad("inherited resolution changed barrier"));}
+                let ack=inner.node.append_entry(&cert,&artifact)?;(artifact,ack)
+            };
+            inner.persist()?;result
+        };
+        self.replicate_artifact(election,&artifact,ack)
+    }
     pub fn replicate(&self,election:&[u8],payload:&[u8])->Result<ReplicationReport>{
+        let _operation=self.operation.lock().map_err(|_|Error::Poisoned)?;
         let (artifact,ack)={
             let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
             let state=inner.state()?;
@@ -286,6 +426,17 @@ impl ElectionControl{
         self.replicate_artifact(election,&artifact,ack)
     }
     pub fn resume_replication(&self,index:u64)->Result<ReplicationReport>{
+        let _operation=self.operation.lock().map_err(|_|Error::Poisoned)?;
+        self.resume_replication_inner(index)
+    }
+    pub fn try_resume_replication(&self,index:u64)->Result<Option<ReplicationReport>>{
+        match self.operation.try_lock(){
+            Ok(_guard)=>self.resume_replication_inner(index).map(Some),
+            Err(std::sync::TryLockError::WouldBlock)=>Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_))=>Err(Error::Poisoned),
+        }
+    }
+    fn resume_replication_inner(&self,index:u64)->Result<ReplicationReport>{
         let (election,artifact,ack)={
             let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
             if index==0||index!=s.last.index{return Err(bad("replication resume requires exact latest accepted entry"));}
@@ -366,7 +517,7 @@ impl ElectionNetwork{
         Arc::get_mut(&mut tls).ok_or(Error::Poisoned)?.alpn_protocols.push(REPLICATED_LOG_ALPN.to_vec());
         let floor=FloorSink::open(floor_dir.as_ref(),&node)?;
         let listener=TcpListener::bind(self_peer.address)?;listener.set_nonblocking(true)?;
-        let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node,floor,failed:false,native:None,native_failed:false,native_last_verified:0}),peers,timeout});
+        let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node,floor,failed:false,native:None,native_failed:false,native_last_verified:0,last_heartbeat:None}),peers,timeout,operation:Mutex::new(())});
         Ok(Self{listener,tls,control,timeout,max_connections})
     }
     /// Open a separately initialized encrypted raw replica before serving.
@@ -444,6 +595,27 @@ fn serve_one(socket:TcpStream,tls:Arc<TlsConfig>,control:Arc<ElectionControl>,ti
                 if nc>e::MAX_CERTIFICATE_BYTES||ne>e::MAX_ENTRY_BYTES||np>e::MAX_COMMIT_CERTIFICATE_BYTES||frame.len()!=13+nc+ne+np{return Err(bad("historical network frame lengths"));}
                 control.install_historical(&frame[13..13+nc],&frame[13+nc..13+nc+ne],&frame[13+nc+ne..]).map(Some)
             },
+            ADOPT if frame.len()>=17=>{
+                let nc=u32::from_be_bytes(frame[1..5].try_into().unwrap())as usize;
+                let no=u32::from_be_bytes(frame[5..9].try_into().unwrap())as usize;
+                let ne=u32::from_be_bytes(frame[9..13].try_into().unwrap())as usize;
+                let na=u32::from_be_bytes(frame[13..17].try_into().unwrap())as usize;
+                if nc>e::MAX_CERTIFICATE_BYTES||no>e::MAX_CERTIFICATE_BYTES||ne>e::MAX_ENTRY_BYTES||na>e::MAX_ANCESTRY_BYTES||frame.len()!=17+nc+no+ne+na{return Err(bad("inherited network frame lengths"));}
+                control.adopt_inherited(&frame[17..17+nc],&frame[17+nc..17+nc+no],&frame[17+nc+no..17+nc+no+ne],&frame[17+nc+no+ne..]).map(Some)
+            }
+            COVERED if frame.len()>=17=>{
+                let nc=u32::from_be_bytes(frame[1..5].try_into().unwrap())as usize;
+                let ne=u32::from_be_bytes(frame[5..9].try_into().unwrap())as usize;
+                let np=u32::from_be_bytes(frame[9..13].try_into().unwrap())as usize;
+                let na=u32::from_be_bytes(frame[13..17].try_into().unwrap())as usize;
+                if nc>e::MAX_CERTIFICATE_BYTES||ne>e::MAX_ENTRY_BYTES||np>e::MAX_COMMIT_CERTIFICATE_BYTES||na==0||na>e::MAX_ANCESTRY_BYTES||frame.len()!=17+nc+ne+np+na{return Err(bad("covered network frame lengths"));}
+                control.install_covered(&frame[17..17+nc],&frame[17+nc..17+nc+ne],&frame[17+nc+ne..17+nc+ne+np],&frame[17+nc+ne+np..]).map(Some)
+            }
+            HEARTBEAT if frame.len()>=5=>{
+                let n=u32::from_be_bytes(frame[1..5].try_into().unwrap())as usize;
+                if n>e::MAX_CERTIFICATE_BYTES||frame.len()!=5+n+e::HEARTBEAT_BYTES{return Err(bad("heartbeat network frame lengths"));}
+                control.receive_heartbeat(&frame[5..5+n],&frame[5+n..]).map(Some)
+            }
             _=>return Err(bad("replicated network command/frame")),
         }
     };
@@ -527,7 +699,7 @@ mod tests{
         let other1=TcpListener::bind("127.0.0.1:0").unwrap();let other3=TcpListener::bind("127.0.0.1:0").unwrap();
         let bytes=map_bytes(&m,[other1.local_addr().unwrap(),addr,other3.local_addr().unwrap()],&ca);
         let peers=ElectionPeerMap::verify(m.clone(),&bytes,hash(&bytes)).unwrap();
-        let floor=FloorSink::open(&floor,&n).unwrap();let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node:n,floor,failed:false,native:None,native_failed:false,native_last_verified:0}),peers,timeout:Duration::from_millis(500)});
+        let floor=FloorSink::open(&floor,&n).unwrap();let control=Arc::new(ElectionControl{inner:Mutex::new(Inner{node:n,floor,failed:false,native:None,native_failed:false,native_last_verified:0,last_heartbeat:None}),peers,timeout:Duration::from_millis(500),operation:Mutex::new(())});
         let (tx,rx)=mpsc::channel();let (finish,wait)=mpsc::channel();
         let peer=thread::spawn(move||{listener.set_nonblocking(true).unwrap();let started=Instant::now();loop{
             match listener.accept(){Ok((socket,_))=>{tx.send(()).unwrap();let _=wait.recv_timeout(Duration::from_secs(5));drop(socket);break;},

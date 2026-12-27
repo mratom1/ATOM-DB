@@ -8,6 +8,7 @@ use std::{fs::File,path::Path};
 use zeroize::Zeroizing;
 
 const BATCH_MAGIC:&[u8;8]=b"ATDBRAW1";
+pub(crate) const BARRIER_PAYLOAD:&[u8;8]=b"ATDBNOP1";
 const MARKER_MAGIC:&[u8;8]=b"ATDBAPL1";
 pub const MAX_BATCH_OPERATIONS:usize=4096;
 const MARKER_BYTES:usize=168;
@@ -41,6 +42,7 @@ fn take<'a>(bytes:&mut &'a[u8],n:usize)->Result<&'a[u8]>{
     let (head,tail)=bytes.split_at(n);*bytes=tail;Ok(head)
 }
 pub fn decode_batch(mut bytes:&[u8])->Result<Vec<Mutation<'_>>>{
+    if bytes==BARRIER_PAYLOAD{return Ok(Vec::new());}
     if bytes.len()>MAX_LOG_PAYLOAD||take(&mut bytes,8)?!=BATCH_MAGIC{return Err(invalid("replicated raw batch format/bound"));}
     let count=u32::from_be_bytes(take(&mut bytes,4)?.try_into().unwrap())as usize;
     if count==0||count>MAX_BATCH_OPERATIONS||count>bytes.len()/9{return Err(invalid("replicated batch operation count"));}

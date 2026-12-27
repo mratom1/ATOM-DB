@@ -693,3 +693,76 @@ The subsequent DECIMAL checkpoint introduces capability-mask SQL entrypoint for 
 ## မြန်မာလို အနှစ်ချုပ်
 
 Index အမျိုးအစား၊ SQL query၊ Unicode/JSON၊ UUID၊ temporal/decimal type၊ keys/constraints၊ schema ပြောင်းလဲမှုနှင့် savepoint အကြောင်း အသေးစိတ်များကို ဤနေရာတွင် စုထားသည်။ ငွေကြေး data အတွက် binary floating point ထက် သင့်လျော်သော exact decimal ကို သုံးပါ။ Query အမျိုးအစားအလိုက် အကန့်အသတ်ကို သက်ဆိုင်ရာအပိုင်းတွင် စစ်ပါ။
+
+## မြန်မာဘာသာဖြင့် SQL၊ data type နှင့် index အသုံးပြုနည်း အသေးစိတ်
+
+အောက်ပါရှင်းလင်းချက်များသည် အပေါ်က command နှင့် implementation အပိုင်းများကို မြန်မာဘာသာဖြင့် ဖြည့်စွက်ရှင်းပြထားခြင်းဖြစ်သည်။ အဟောင်း checkpoint တစ်ခုတွင် မရှိသေးဟု ရေးခဲ့သည့် feature သည် နောက်အပိုင်းတွင် ပါဝင်လာနိုင်သည်။ လက်ရှိအခြေအနေကို CURRENT_FEATURE_MATRIX.md နှင့် SQL_COMPATIBILITY.md အတိုင်း စစ်ဆေးပါ။ SQL identifier ကို parameter အဖြစ်မသုံးရ၊ value များကို prepared parameter ဖြင့် ပေးပါ။
+
+### Auto ID (AUTOINCREMENT)
+Table အသစ်ဖန်တီးရာတွင် `id UNSIGNED PRIMARY KEY AUTOINCREMENT` သတ်မှတ်ပါ။ INSERT column list တွင် id မပေးလျှင် သို့မဟုတ် DEFAULT သုံးလျှင် database သည် 1 မှစပြီး 64-bit အပေါင်းကိန်း ID ကို ဖန်တီးပေးသည်။ Commit ပြီးသား ID အမြင့်ဆုံးကို နောက်တစ်ကြိမ်ဖွင့်လည်း သိမ်းထားသည်။ DELETE လုပ်ပြီးမှ အလိုအလျောက် ID ပြန်မသုံးပါ။ Rollback လုပ်ခဲ့သော ID နှင့် manual id အတွက်မူ စည်းမျဉ်းကွာသည်။ အများဆုံး u64 ကုန်သွားပါက overflow မဖြစ်ဘဲ error ပြန်မည်။ INSERT ၏ affected row count ကို generated ID ဟု မယူဆရပါ။ Rust API တွင် insert_auto က transaction အတွင်း ID ပြန်ပေးသည်။
+
+### Composite hash index
+ကော်လံ ၂ ခုမှ ၈ ခုအထိ တစ်စုတည်း သတ်မှတ်၍ equality ဖြင့် ရှာဖွေရာတွင် သုံးနိုင်သည်။ ဥပမာ dictionary တွင် language နှင့် word ပေါင်းစပ် index ဖန်တီးပြီး WHERE တွင် နှစ်ခုစလုံး၏ value များ ပေးလျှင် index သုံးနိုင်သည်။ Hash တိုက်ဆိုင်ခြင်းတစ်ခုတည်းဖြင့် row တူသည်ဟု မယူဆဘဲ typed tuple အတိအကျ ပြန်စစ်သည်။ UNIQUE အတွက်လည်း အတူတူဖြစ်သည်။ ကော်လံတစ်ခုခု NULL ဖြစ်လျှင် index မဝင်ပါ။ ကော်လံတစ်ခုတည်း သို့မဟုတ် range ရှာသောအခါ composite hash index မသုံးနိုင်သေးကြောင်း သတိပြုပါ။ EXPLAIN ဖြင့် အသုံးပြုသည့် scan/index ကို ကြည့်ပါ။
+
+### DEFAULT, CHECK နှင့် NOT NULL
+Column list ပါသော INSERT တွင် မပေးထားသည့် value ကို DEFAULT သတ်မှတ်ထားလျှင် ထည့်ပေးသည်။ Nullable column ဆို NULL ထည့်နိုင်သည်။ Explicit NULL ကို DEFAULT အဖြစ် မပြောင်းပါ။ NOT NULL သတ်မှတ်ပြီး value မပါလျှင် error ဖြစ်မည်။ CHECK သည် quantity>=0 ကဲ့သို့ column တစ်ခု၏ typed constant နှင့် စစ်ဆေးပေးသည်။ Constraint မအောင်မြင်လျှင် write commit မဖြစ်ပါ။ CHECK အတွက် ရှုပ်ထွေးသော function/multi-column expression အပြည့်အစုံ မထောက်ပံ့သေးပါ။
+
+### Covering numeric index
+Numeric UNIQUE index တွင် ပြသရန်လိုသည့် column များကို INCLUDE ဖြင့် ထည့်နိုင်သည်။ WHERE equality နှင့် SELECT projection တို့ index ထဲတွင်ပြည့်စုံပါက table row ကို ပြန်ဖတ်ရခြင်းလျော့နည်းစေသည်။ Covered value ပြောင်းလဲလျှင် transaction တစ်ခုတည်းအတွင်း index ကို ပြင်ပေးသည်။ Index ထဲမပါသော column ကို တောင်းလျှင် ပုံမှန် table lookup သုံးသည်။ Nonunique၊ text၊ range index-only စသည်တို့ မပြီးသေးပါ။
+
+### DECIMAL
+ငွေစာရင်းနှင့် တိကျသော ဒဿမတန်ဖိုးများအတွက် REAL အစား DECIMAL သုံးပါ။ 38 လုံးအထိ coefficient နှင့် scale ကို သိမ်းပြီး trailing zero ကို canonicalize လုပ်သောကြောင့် 1.00 နှင့် 1.0 တန်ဖိုးတူကြောင်း တိကျစွာ စစ်ဆေးသည်။ SUM ကို exact arithmetic ဖြင့် တွက်သည်။ AVG အတွက် အတိအကျဆုံးဖြတ်နိုင်သော ဒဿမရလဒ်သာ ထောက်ပံ့ထားပြီး မဆုံးနိုင်သည့် ဒဿမကို လွဲမှားစွာ round မလုပ်ဘဲ error ပြန်သည်။ DECIMAL(p,s) သီးသန့်စည်းမျဉ်းနှင့် rounding modes တို့ မပြည့်စုံသေးပါ။ SDK v2 typed capability ကို စစ်ပါ။
+
+### Foreign key
+Child table မှ unsigned column ကို parent table ၏ primary id နှင့် REFERENCES ဆက်သွယ်နိုင်သည်။ Parent မရှိလျှင် child INSERT/UPDATE မအောင်မြင်ပါ။ Nullable FK သည် NULL ကို ခွင့်ပြုသည်။ Child ကို ရည်ညွှန်းထားသည့် parent row ဖျက်ခြင်းနှင့် referenced table DROP လုပ်ခြင်းကို RESTRICT ပိတ်ပင်သည်။ Parent နှင့် child schema metadata နှစ်ဖက်လုံးကို သိမ်းထားသည်။ Remote မှ ဆက်သွယ်သည့်အခါ referenced table ဖတ်ခွင့်ပါ စစ်သည်။ CASCADE၊ composite၊ deferred foreign key မပါသေးပါ။
+
+### Full-text inverted index
+TEXT column တစ်ခုအတွက် Unicode token များအလိုက် posting tree တည်ဆောက်သည်။ MATCH ရှာရာတွင် candidate row ကို မူရင်းစာသားနှင့် exact token ပြန်စစ်၍ hash collision မှ မှားယွင်းသောအဖြေ မပြန်စေရန် ထိန်းသည်။ မြန်မာစာ UTF-8 ကို သိမ်းနိုင်သော်လည်း ဘာသာဗေဒအရ စကားလုံးဖြတ်ခြင်း၊ အသံထွက်ခြင်း၊ fuzzy search၊ ranking၊ phrase search အပြည့်အစုံ မပါသေးပါ။ Full-text သည် ဘာသာပြန်စနစ် မဟုတ်ပါ။
+
+### Hash index bulk build
+Row အများကြီးထည့်ပြီး hash index တည်ဆောက်ရာတွင် key များကို ကန့်သတ်ထားသော RAM ဖြင့် စီပြီး authenticated encrypted temporary runs အသုံးပြုနိုင်သည်။ Packed tree တည်ဆောက်ခြင်းဖြင့် COW page အလွန်အကျွံထွက်ခြင်း လျော့နည်းစေသည်။ Index ၏ exact value mappings ကို ပြန်စစ်ထားသည်။ BENCHMARKS.md နှင့် TEST_REPORT_ENGINE.md ရှိ 1M စမ်းသပ်မှုသည် သတ်မှတ်ထားသည့် workload အတွက်သာ ဖြစ်သည်။
+
+### JSON
+JSON ကို UTF-8 document value အဖြစ် syntax၊ depth၊ length စစ်ပြီး သိမ်းသည်။ မူရင်း JSON စာသားကို lossless ပြန်ရသည်။ JSON equality/hash index သည် exact source representation ကို စစ်သည်၊ object key အစီအစဉ်/whitespace ပြောင်းထားသည့် JSON နှစ်ခုကို အလိုအလျောက် တူသည်ဟု မယူဆပါ။ JSON path၊ nested containment၊ document query language မထောက်ပံ့သေးပါ။
+
+### Numeric nonunique index
+အရေအတွက်၊ ရက်စွဲကဲ့သို့ တန်ဖိုးတူ row များစွာရှိနိုင်သော column တွင် nonunique numeric index သုံးပါ။ B+ tree မှ value နှင့် row ID posting ကို ထပ်ဆင့် ရှာနိုင်သဖြင့် value တူ row အများကြီးရှိလည်း giant memory list မဖန်တီးဘဲ stream လုပ်နိုင်သည်။ Range နှင့် equality scan ပါဝင်သည်။ Index၊ table update/delete နှင့် transaction rollback တစ်ခုတည်းအတွင်း တိကျမှုထိန်းထားသည်။
+
+### Partial numeric index
+သတ်မှတ်ထားသော equality predicate (ဥပမာ active=1) နှင့် ကိုက်ညီသော အစိတ်အပိုင်း rows ကိုသာ numeric index တည်ဆောက်နိုင်သည်။ Predicate မကိုက်တော့လျှင် index membership ဖြုတ်ပေးသည်။ Query သည် predicate ကို သေချာအာမခံမှ planner က index ကို ရွေးမည်။ Partial UNIQUE သည် eligible rows ပေါ်တွင်သာ uniqueness စစ်သည်။ Arbitrary predicate/compound/text/composite partial index မရသေးပါ။
+
+### Remote atomic batch
+သက်ဆိုင်ရာ developer ကိုယ်တိုင် တည်ဆောက်ထားသည့် ATOM DB TLS server သို့ prepared statement များကို အစုလိုက် တစ်ခုတည်းသော transaction အဖြစ် ပေးနိုင်သည်။ Client မှ authorized account ပြီးသည့်နောက် statement တစ်ခုချင်း၏ table ခွင့်ပြုချက်၊ role နှင့် dependency ကို စစ်ပြီးမှ လုပ်ဆောင်သည်။ အမှားဖြစ်လျှင် အစုလိုက် rollback ဖြစ်သည်။ Network call တစ်ခုချင်းကို ဖြတ်၍ အလိုအလျောက် interactive transaction/session savepoint မပံ့ပိုးသေးပါ။ Success response ပျောက်သော write ကို client မှ အကြောင်းမဲ့ ပြန်မလုပ်သင့်ပါ။
+
+### Savepoint
+Transaction တစ်ခုအတွင်း SAVEPOINT နာမည်သတ်မှတ်ပြီး အပိုင်းလိုက် rollback လုပ်နိုင်သည်။ RELEASE ဖြင့် savepoint ကို ဖယ်နိုင်သည်။ Rollback သည် အဓိက transaction commit မဟုတ်ပါ။ သတ်မှတ်ထားသော nested stack အများဆုံး 64 ခု၊ local relational scope ဖြစ်သည်။ အပြည့်အဝ remote interactive savepoints မဟုတ်ပါ။
+
+### ADD COLUMN
+ရှိပြီး table တွင် column အသစ်ကို နောက်ဆုံးနေရာသို့ ထပ်ထည့်နိုင်သည်။ DEFAULT/nullable/CHECK စည်းမျဉ်းအတိုင်း row အဟောင်းများကို ဖြည့်ပေးပြီး သတ်မှတ်ထားသည့် memory ဖြင့် COW rewrite လုပ်သည်။ Table ID၊ existing indexes နှင့် FK metadata ကို မပြောင်းဘဲ commit တစ်ခုတည်းဖြစ်သည်။ Existing column ကို အလယ်မှ ဖျက်ခြင်း၊ datatype change စသည် မပါသေးပါ။ မပြင်မီ verified backup ထုတ်ထားသင့်သည်။
+
+### DROP TABLE RESTRICT
+Table တစ်ခုဖျက်ခြင်းတွင် အခြား table က ရည်ညွှန်းနေပါက မဖျက်နိုင်ပါ။ Commit ပြီးသည့်အခါ table အသစ်ဖြင့် ID/name ဟောင်းကို အစားမထိုးမိစေရန် retired identity မှတ်တမ်းကို သိမ်းထားသည်။ Logical DROP ဖြစ်သောကြောင့် space အားလုံး ချက်ချင်းမလျော့နိုင်ပါ။ Verified offline compaction ဖြင့် output ဖိုင်သစ် ထုတ်ပြီးမှ စစ်ပါ။ မူရင်းဖိုင်ကို အလိုအလျောက် ဖျက်မည်မဟုတ်ပါ။
+
+### Schema RENAME
+ALTER TABLE RENAME TO နှင့် RENAME COLUMN သည် metadata ကို transaction တစ်ခုအတွင်း ပြောင်းပေးသည်။ Data row အကုန် rewrite မလုပ်ဘဲ မူရင်း table ID နှင့် index တည်မြဲသည်။ Remote ACL သည် ID မှာ ကပ်ထားသောကြောင့် rename လုပ်ရုံဖြင့် ခွင့်မဲ့ table မဖွင့်နိုင်ပါ။ Server restart အတွက် trusted configuration ကို name အသစ်နှင့် ပြင်ဆင် provision လုပ်ရနိုင်သည်။
+
+### SQL analytics
+COUNT၊ SUM၊ AVG၊ MIN၊ MAX၊ single-column GROUP BY၊ HAVING၊ grouped ordering၊ LIMIT အခြေခံ analytical query များ တကယ် execute လုပ်နိုင်သည်။ NULL စည်းမျဉ်း၊ checked arithmetic နှင့် group-memory limit ကို သုံးသည်။ ရလဒ်တွင် row အားလုံး RAM ထဲသို့ မယူဘဲ callback/cursor ဖြင့် ပေးနိုင်သည်။ Multi-column grouping၊ arbitrary expressions၊ full cost optimizer နှင့် aggregate disk spill မပြီးသေးပါ။
+
+### External ORDER BY / DISTINCT
+သတ်မှတ်ထားသည့် projection တစ်ခုကို ASC/DESC စီနိုင်သည်။ RAM ဘတ်ဂျက်ထက်ကျော်လာလျှင် 4 MiB run များကို authenticated encrypted temporary files ဖြင့် စီပြီး bounded merge ကို ဆက်လုပ်သည်။ Temporary space 4 GiB ဘတ်ဂျက်ကျော်လျှင် controlled error ဖြစ်မည်။ DISTINCT သည် သတ်မှတ် projection tuple တူညီမှုအတိုင်း duplicate ဖယ်သည်။ Query error/cancel ဖြစ်သောရလဒ်ကို complete result ဟု မယူရပါ။ Multiple sort expressions အပြည့်အစုံ မပါသေးပါ။
+
+### Indexed INNER JOIN
+ဇယားနှစ်ခုကို right-side primary key equality ဖြင့် join နိုင်သည်။ Qualify လုပ်ထားတဲ့ column names၊ supported WHERE၊ LIMIT နှင့် bounded lookup memoization ပါဝင်သည်။ Foreign key တူတူ row များစွာထပ်နေသည့် workload တွင် right row ကို ထပ်ဖတ်မှု သက်သာနိုင်သည်။ OUTER JOIN၊ arbitrary multi-table query၊ distributed JOIN မပါသေးပါ။
+
+### DATE, TIME, TIMESTAMP
+သတ်မှတ်ထားသော canonical string syntax မှ native typed temporal value အဖြစ် သိမ်းပြီး numeric order ကိုလိုက်၍ equality/range index လုပ်နိုင်သည်။ မမှန်သည့် ရက်စွဲ၊ အချိန်နှင့် သတ်မှတ် range မကျသော value ကို ပယ်သည်။ Timezone နာမည်၊ daylight-saving time၊ interval arithmetic အပြည့်အစုံ မရသေးပါ။
+
+### Text equality index
+မြန်မာ/English UTF-8 string ကို byte အတိအကျတူညီမှုအတွက် unique/nonunique hash index ဖြင့် ရှာနိုင်သည်။ Hash collision ဖြစ်လျှင် မူရင်း string ဖြင့် ပြန်စစ်သည်။ Unicode normalization၊ locale collation၊ prefix range၊ case-insensitive search အလိုအလျောက် မပါ။ တူညီစေလိုသော normalization policy ကို app အဆင့်တွင် တစ်ပြေးညီ သတ်မှတ်ပါ။
+
+### Numeric UNIQUE index
+Primary key မဟုတ်သော numeric column တစ်ခုအတွက် ထပ်မဖြစ်စေရန် UNIQUE secondary B+ tree ထားနိုင်သည်။ Duplicate insert/update ကို transaction အတွင်း ပယ်သည်။ Ordered numeric range၊ equality၊ REINDEX/DROP INDEX နှင့် integrity validation ပါဝင်သည်။ Index ဖန်တီးမှုအတွက် ရှိပြီး row များကို scan လုပ်ရသောကြောင့် dataset နှင့် storage အလိုက် အချိန်လိုမည်။
+
+### UUID
+UUID ကို 16 bytes အဖြစ် exact binary သိမ်းထားပြီး canonical typed parse၊ equality နှင့် standalone/composite hash index တို့ ပံ့ပိုးသည်။ String သက်သက်နှင့် မတူသဖြင့် UUID value ကို သက်ဆိုင်ရာ typed ABI capability ဖြင့် အသုံးပြုပါ။ Unique index မှ hash collision ကို UUID bytes အတိအကျ စစ်သည်။ UUID တစ်ခုသည် authorization token သို့မဟုတ် encryption key မဟုတ်ပါ။

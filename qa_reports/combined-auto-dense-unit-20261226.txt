@@ -1,0 +1,213 @@
+   Compiling libc v0.2.192
+   Compiling cfg-if v1.0.5
+   Compiling version_check v0.9.5
+   Compiling generic-array v0.14.7
+   Compiling typenum v1.20.1
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling getrandom v0.2.16
+   Compiling jobserver v0.1.36
+   Compiling rand_core v0.6.4
+   Compiling cc v1.16.0
+   Compiling crypto-common v0.1.7
+   Compiling zeroize v1.8.1
+   Compiling dunce v1.0.5
+   Compiling subtle v2.6.1
+   Compiling pkg-config v0.3.34
+   Compiling aws-lc-rs v1.20.0
+   Compiling cpufeatures v0.2.17
+   Compiling rustls-pki-types v1.16.0
+   Compiling block-buffer v0.10.4
+   Compiling inout v0.1.4
+   Compiling rustix v1.1.7
+   Compiling untrusted v0.9.0
+   Compiling cmake v0.1.58
+   Compiling getrandom v0.3.4
+   Compiling cipher v0.4.4
+   Compiling digest v0.10.7
+   Compiling universal-hash v0.5.1
+   Compiling linux-raw-sys v0.12.1
+   Compiling bitflags v2.13.2
+   Compiling aws-lc-sys v0.48.0
+   Compiling ring v0.17.14
+   Compiling base64ct v1.8.3
+   Compiling rustls v0.23.49
+   Compiling once_cell v1.21.4
+   Compiling opaque-debug v0.3.1
+   Compiling poly1305 v0.8.0
+   Compiling password-hash v0.5.0
+   Compiling blake2 v0.10.6
+   Compiling chacha20 v0.9.1
+   Compiling aead v0.5.2
+   Compiling fastrand v2.5.0
+   Compiling tempfile v3.20.0
+   Compiling chacha20poly1305 v0.10.1
+   Compiling argon2 v0.5.3
+   Compiling rustls-pemfile v2.2.0
+   Compiling rustls-webpki v0.103.17
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/ATOM-DB)
+warning: constant `MAX_HIST_FRAME` is never used
+  --> src/election_transport.rs:13:7
+   |
+13 | const MAX_HIST_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
+   |       ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: `atomdb` (lib test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 5m 03s
+     Running unittests src/lib.rs (../auto-election-draft/target/release/deps/atomdb-f4bd2b1e1e56d256)
+
+running 95 tests
+test consensus_election::replicated_log::raw_policy_tests::signed_invalid_raw_payload_rejected_by_receiver_and_legacy_membership_pin_differs ... ok
+test consensus_election::tests::crash_child ... ignored, intentional subprocess fault helper
+test consensus_election::tests::historical_conflict_repair_crash_before_after_immutable_publication ... 
+running 1 test
+
+running 1 test
+ok
+test consensus_election::tests::historical_crash_child ... ignored, intentional historical conflict repair subprocess fault helper
+test consensus_election::tests::replicated_append_and_commit_process_crash_boundaries ... 
+running 1 test
+
+running 1 test
+
+running 1 test
+
+running 1 test
+ok
+test consensus_election::tests::replicated_crash_child ... ignored, intentional replicated log subprocess fault helper
+test consensus_election::tests::replicated_signed_commit_receipt_binds_exact_proof_and_durable_floor ... ok
+test consensus_election::tests::subprocess_crash_before_and_after_vote_publication ... 
+running 1 test
+
+running 1 test
+ok
+test fulltext::tests::boundaries_normalization_combining_marks_and_limits ... ok
+test fuzz_regression::impossible_generation_zero_and_short_decoder_inputs_fail_closed ... ok
+test fuzz_regression::seeded_anchor_and_actual_aead_journal_mutations ... ok
+test fuzz_regression::seeded_native_header_page_mutation_fuzz ... ok
+test journal::relational_tests::relational_crash_child ... ignored, intentional relational journal crash child
+test journal::relational_tests::relational_journal_clean_commits_and_rollbacks_no_sidecar ... ok
+test journal::relational_tests::relational_real_crash_recover_exact_rows_schema_and_indexes ... 
+running 1 test
+
+running 1 test
+
+running 1 test
+ok
+test journal::tests::hard_link_guard_and_key_file_journal_commit ... ok
+test journal::tests::journal_crash_child ... ignored, intentional child abortion
+test journal::tests::journal_tamper_identity_truncation_and_torn_header ... 
+running 1 test
+ok
+test journal::tests::real_process_crashes_before_intent_after_intent_after_header ... 
+running 1 test
+
+running 1 test
+
+running 1 test
+ok
+test journal::tests::stale_intent_refused_on_current_newer_generation_and_normal_noop_rollback ... 
+running 1 test
+ok
+test journal::tests::valid_older_appended_frame_replay_is_rejected_by_intent_digest ... 
+running 1 test
+ok
+test managed_rotation::tests::actual_new_dek_identity_preserved_snapshot_write_conflict_and_reopen ... ok
+test managed_rotation::tests::concurrent_handle_waits_and_reuses_exact_cutover ... ok
+test managed_rotation::tests::import_existing_legacy_and_replay_guard ... ok
+test managed_rotation::tests::malformed_manifest_rejected_and_existing_destination_untouched ... ok
+test managed_rotation::tests::managed_journal_crash_child ... ignored, intentional managed journal crash child
+test managed_rotation::tests::managed_journal_recovery_preserves_identity_and_intended_rows ... 
+running 1 test
+
+running 1 test
+
+running 1 test
+ok
+test managed_rotation::tests::managed_rotation_crash_child ... ignored, intentional managed DEK rotation crash child
+test managed_rotation::tests::process_crashes_at_each_manifest_cutover_boundary ... 
+running 1 test
+
+running 1 test
+
+running 1 test
+ok
+test pitr::replica::tests::actual_replica_publication_crash_prefix_and_resumption ... ok
+test pitr::replica::tests::replica_import_crash_child ... ignored, intentional replica publication crash child
+test pitr::tests::association_initialization_publication_crash_windows ... ok
+test pitr::tests::authenticated_time_chain_rejects_regression_and_mixed_versions ... ok
+test pitr::tests::legacy_v1_archive_read_append_recover_without_invented_times ... ok
+test pitr::tests::pitr_crash_child ... ignored, real PITR publication crash child
+test pitr::tests::pitr_initialization_child ... ignored, PITR association initialization crash child
+test pitr::tests::real_pitr_crash_and_uncertain_archive_publication_recovery ... ok
+test pitr::tests::recorded_time_selection_restore_and_clock_regression ... ok
+test pq_tls_policy::tests::rejects_noncanonical_or_truncated_der_envelope ... ok
+test relational::constraints::tests::canonical_constraint_catalog_bounds_mutations_and_semantic_corruption ... ok
+test relational::decimal_type::arithmetic_tests::exact_wide_sum_and_terminating_average ... ok
+test relational::decimal_type::tests::canonical_wire_and_extremes ... ok
+test relational::decimal_type::tests::exact_order_matches_independent_zero_padded_decimal_digit_reference ... ok
+test relational::foreign_keys::tests::malformed_fk_metadata_and_orphan_row_integrity ... ok
+test relational::foreign_keys::tests::reverse_dependency_corruption_is_detected ... ok
+test relational::json_type::tests::seeded_malformed_input_never_panics ... ok
+test relational::json_type::tests::strict_json_and_lossless_source ... ok
+test relational::seeded_relational_fuzz::seeded_catalog_row_and_index_bucket_mutation_fuzz ... ok
+test relational::seeded_relational_fuzz::seeded_composite_catalog_descriptor_mutations ... ok
+test relational::temporal_type::tests::every_gregorian_date_roundtrips_and_is_monotonic ... ok
+test relational::temporal_type::tests::strict_bounds_offsets_and_timestamp_property ... ok
+test relational::tests::authenticated_posting_page_tampering_blocks_queries_and_compaction ... ok
+test relational::tests::authenticated_secondary_page_corruption_blocks_index_use_and_compaction ... ok
+test relational::tests::auto_id_catalog_bounds_and_semantic_watermark_corruption ... ok
+test relational::tests::catalog_history_encoding_corruption_and_retired_cap_fail_closed ... ok
+test relational::tests::composite_descriptor_and_semantic_bucket_corruption_rejected ... ok
+test relational::tests::covering_semantic_payload_corruption_and_descriptor_mutations_fail_closed ... ok
+test relational::tests::decimal_hash_collision_and_canonical_duplicate ... ok
+test relational::tests::forced_composite_hash_collision_exact_tuple_uniqueness_and_same_hash_update ... ok
+test relational::tests::forced_fulltext_collision_exact_membership_same_hash_update_and_corruption ... ok
+test relational::tests::forced_text_hash_collision_preserves_exact_unique_and_nonunique_equality ... ok
+test relational::tests::malformed_posting_count_detected_with_valid_page_crc ... ok
+test relational::tests::partial_semantic_corruption_and_predicate_descriptor_bounds ... ok
+test relational::tests::rejects_malformed_catalog_and_typed_rows ... ok
+test relational::tests::retired_name_descriptor_and_global_collision_fail_closed ... ok
+test relational::tests::semantic_unique_index_corruption_detected_even_with_valid_page_checksums ... ok
+test relational::tests::uuid_hash_collision_preserves_exact_unique_values ... ok
+test remote_sql::tests::bounded_typed_frame_mutation_and_exact_roundtrip ... ok
+test replicated_apply::tests::apply_crash_child ... ignored, intentional native replica apply process crash helper
+test replicated_apply::tests::atomic_apply_process_crash_old_or_exact_new_marker_and_data ... 
+running 1 test
+
+running 1 test
+ok
+test replicated_apply::tests::strict_bounded_batch_roundtrip ... ok
+test rotation::tests::actual_process_abort_after_first_and_second_synced_slot ... 
+running 1 test
+
+running 1 test
+ok
+test rotation::tests::rotation_crash_child ... ignored, intentional child abortion
+test server::account_activation::tests::activation_fault_child ... ignored, child process fault fixture, run by activation_publication_crash_and_uncertainty
+test server::account_activation::tests::activation_publication_crash_and_uncertainty ... ok
+test server::election_transport::tests::endpoint_map_requires_exact_independent_pin_and_unique_complete_membership ... ok
+test server::election_transport::tests::incoming_higher_term_supersedes_campaign_while_peer_network_waits ... ok
+test server::election_transport::tests::independent_floor_sink_rejects_durable_fork_or_missing_output ... ok
+test server::replica_pull::tests::live_strict_pull_bounded_spool_revoke_and_exact_replica ... ok
+test server::replica_pull::tests::strict_discovery_exact_history_and_bounded_bridge ... ok
+test server::replica_pull::tests::strict_target_frame_and_budget ... ok
+test server::tests::audit_new_file_only_and_bounded_no_payload ... ok
+test server::tests::rate_map_bounded_expiration_and_resource_policy ... ok
+test sql::seeded_sql_execution_fuzz::mutated_sql_scripts_never_publish_rollback_wrapped_changes ... ok
+test sql::seeded_sql_fuzz::seeded_mutated_sql_tokenizer_parser_no_panic_or_stall ... ok
+test sql::sorting::tests::actual_multi_pass_merge_exact_and_cleanup_on_cancel_or_disk_bound ... ok
+test sql::sorting::tests::encrypted_frames_identity_sequence_end_and_tamper_fail_closed ... ok
+test sql::sorting::tests::run_and_intermediate_distinct_pruning_exact_tuple_semantics ... ok
+test sql::sorting::tests::typed_sort_codec_exact_and_mutated_frames_bounded ... ok
+test topology::ownership::tests::actual_enrollment_crash_windows ... ok
+test topology::ownership::tests::enrollment_crash_child ... ignored, intentional topology publication crash helper
+test unit::android_flock_shim_semantics ... ok
+test unit::crc_reference ... ok
+test unit::offsets ... ok
+test unit::slicing_matches_original_crc_and_chunking ... ok
+
+test result: ok. 81 passed; 0 failed; 14 ignored; 0 measured; 0 filtered out; finished in 313.42s
+

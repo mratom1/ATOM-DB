@@ -6,7 +6,7 @@ from replica_follow_e2e import start, terminate
 from managed_dek_e2e import wait_line, send
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument("--cli",type=pathlib.Path,default=ROOT/"target/release/atomdb-election");ap.add_argument("--native-apply",action="store_true");ap.add_argument("--legacy-cli",type=pathlib.Path);ap.add_argument("--catchup",action="store_true");ap.add_argument("--online-native",action="store_true");a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument("--cli",type=pathlib.Path,default=ROOT/"target/release/atomdb-election");ap.add_argument("--native-apply",action="store_true");ap.add_argument("--legacy-cli",type=pathlib.Path);ap.add_argument("--catchup",action="store_true");ap.add_argument("--online-native",action="store_true");ap.add_argument("--heartbeat",action="store_true");a=ap.parse_args()
     if a.online_native:a.native_apply=True
     mask=os.umask(0o077)
     try:
@@ -91,7 +91,14 @@ def main():
                 if ok:assert "verified_committed_payload=true" in o
             try:
                 launch(1,path("activated1"));launch(2,path("activated2"))
-                cert=campaign("term1.cert");f2=anchor(2,"anchor2-1");stop(2,True)
+                cert=campaign("term1.cert")
+                if a.heartbeat:
+                    r=command(1,f"heartbeat\t{cert}\t1","heartbeat_result");assert "majority=true" in r and "acknowledged=2" in r,r
+                    r=command(2,"heartbeat-status","heartbeat_status");assert "term=1" in r and "sequence=1" in r,r
+                    r=command(1,f"heartbeat\t{cert}\t1","heartbeat_result");assert "majority=false" in r,r
+                    r=command(1,f"heartbeat\t{cert}\t2","heartbeat_result");assert "majority=true" in r,r
+                    status(2,0,0)
+                f2=anchor(2,"anchor2-1");stop(2,True)
                 replicate(cert,payloads[0],False);status(1,1,0)
                 launch(2,f2);resume(1);status(1,1,1);status(2,1,1)
                 f1=anchor(1,"anchor1-1");f2=anchor(2,"anchor2-2");stop(1);stop(2)
@@ -107,6 +114,10 @@ def main():
                 replicate(cert,payloads[2],False);status(1,3,2);status(2,2,2)
                 f1=anchor(1,"anchor1-3");stop(1);launch(1,f1);resume(3);status(1,3,3);status(2,3,3)
                 newer=campaign("term2.cert")
+                if a.heartbeat:
+                    error=command(1,f"heartbeat\t{cert}\t3","election_control_error");assert "current" in error,error
+                    r=command(1,f"heartbeat\t{newer}\t1","heartbeat_result");assert "majority=true" in r,r
+                    r=command(2,"heartbeat-status","heartbeat_status");assert "term=2" in r and "sequence=1" in r,r
                 error=command(1,f"replicate\t{cert}\t{payloads[3]}","election_control_error");assert "current" in error,error;status(1,3,3)
                 launch(3,path("activated3"))
                 replicate(newer,payloads[3],True,expected_remote=1);status(1,4,4);status(2,4,4);status(3,0,0)
@@ -157,6 +168,7 @@ def main():
                             assert hashlib.sha256(native.read_bytes()).digest()==before
                     print("PASS separate native encrypted mode-3 file on each node; exact committed replicas; restart no duplicate application")
                     if a.online_native:print("PASS actual online native apply on each committed node; native reads while listener running; startup replays fresh native file before readiness")
+                if a.heartbeat:print("PASS signed current-term strict-PQ heartbeat contact, exact node receipt, replay and stale-term refusal; no commit or lease from heartbeat")
                 print("PASS strict-PQ network append/ACK/commit receipt 3 V2 processes; minority accepted not committed; exact resume; failed floor withheld ACK, recovered exact log; wrong leaf before payload; stale certificate and malformed frame rejected; missing prefix refused; independent committed byte checks and no plaintext journal")
             finally:
                 for i in list(processes):

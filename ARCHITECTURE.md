@@ -42,3 +42,16 @@ In-process shared owner and raw/relational immutable snapshots implemented. Phys
 ## မြန်မာလို အနှစ်ချုပ်
 
 Rust core ထဲတွင် disk page storage၊ B+ Tree၊ cache၊ SQL parsing/planning နှင့် transaction စနစ်တို့ သီးခြားရှိသည်။ UI နှင့် SDK များသည် C ABI သို့မဟုတ် ထောက်ပံ့ထားသော network API မှ core ကို ခေါ်သုံးသည်။ Data အားလုံးကို RAM ထဲ တစ်ခါတည်း မတင်ရန် ရည်ရွယ်ထားသည်။ Embedded တွင် internet မလိုဘဲ self-hosted remote mode တွင် မိမိပိုင် endpoint များသာ သုံးသည်။
+
+## မြန်မာဘာသာဖြင့် အင်ဂျင် တည်ဆောက်ပုံ အသေးစိတ်
+
+ATOM DB ၏ Rust core မှာ binary page store၊ native B+ tree၊ relational catalog၊ SQL parser/validator/executor၊ storage transaction နှင့် optional TLS server ဟူသော အပိုင်းများ ခွဲထားသည်။ Existing SQLite/PostgreSQL စသည်တို့ကို အောက်ခံ engine အဖြစ် မသုံးပါ။ Standard audited crypto/network/OS library များကိုတော့ cryptographic primitive နှင့် system integration အတွက် သုံးခြင်းဖြစ်သည်။
+
+1. **Storage path:** Database open တွင် version/size/generation ကို စစ်သည်။ Point lookup ပြုလုပ်လျှင် root မှ child pointer အတိုင်း B+ tree ကို အဆင့်လိုက်ရှာပြီး တစ် database လုံး RAM ထဲ မဖတ်ပါ။ Cache နှင့် staging memory ကို ကန့်သတ်ထားလို့ large dataset အတွက် bounded page loading ဖြစ်သည်။
+2. **Writes:** COW သည် ပြောင်းထားသော leaf/path page အသစ်တည်ဆောက်ပြီး commit အတည်ပြုမှ root/header generation အသစ် publish လုပ်သည်။ Abort/rollback မှာ old generation ကို ဆက်ဖတ်နိုင်သေးသည်။ အပို page များက file size တိုးစေနိုင်သဖြင့် sorted bulk loading၊ staged writes နှင့် verified offline compaction က သက်သာစေသည်။
+3. **Relational path:** SQL tokenizer/parser မှ statement ကို AST အဖြစ်ပြောင်း၊ schema နှင့် type/constraint စစ်၊ available index path ကို ရွေးပြီး native storage မှ result stream ပြန်ထုတ်သည်။ General cost optimizer မပြီးသေးသဖြင့် EXPLAIN နှင့် workload benchmark ကို အားထားပါ။
+4. **Encryption path:** Page abstraction အောက်တွင် authenticated encrypted backing ထားသဖြင့် ordinary DB operations သည် encrypted-at-rest data ကို လိုအပ်သလောက်သာ ဝင်ရောက်သည်။ Key custody နှင့် rollback anchor ကို engine အပြင် သီးသန့်ထိန်းရန်လိုသည်။
+5. **Embedded:** App ထဲ SDK ကို link/import ပြုလုပ်ပြီး developer ၏ device sandbox တွင် native file ကို ဖွင့်သုံးနိုင်သည်။ Internet၊ service account၊ ATOM owner server မလိုပါ။
+6. **Server:** Developer/organization ၏ ကိုယ်ပိုင် server တွင် ATOM DB process ကို run ပြီး client များက TLS ဖြင့်တိုက်ရိုက်ချိတ်နိုင်သည်။ Native owner key နှင့် account permissions တို့ကို server ပိုင်ရှင် စီမံရသည်။
+7. **Distributed:** Signed range topology၊ replica archive နှင့် quorum replicated raw log တို့သည် သီးခြား scope များဖြစ်သည်။ Data owner က node တစ်ခုစီကို ကိုယ်တိုင် deploy ပေးရမည်။ General relational multi-shard transaction မပြီးသေးပါ။
+8. **SDK / Studio:** Rust native library ကို C ABI အဖြစ်ထုတ်၍ Dart FFI၊ JVM JNI၊ Python၊ Go၊ Node နှင့် .NET wrapper များမှ ခေါ်သုံးသည်။ Flutter UI သည် native engine ၏ actual data CRUD/SQL ကို လုပ်ဆောင်ပြီး cursor-based page များသာ ဖတ်ရန် ရည်ရွယ်သည်။ Platform-specific runtime test မရှိသေးသော OS ကို အောင်သည်ဟု မဆိုပါ။

@@ -1,0 +1,18 @@
+start dense 100000 free=15747883008
+mode=dense records=100000 width=8 page_size=65536 encryption=on durable_commit=on load_s=6.713279 records_per_s=14896 bytes=930432 open_s=1.976123 verify_s=0.005827 exact_verified=100000 p50_us=0.341 p95_us=0.492 p99_us=0.661 max_us=1853.079
+exit=0 peak_rss_kib=67072 user_s=5.207243 sys_s=3.305476
+start raw 100000 free=15747112960
+mode=raw records=100000 width=8 page_size=65536 encryption=on durable_commit=on load_s=1.210769 records_per_s=82592 bytes=3291168 open_s=2.533340 verify_s=0.024003 exact_verified=100000 p50_us=1.262 p95_us=1.923 p99_us=3.567 max_us=764.541
+exit=0 peak_rss_kib=67116 user_s=2.887598 sys_s=0.551554
+start dense 1000000 free=15746330624
+mode=dense records=1000000 width=8 page_size=65536 encryption=on durable_commit=on load_s=1.520349 records_per_s=657744 bytes=8143792 open_s=0.663471 verify_s=0.030091 exact_verified=1000000 p50_us=0.621 p95_us=0.962 p99_us=199.824 max_us=5676.536
+exit=0 peak_rss_kib=67032 user_s=1.829386 sys_s=0.405850
+start raw 1000000 free=15738318848
+mode=raw records=1000000 width=8 page_size=65536 encryption=on durable_commit=on load_s=0.662722 records_per_s=1508928 bytes=32144608 open_s=0.269263 verify_s=0.223550 exact_verified=1000000 p50_us=303.067 p95_us=449.481 p99_us=899.624 max_us=14101.526
+exit=0 peak_rss_kib=67152 user_s=3.503068 sys_s=0.358927
+start dense 10000000 free=15736844288
+mode=dense records=10000000 width=8 page_size=65536 encryption=on durable_commit=on load_s=1.890542 records_per_s=5289487 bytes=80211816 open_s=0.259291 verify_s=0.307298 exact_verified=10000000 p50_us=173.174 p95_us=249.607 p99_us=445.554 max_us=10141.833
+exit=0 peak_rss_kib=66944 user_s=3.314294 sys_s=0.861204
+start raw 10000000 free=15735500800
+mode=raw records=10000000 width=8 page_size=65536 encryption=on durable_commit=on load_s=8.587939 records_per_s=1164424 bytes=320613432 open_s=0.816823 verify_s=3.945427 exact_verified=10000000 p50_us=415.437 p95_us=2177.065 p99_us=5354.904 max_us=305084.349
+exit=0 peak_rss_kib=67068 user_s=16.442300 sys_s=3.963933

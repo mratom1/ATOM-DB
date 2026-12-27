@@ -245,3 +245,79 @@ fn historical_majority_proof_repairs_only_strictly_older_uncommitted_suffix(){
     a.install_committed_entry(&cert,&new,&proof2).unwrap();assert_eq!(&*a.committed_payload(2).unwrap(),b"new majority second");
     assert_eq!(a.state().unwrap().committed,c.state().unwrap().committed);
 }
+
+#[test]
+fn inherited_majority_accepted_tail_preserved_and_current_term_barrier_commits_prefix(){
+    use atomdb::replicated_apply::{ReplicatedRawDb,Mutation,encode_batch};
+    let f=Fixture::new_raw();let mut a=f.create(1);let mut b=f.create(2);let mut c=f.create(3);
+    for n in [&mut a,&mut b,&mut c]{n.enable_replicated_log().unwrap();}
+    let old=f.elect(&mut a,&mut b);
+    let first=encode_batch(&[Mutation::Put{key:1,value:b"retained first"}]).unwrap();
+    let second=encode_batch(&[Mutation::Put{key:2,value:b"retained second"}]).unwrap();
+    let (e1,ack1)=a.propose_entry(&old,&first).unwrap();let back1=b.append_entry(&old,&e1).unwrap();
+    let proof1=CommitCertificate::build(&f.m,&old,header(&e1),&[ack1,back1]).unwrap();
+    let (e2,_ack2)=a.propose_entry(&old,&second).unwrap();b.append_entry(&old,&e2).unwrap();
+    let old_positions=[a.accepted_header(1).unwrap().position(),a.accepted_header(2).unwrap().position()];
+    assert_eq!(a.state().unwrap().committed,LogPosition::GENESIS);assert_eq!(b.state().unwrap().committed,LogPosition::GENESIS);
+    let new=f.elect(&mut b,&mut c);
+    assert_eq!(b.state().unwrap().term,2);assert_eq!(b.state().unwrap().last,old_positions[1]);
+    assert!(a.adoption_artifact(&new,1).is_err());
+    let (previous,entry,chain)=b.adoption_artifact(&new,1).unwrap();assert!(!chain.is_empty());
+    let mut bad=chain.to_vec();bad[0]^=1;let before=c.state().unwrap();
+    assert!(c.adopt_entry(&new,&previous,&entry,&bad).is_err());assert_eq!(c.state().unwrap(),before);
+    assert!(c.append_entry(&old,&e1).is_err());
+    let receipt=c.adopt_entry(&new,&previous,&entry,&chain).unwrap();
+    assert_eq!(e::AdoptionReceipt::verify(&f.m,&new,old_positions[0],&receipt).unwrap().node,id(3));
+    assert!(AppendAck::verify(&f.m,&old,header(&e1),&receipt).is_err());
+    assert_eq!(c.state().unwrap().last,old_positions[0]);assert!(c.committed_payload(1).is_err());
+    let (previous,entry,chain)=b.adoption_artifact(&new,2).unwrap();assert!(chain.is_empty());c.adopt_entry(&new,&previous,&entry,&chain).unwrap();
+    let floor=c.state().unwrap().checkpoint;drop(c);let mut c=f.open(3,floor).unwrap();assert_eq!(c.state().unwrap().last,old_positions[1]);assert_eq!(c.state().unwrap().term,2);
+    let (barrier,ack)=b.propose_entry(&new,b"ATDBNOP1").unwrap();let back=c.append_entry(&new,&barrier).unwrap();
+    let proof=CommitCertificate::build(&f.m,&new,header(&barrier),&[ack,back]).unwrap();b.commit_entry(&proof).unwrap();c.commit_entry(&proof).unwrap();
+    assert_eq!(c.state().unwrap().committed.index,3);
+    assert_eq!(c.accepted_header(1).unwrap().position(),old_positions[0]);assert_eq!(c.accepted_header(2).unwrap().position(),old_positions[1]);
+    assert_eq!(&*c.committed_payload(1).unwrap(),&*first);assert_eq!(&*c.committed_payload(2).unwrap(),&*second);
+    // A valid older proof now exactly matches the retained committed prefix;
+    // no new old-term ACK or rewritten entry was needed.
+    assert_eq!(c.install_committed_entry(&old,&e1,&proof1).unwrap(),c.state().unwrap().checkpoint);
+    let mut db=ReplicatedRawDb::create(f.d.path().join("barrier-native.atomdb"),4096,b"test raw barrier",None,&c).unwrap();
+    for _ in 0..3{assert!(db.apply_next(&c).unwrap());}
+    assert!(!db.apply_next(&c).unwrap());assert_eq!(db.check(&c).unwrap(),2);
+    assert_eq!(db.get(&c,1).unwrap().unwrap(),b"retained first");assert_eq!(db.get(&c,2).unwrap().unwrap(),b"retained second");
+    assert_eq!(db.progress(&c).unwrap().applied.index,3);
+    // Previously unavailable original leader can receive committed antecedents
+    // of the barrier proof, even after the current election advances.
+    let _later=f.elect(&mut b,&mut c);
+    assert!(b.committed_artifact(1).is_err());
+    let (cert,artifact,terminal,chain)=b.covered_committed_artifact(1).unwrap();assert!(!chain.is_empty());
+    let mut tampered=chain.to_vec();tampered[0]^=1;let before=a.state().unwrap();
+    assert!(a.install_covered_entry(&cert,&artifact,&terminal,&tampered).is_err());assert_eq!(a.state().unwrap(),before);
+    let (cert2,artifact2,terminal2,chain2)=b.covered_committed_artifact(2).unwrap();
+    assert!(a.install_covered_entry(&cert2,&artifact2,&terminal2,&chain2).is_err());assert_eq!(a.state().unwrap(),before);
+    let floor=a.install_covered_entry(&cert,&artifact,&terminal,&chain).unwrap();assert_eq!(a.state().unwrap().committed.index,1);assert!(a.committed_payload(2).is_err());
+    drop(a);let mut a=f.open(1,floor).unwrap();
+    let (ac,ae,ap,achain)=a.covered_committed_artifact(1).unwrap();assert_eq!(ac,cert);assert_eq!(&*ae,&*artifact);assert_eq!(&*ap,&*terminal);assert_eq!(&*achain,&*chain);
+    a.install_covered_entry(&cert2,&artifact2,&terminal2,&chain2).unwrap();
+    assert_eq!(a.state().unwrap().committed.index,2);assert!(a.committed_payload(3).is_err());
+    let (cert3,artifact3,terminal3,chain3)=b.covered_committed_artifact(3).unwrap();assert!(chain3.is_empty());
+    a.install_covered_entry(&cert3,&artifact3,&terminal3,&chain3).unwrap();assert_eq!(a.state().unwrap().committed,c.state().unwrap().committed);
+    assert_eq!(&*a.committed_payload(1).unwrap(),&*first);assert_eq!(&*a.committed_payload(2).unwrap(),&*second);
+}
+
+#[test]
+fn heartbeat_exact_signed_contact_advances_term_without_vote_commit_or_old_lease(){
+    let f=Fixture::new();let mut a=f.create(1);let mut b=f.create(2);let mut c=f.create(3);
+    for n in [&mut a,&mut b,&mut c]{n.enable_replicated_log().unwrap();}
+    let cert=f.elect(&mut a,&mut b);let heartbeat=a.heartbeat(&cert,1).unwrap();
+    let h=e::Heartbeat::verify(&f.m,&cert,&heartbeat).unwrap();assert_eq!(h.term,1);assert_eq!(h.sequence,1);
+    let before=b.state().unwrap();let receipt=b.observe_heartbeat(&cert,&heartbeat).unwrap();
+    let response=e::HeartbeatReceipt::verify(&f.m,&cert,&heartbeat,&receipt).unwrap();assert_eq!(response.node,id(2));assert_eq!(b.state().unwrap(),before);
+    let before_c=c.state().unwrap();let response=c.observe_heartbeat(&cert,&heartbeat).unwrap();let response=e::HeartbeatReceipt::verify(&f.m,&cert,&heartbeat,&response).unwrap();
+    assert_eq!(response.node,id(3));assert_eq!(c.state().unwrap().term,1);assert_eq!(c.state().unwrap().voted_for,None);
+    assert_eq!(c.state().unwrap().committed,before_c.committed);assert_eq!(c.state().unwrap().last,before_c.last);
+    let newer=a.heartbeat(&cert,2).unwrap();assert!(e::HeartbeatReceipt::verify(&f.m,&cert,&newer,&receipt).is_err());
+    let mut altered=heartbeat.clone();altered[200]^=1;assert!(b.observe_heartbeat(&cert,&altered).is_err());assert_eq!(b.state().unwrap(),before);
+    assert!(a.heartbeat(&cert,0).is_err());b.start_election().unwrap();let latest=b.state().unwrap();
+    assert!(b.observe_heartbeat(&cert,&heartbeat).is_err());assert_eq!(b.state().unwrap(),latest);
+    assert_eq!(a.state().unwrap().committed,LogPosition::GENESIS);
+}

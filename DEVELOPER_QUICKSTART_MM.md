@@ -35,3 +35,28 @@ Server ကို သီးခြား run ထားပါ။ Owner က public k
 Python connect_remote, Go ConnectRemote, Node RemoteDatabase, C# Database.ConnectRemote ကနေ native TLS ချိတ်ပြီး SQL ခေါ်နိုင်ပါတယ်။ Browser ထဲသို့ database private key မပေးပါနဲ့။ examples/developer/python/backend.py မှာ real REST API POST/GET/PATCH/DELETE နမူနာရှိပါတယ်။ Production မှာ ကိုယ်ပိုင် user auth၊ HTTPS၊ access control နှင့် secret storage ထပ်လိုပါတယ်။
 
 **စစ်ထားတာနှင့် လိုအပ်ချက်:** အထက်ပါ Linux SDK များကို လက်တွေ့ native engine နှင့်စစ်ထားသည့် scope ကို TEST_REPORT_SDK.md တွင် ဖော်ပြထားပါတယ်။ Full MVCC၊ live key lifecycle၊ PG/MySQL/MongoDB direct migration၊ distributed architecture၊ OS အစုံ binary runtime တွေ အပြည့်အစုံမပြီးသေးပါ။ Developer Guide အင်္ဂလိပ်အသေးစိတ်က DEVELOPER_QUICKSTART.md ဖြစ်ပါတယ်။
+
+## ကိုယ်ပိုင် app/backend မှ အဆင့်လိုက် စမ်းသုံးပုံ
+
+**အဆင့် ၁။** SDK package ကို checksum စစ်ပြီး ဖြည်ပါ။ CPU architecture x86_64/arm64 နှင့် OS ကိုက်ညီရမည်။ Linux မှာ `source ./use-linux-sdk.sh` သုံးခြင်းဖြင့် library loader/cgo paths မှန်စေသည်။ နမူနာ password သည် test အတွက်သာ သုံးပါ။
+
+**အဆင့် ၂။** `CREATE TABLE notes(id UNSIGNED PRIMARY KEY,note TEXT)` ကဲ့သို့ schema ဖန်တီးပါ။ `INSERT INTO notes VALUES(?,?)` တွင် typed values ကို parameter အဖြစ် ပေးပါ။ User input ကို SQL string ထဲ concatenation မလုပ်ပါနှင့်။ `SELECT note FROM notes WHERE id=?` ဖြင့် သီးခြား record ကိုရှာနိုင်ပြီး UPDATE/DELETE ကို primary key condition နဲ့လုပ်နိုင်သည်။
+
+**အဆင့် ၃။** App ပိတ်မီ DB handle ကို close လုပ်ပါ။ Handle ဖွင့်ထားသော file ကို သီးခြား process/writer က တစ်ပြိုင်နက် ပြင်လျှင် ownership conflict ဖြစ်နိုင်သည်။ Query အများကြီးရှိလျှင် streaming callback/each API ကို အသုံးပြုပါ။
+
+**အဆင့် ၄။** Password/optional external key file ဖြင့် encrypted .atomdb ဖန်တီးပါ။ Password ကို code ထဲ hardcode မလုပ်ပါနှင့်။ Embedded user device မှ database ဖိုင်ကို app private storage တွင် ထားပါ။ Built-in backup API သုံး၍ output သီးသန့်ထုတ်ပြီး restore verification လုပ်ပါ။
+
+**အဆင့် ၅။** Server mode ရွေးမည်ဆို သက်ဆိုင်ရာ developer ပိုင် server မှ setup လုပ်ရမည်။ TLS certificate trust သတ်မှတ်၊ AUTH3 account နှင့် permissions ကို provision လုပ်၊ server သို့ query ပို့ပါ။ Example server command ကို DEVELOPER_QUICKSTART.md ထဲတွင် အတိအကျထားသည်။ Strict PQ certificates သုံးရန် `--strict-pq-certs` လိုအပ်သည်။ Backend app မှ database credentials ကို user browser သို့မပို့ပါနှင့်။
+
+### Language အလိုက် အသုံးပြုနည်း
+- **Python:** package install ပြီး `connect` context manager ထဲ execute/query ခေါ်ပါ။ Streaming အတွက် each() သုံးပါ။ Remote အတွက် connect_remote သီးသန့်ဖြစ်သည်။
+- **Node:** `Database` သို့ `RemoteDatabase` ကို import လုပ်ပါ။ u64 အတွက် BigInt (ဥပမာ 1n) သုံးပါ။ Browser မှ native Node addon ကို တိုက်ရိုက်မသုံးနိုင်ပါ။
+- **Go:** cgo နှင့် native library လိုသည်။ Local module replace လုပ်ပြီး `atomdb.Open` / Execute callback / Close သုံးပါ။ u64 အတွက် uint64 ပေးပါ။
+- **C#:** Linux x64 NuGet အသုံးပြုနိုင်ပြီး `using var db=Database.Open(...)` ဖြင့် handle disposal ထိန်းပါ။ u64 literal ကို 1UL သုံးပါ။
+- **C/C++:** header နှင့် library link လုပ်၊ handle/error status နှင့် callback buffer lifetime စည်းမျဉ်းအတိုင်း လုပ်ပါ။
+- **Java/Kotlin:** JAR/JNI နှင့် platform .so/DLL မှန်ကန်ရမည်။ Android ABI နှင့် physical runtime ကို သီးခြား verify လုပ်ပါ။
+- **Flutter/Dart:** local package dependency နှင့် native library ကို app package ထဲ ထည့်ပါ။ ကြီးသော query ကို UI isolate ထဲ block မဖြစ်စေပါနှင့်။
+- **Rust:** `RelDb::create_encrypted`၊ prepared query၊ transaction နှင့် streaming API ကို တိုက်ရိုက်သုံးပါ။ Rust အတွက် native dense mode4 (immutable fixed-width) နှင့် raw/relational mode တို့ကို usage လိုအပ်ချက်အလိုက် ခွဲရွေးပါ။
+
+### Version နှင့် error စီမံခြင်း
+Query row များ အချို့ပြန်လာရုံနှင့် operation အောင်သည်ဟု မယူဆပါ။ Final success ကိုစစ်ပါ။ Transport ပျက်သွားသော write အတွက် actual commit အခြေအနေကို စစ်ပြီးမှ retry လုပ်ရသည်။ Database ကို အဟောင်း engine binary နှင့် မသိသော format တွေ ပြန်ရေးမလုပ်ပါနှင့်။ `CURRENT_FEATURE_MATRIX.md` တွင် platform လိုက် အောင်ခဲ့သော runtime စမ်းသပ်မှုများနှင့် genuine limitations သီးသန့်ဖော်ပြထားပါသည်။

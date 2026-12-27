@@ -1058,4 +1058,9 @@ mod tests{
 #[path="election_transport.rs"]
 mod election_transport;
 #[cfg(all(unix,feature="server-pq"))]
-pub use election_transport::{ElectionPeerMap,ElectionNetwork,ElectionControl,CampaignReport,ReplicationReport,NativeApplyStatus,ELECTION_ALPN,REPLICATED_LOG_ALPN};
+pub use election_transport::{ElectionPeerMap,ElectionNetwork,ElectionControl,CampaignReport,ReplicationReport,NativeApplyStatus,HeartbeatHint,HeartbeatReport,ELECTION_ALPN,REPLICATED_LOG_ALPN};
+#[cfg(all(unix,feature="server-pq"))]
+#[path="election_auto.rs"]
+mod election_auto;
+#[cfg(all(unix,feature="server-pq"))]
+pub use election_auto::{AutoElection,AutoConfig,AutoStatus};

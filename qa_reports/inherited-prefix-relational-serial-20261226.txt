@@ -1,0 +1,16 @@
+    Finished `release` profile [optimized] target(s) in 0.33s
+     Running tests/relational.rs (target/release/deps/relational-e2d1bcf83dc0cd5c)
+
+running 7 tests
+test catalog_crash_preserves_previous_snapshot ... 
+running 1 test
+ok
+test crash_table_writer ... ignored, child abort helper
+test invalid_type_duplicate_and_null_do_not_commit ... ok
+test multiple_roots_same_keys_utf8_rollback_reopen ... ok
+test multiple_table_bulk_bounded_range ... ok
+test raw_v1_unchanged_and_mode_separation ... ok
+test sql_real_crud_and_atomic_script ... ok
+
+test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.23s
+

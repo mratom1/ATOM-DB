@@ -227,3 +227,33 @@ Reproducible `cargo build --offline --locked --release --features server-pq --ex
 ## မြန်မာလို အနှစ်ချုပ်
 
 အမြန်နှုန်းများသည် hardware၊ record size၊ cache၊ encryption၊ durability နှင့် workload တို့အပေါ် မူတည်သည်။ 64-byte record တစ်သိန်းကို local quorum နှင့် encrypted replica နှစ်ခုတွင် 3.55 စက္ကန့်၊ တစ်သန်းကို 41.75 စက္ကန့်ဖြင့် သိမ်းခဲ့ပြီး ပြန်ဖွင့်၍ နှစ်ခုလုံး၏ record အားလုံး တိတိကျကျ တူကြောင်း အတည်ပြုခဲ့သည်။ တစ်သန်းအတွက် native file တစ်ခု 186.8 MB၊ log တစ်ခု 85.9 MB၊ peak RAM 70.5 MiB ဝန်းကျင်ရှိသည်။ WAN သို့မဟုတ် ဘီလျံချီ distributed benchmark အောင်ပြီးဟု မဆိုလိုပါ။
+
+## Actual 1,000,000,000-record encrypted dense snapshot — 2026-12-26
+
+This is a specialized native **immutable, contiguous u64 ID, fixed-width 8-byte payload** workload, not a mutable SQL, distributed or arbitrary variable-width record benchmark. Dedicated mode 4 uses the existing authenticated native backing and B+ tree index, packed leaves with checked implicit offsets. The exact source experiment uses `examples/dense_bench.rs` (native mode4, compared with normal native raw mode1 on identical deterministic values). No compression trick or omitted values: every one of the 1,000,000,000 values is physically stored, an eight-byte payload per record. Both small and billion runs closed and reopened the encrypted database, visited all keys in sequence, compared every value, checked recorded count and authenticated pages, then tested 10,000 deterministic random lookups. Commit uses normal durable publication. Benchmark ran on a shared Linux x86_64 cloud ext4 virtual disk; physical hardware details not exposed, no controlled cache flush, other tests active, no cold-cache or competitors' performance claim. See exact host and log-derived measurements in `benchmarks/dense-linux-20261226.json` and original logs.
+
+| Actual workload | Durable build | Physical file | Exact full verify | Random P95 |
+|---|---:|---:|---:|---:|
+| 100k dense | 6.713279 s | 930,432 B | 0.005827 s | 0.492 µs |
+| 100k raw | 1.210769 s | 3,291,168 B | 0.024003 s | 1.923 µs |
+| 1M dense | 1.520349 s | 8,143,792 B | 0.030091 s | 0.962 µs |
+| 1M raw | 0.662722 s | 32,144,608 B | 0.223550 s | 449.481 µs |
+| 10M dense | 1.890542 s | 80,211,816 B | 0.307298 s | 249.607 µs |
+| 10M raw | 8.587939 s | 320,613,432 B | 3.945427 s | 2177.065 µs |
+| **1B dense** | **99.151913 s** | **8,009,924,040 B** | **58.879535 s** | **3.628463 ms** |
+
+1B exact values verified: **1,000,000,000**; 10,085,534 records/s build (including KDF/durable commit), 0.545230 s reopen, P50 406.441 µs / P95 3628.463 µs / P99 8563.940 µs / max 58545.854 µs, child peak RSS 66,824 KiB (65.26 MiB), user CPU 103.588612 s, system CPU 60.827384 s. Successful exit code 0; temporary file was removed and disk capacity recovered. Small cases include shared host noise, especially KDF/open and durable write timings; dense is not uniformly faster. 1B ordinary mutable native/SQL or equivalent concurrent/distributed workload remains unexecuted; no comparison against external database engines at this scale.
+
+Reproduction:
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 cargo build --release --locked --example dense_bench
+# choose an owned scratch directory with >=11 GB free for safe 1B run
+target/release/examples/dense_bench 1000000000 /path/to/scratch dense
+target/release/examples/dense_bench 10000000 /path/to/scratch dense
+target/release/examples/dense_bench 10000000 /path/to/scratch raw
+```
+
+### မြန်မာလို စမ်းသပ်မှုနည်းလမ်းနှင့် ရလဒ်
+1 ဘီလီယံ record ကို cloud 20 GB virtual ext4 disk ပေါ်တွင် အမှန်တကယ် ထည့်ပြီး 8,009,924,040 bytes (8.01 GB) ရှိသော native encrypted file ထွက်ခဲ့သည်။ Record တစ်ခုကို 8-byte payload အပြည့် ထည့်ထားပြီး u64 key ကို contiguous index အလိုက်တွက်ယူသည်။ Data တစ်ခုလုံးကို RAM ထဲမထည့်ပါ။ Commit ပြီး file ကိုပိတ်၊ password ဖြင့်ပြန်ဖွင့်၊ 1,000,000,000 record အားလုံး၏ key အစဉ်နှင့် value bytes ကို တစ်ခုချင်း တူညီကြောင်း စစ်ပြီးနောက် random lookup 10,000 ကြိမ်ကိုလည်း တန်ဖိုးမှန်ကြောင်း အတည်ပြုခဲ့သည်။ Write 99.15 စက္ကန့်၊ full verification 58.88 စက္ကန့်၊ peak process RAM 65.26 MiB နဲ့ အောင်ခဲ့သည်။ Database ကို အသုံးပြုပြီးသား production user data အပေါ် မစမ်းသပ်ဘဲ synthetic data သီးသန့် သုံးခဲ့သည်။
+
+ဒီ mode သည် record အရှည်တူပြီး key အစဉ်လိုက် immutable snapshot များအတွက် ရည်ရွယ်ထားသည်။ Arbitrary mutable SQL၊ UPDATE/DELETE၊ general joins၊ distributed 1B workload အတွက် သက်သေမဟုတ်ပါ။ Benchmark တွင် disk cache ကို သီးသန့် flush မလုပ်ထားသလို cloud တွင် အခြား tests ပြေးနေသောကြောင့် အမြန်ဆုံး database ဟု ယှဉ်ပြိုင်ကြေညာရန် မလုံလောက်ပါ။ တူညီသော 10M synthetic workload တွင် dense file 80.21 MB၊ raw 320.61 MB ဖြစ်ပြီး အရွယ်အစား ~75% သက်သာခဲ့သော်လည်း 100k/1M build timing တွင် raw က မြန်ချိန်ရှိသည်။

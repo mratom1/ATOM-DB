@@ -1701,3 +1701,45 @@ commit ပြီးသော်လည်း apply မလုပ်ရသေးသ
 Local native အသုံးပြုနိုင်ခြင်းနှင့် log commit တို့ကို status တွင် သီးခြားပြသည်။
 အတည်မပြုရသေးသည့် data ကို မဖတ်နိုင်ပါ။ Remote SQL transaction/leader lease
 အပြည့်အစုံကို မသတ်မှတ်သေးပါ။
+
+## မြန်မာဘာသာဖြင့် distributed၊ replication နှင့် transaction အကြောင်း အသေးစိတ်
+
+### Distributed range routing
+Raw u64 key range ကို shard များကြား မထပ်ဘဲ ခွဲပေးနိုင်သည်။ ဥပမာ A node မှ id 0–9၊ B node မှ 10–u64::MAX ကို ထိန်းနိုင်သည်။ Client သည် သက်ဆိုင်ရာ range မည်သည့် node သို့သွားရမည်ကို topology မှ ရွေးပြီး TLS endpoint ကို တိုက်ရိုက်ချိတ်သည်။ Node တစ်ခုချင်းစီသည် ကိုယ်ပိုင် native file နှင့် credential ပိုင်ရမည်။ Server-side signed topology ownership မသုံးလျှင် client-side map တစ်ခုတည်းက direct request များကို မတားနိုင်ကြောင်း သတိပြုပါ။ Range routing သည် replication/failover/transaction အပြည့်အစုံ မဟုတ်ပါ။
+
+### Snapshot isolation
+Commit ပြီး generation တစ်ခု၏ root ကို snapshot အဖြစ် စွဲထားနိုင်သဖြင့် နောက် writer commit များကြောင့် reader အဟောင်း၏ ရလဒ် မပြောင်းပါ။ Writer များသည် physical publication ကို serial ထိန်းချုပ်ထားသည်။ Version garbage collection နှင့် arbitrary concurrent isolation levels မပြည့်စုံသေးပါ။
+
+### Point MVCC
+သတ်မှတ် primary key များကို transaction အတွင်း ဖတ်၊ ပြင်ထားသော exact state ကို track လုပ်သည်။ အခြား writer က သက်ဆိုင်ရာ state ပြောင်းထားပါက stale transaction ကို commit ခွင့်မပေးဘဲ conflict ပြန်သည်။ သီးခြား key များအတွက် မလိုအပ်သည့် conflict လျော့နိုင်သည်။ Range/general SQL predicate အကုန်ကို မကာကွယ်သေးသောကြောင့် API အမျိုးအစားအလိုက် documented isolation ကိုသာ ယူပါ။ Rust-specific API ဖြစ်သည်။
+
+### Range MVCC
+Primary key interval ကို ဖတ်ရာတွင် ရလဒ်အပြင် interval အတွင်း phantom insert/delete သို့မဟုတ် update များကို commit မတိုင်မီ ပြန်စစ်နိုင်သည်။ Tracking memory ကန့်သတ်ထားသဖြင့် range အလွန်ကြီးလျှင် controlled error ပြန်နိုင်သည်။ Arbitrary secondary-index predicates၊ joins နှင့် distributed transaction များကို အပြည့်အဝ serializable ဟု မယူဆရပါ။
+
+### Physical PITR archive
+Encrypted base snapshot နှင့် commit generation အလိုက် ပြောင်းသည့် physical COW pages ကို authenticated archive အဖြစ် သိမ်းထားနိုင်သည်။ Restore တင်ရာတွင် independent trusted checkpoint၊ archive key နှင့် ရွေးချယ်လိုသော generation ကို ပေးပြီး output database အသစ် ထုတ်သည်။ မူရင်း DB ကို overwrite မလုပ်ပါ။ Native physical archive သည် arbitrary SQL statements ကို replay လုပ်သည့် logical WAL နှင့် မတူပါ။
+
+### Recorded-time PITR
+Generation များတွင် nondecreasing recorded Unix milliseconds ချိတ်ထားပြီး ရွေးထားသော recorded time အထိ native recover လုပ်နိုင်သည်။ ဒါဟာ server မှ အသံသွင်းထားသော clock observation ဖြစ်သည်၊ trusted external time proof မဟုတ်ပါ။ Clock မှားနိုင်သဖြင့် target generation/commit receipt အတည်ပြုချက်နှင့် တွဲစစ်ပါ။ Backup retention policy ကို ပိုင်ရှင်သတ်မှတ်ရသည်။
+
+### Incremental replica shipping
+Primary database မှ authenticated archive segment များကို replica သို့ အဆင့်လိုက် ပို့နိုင်သည်။ Replica သည် ယခင် head နှင့် independently trusted target pin တူညီမှ လက်ခံသည်။ Native replica ကို ပြန်ဖွင့်ပြီး authenticate/integrity စစ်နိုင်သည်။ Strict-PQ self-hosted follower က native file ကို သီးခြား pull လုပ်ပြီး signed target ကို အတည်ပြုနိုင်သည်။ Replica copy ရှိရုံဖြင့် automatic writable failover မဟုတ်ပါ။
+
+### Signed static topology
+Cluster identity၊ epoch၊ node public keys နှင့် range ownership ကို signed manifest ဖြင့် pin လုပ်ထားသည်။ Node သည် ကိုယ်ပိုင် range မှလွဲ၍ native raw write ကို မလက်ခံနိုင်စေရန် စစ်သည်။ Membership ပြောင်းခြင်း၊ rebalancing နှင့် sharding policy ပြောင်းခြင်းကို လက်ရှိ static mode က အလိုအလျောက် မလုပ်ပေးပါ။
+
+### Durable election နှင့် replicated log
+Fixed membership node များသည် ML-DSA signed vote/majority certificate ဖြင့် term အလိုက် leader ရွေးချယ်နိုင်သည်။ Log entry သည် index၊ term နှင့် predecessor digest ချိတ်ထားပြီး encrypted journal တွင် မှတ်တမ်းတင်သည်။ Peer သည် strict-PQ connection မှ identity၊ entry နှင့် certification စစ်ပြီး durable floor တင်ထားမှ ACK ပြန်မည်။ Minority ACK ကို established quorum commit ဟု မယူဆရပါ။ Leader certificate ရှိရုံဖြင့် arbitrary read lease မရပါ။ Native raw mode3 သည် majority committed batch များကို application marker အရ အတိအကျပြန်လုပ်နိုင်ပြီး restart တွင် duplicate write မလုပ်ရန် fence ကို သိမ်းထားသည်။
+
+### Historical catch-up နှင့် online application
+နေရာလွတ်သွားသော follower အတွက် အစဉ်လိုက် committed prefix နှင့် သက်ဆိုင်ရာ proof များ လိုသည်။ အဟောင်း uncommitted suffix ကို စည်းမျဉ်းအရသာ ပြင်နိုင်သည်။ Committed history ကို မတော်တဆ truncate မလုပ်ရပါ။ Online listener သည် durable quorum record အတည်ပြုပြီးမှ ကိုယ်ပိုင် native mode3 ဖိုင်သို့ apply လုပ်နိုင်သည်။ Native applied index နှင့် committed log index သည် သီးသန့်အခြေအနေများဖြစ်ပြီး application failure ကို success ဟု မပြရပါ။ Actual သုံး-node test များ၏ command နှင့် test reports ကို ကြည့်ပါ။ လက်ရှိ scope သည် raw batch ဖြစ်၍ general replicated SQL၊ distributed atomic transaction၊ linearizable read လုံးဝအပြည့်အစုံ မဟုတ်ပါ။
+
+## Inherited prefix, covered history and opt-in automatic election — current checkpoint
+
+A current-term leader whose election certificate fixes an earlier accepted tail may adopt original signed entries by authenticating the ancestor chain to the certified retained last position. The new leader does not re-sign the earlier leader's immutable entry or pretend adoption receipts are original append ACKs. A current-term `ATDBNOP1` barrier is committed by distinct durable majority ACK; covered historical entries can then be installed using the exact later majority proof plus bounded ancestry. The native application understands the no-op barrier and updates its marker atomically without inserting a bogus row.
+
+Signed heartbeat uses the current election certificate, term, sequence and random binding nonce; follower replies bind the exact node and committed position. Floor is persisted before receipt. Repeated/stale contact is rejected. Heartbeat is evidence of current contact, **not a read/write lease**. A new write still requires an exact current durable elected self-vote and majority appended/committed proof.
+
+`node-serve-raw-auto` adds the automatic supervised election/contact loop to the existing native raw listener. Default heartbeat 600ms, randomized election timeout 2400–4200ms. The loop resolves inherited tails, resumes exact current-term pending entry, and catches up peers whose independently reported positions are an exact local committed prefix. It never truncates committed history, never reports a leader ready solely because of a certificate without majority contact, and steps down on loss of contact. `auto-status` and `auto-replicate<TAB>PAYLOAD_FILE` remain trusted local operator commands. No public user API in this checkpoint; use independently enrolled nodes and exact private state/floor/native files per the existing commands. Test: `python tools/qa/automatic_election_network_e2e.py`.
+
+မြန်မာလို — Node အဟောင်းက pending ဖြစ်နေသော log များကို leader အသစ်က ရှင်းရာတွင် original signed entry ကို ပြန်လဲရေးခြင်းမပြုဘဲ majority election certificate နဲ့ ancestry ကို အတိအကျစစ်၍ ထိန်းထားသည်။ Majority barrier commit ပြီးမှ historical covered prefix ကို missing follower ဆီ ပို့နိုင်သည်။ Heartbeat reply ကို term/sequence/node identity နှင့် ချိတ်၍ replay ခံရလျှင် ပယ်သည်။ Heartbeat အောင်ရုံဖြင့် write မတင်ဘဲ write တိုင်း quorum အတည်ပြုချက် လိုသည်။ Leader မရှိတော့လျှင် randomized timeout ဖြင့် leader အသစ်ရွေး၊ committed prefix ပြန်ဖြည့်ပြီး native apply marker ကို update လုပ်နိုင်သည်။ Raw fixed membership workload သုံးခု သီးခြား process တွင် အမှန်တကယ် စမ်းထားသည်။ General SQL protocol၊ cross-shard transactions၊ dynamic membership နှင့် linearizable read မပါသေးပါ။

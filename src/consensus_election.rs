@@ -11,11 +11,14 @@ use zeroize::Zeroizing;
 
 #[path="consensus_log.rs"]
 mod replicated_log;
-pub use replicated_log::{EntryHeader,AppendAck,CommitCertificate,CommitReceipt,COMMIT_RECEIPT_BYTES,MAX_LOG_PAYLOAD,MAX_ENTRY_BYTES,ENTRY_HEADER_BYTES,ACK_BYTES,MAX_COMMIT_CERTIFICATE_BYTES};
-use replicated_log::{entry_parts,verify_entry,sign_entry,sign_ack,seal_payload,open_payload};
+pub use replicated_log::{EntryHeader,AppendAck,CommitCertificate,CommitReceipt,COMMIT_RECEIPT_BYTES,AdoptionReceipt,ADOPTION_RECEIPT_BYTES,CoveredCommitReceipt,COVERED_RECEIPT_BYTES,MAX_INHERITED_ENTRIES,MAX_ANCESTRY_BYTES,MAX_LOG_PAYLOAD,MAX_ENTRY_BYTES,ENTRY_HEADER_BYTES,ACK_BYTES,MAX_COMMIT_CERTIFICATE_BYTES};
+use replicated_log::{entry_parts,verify_entry,sign_entry,sign_ack,seal_payload,open_payload,verify_adoption,sign_adoption_receipt,verify_covered};
 #[path="consensus_log_journal.rs"]
 mod log_journal;
 use log_journal::{Journal as ReplicatedJournal,Event as LogEvent,MAX_LOG_RECORD_BYTES};
+#[path="consensus_heartbeat.rs"]
+mod heartbeat;
+pub use heartbeat::{Heartbeat,HeartbeatReceipt,HEARTBEAT_BYTES,HEARTBEAT_RECEIPT_BYTES};
 pub type NodeId=[u8;16];
 pub const MAX_MEMBERS:usize=15;
 const MEMBERS_MAGIC:&[u8;8]=b"ATELECT1";
@@ -482,9 +485,49 @@ impl ElectionNode{
         let (actual,_)=decode(&b,&self.key,&self.membership,s.checkpoint.node)?;
         if actual.checkpoint.sequence!=stored.sequence||actual.checkpoint.tag!=stored.tag{return Err(Error::Corrupt("replicated payload record sequence/tag"));}
         match event(&b,&self.key,&self.membership,s.checkpoint.node)?{
-            Some(LogEvent::Append{header,election,artifact,..})|Some(LogEvent::Historical{header,election,artifact,..}) if header==stored.header=>Ok((election,artifact)),
+            Some(LogEvent::Append{header,election,artifact,..})|Some(LogEvent::Historical{header,election,artifact,..})|Some(LogEvent::Adopt{header,election,artifact,..})|Some(LogEvent::Covered{header,election,artifact,..}) if header==stored.header=>Ok((election,artifact)),
             _=>Err(Error::Corrupt("replicated payload record differs from verified log")),
         }
+    }
+    /// Only the current elected candidate can recover the exact signed
+    /// inherited entry and hash-linked ancestry to its certified old last
+    /// position. All payload/header secrets remain in zeroizing memory.
+    pub fn adoption_artifact(&self,current:&[u8],index:u64)->Result<(Vec<u8>,Zeroizing<Vec<u8>>,Zeroizing<Vec<u8>>)>{
+        let s=self.state()?;let r=verify_certificate(&self.membership,current)?;
+        if r.candidate!=s.checkpoint.node||r.term!=s.term||s.voted_for!=Some(r.candidate)||s.request_digest!=r.request_digest()||
+            index<=r.committed.index||index>r.last.index||r.last.index-r.committed.index>MAX_INHERITED_ENTRIES as u64{
+            return Err(invalid("inherited adoption requires exact current elected candidate and bounded inherited range"));
+        }
+        let (old,artifact)=self.accepted_artifact(index)?;let mut chain=Zeroizing::new(Vec::new());
+        if index<r.last.index{for i in index.checked_add(1).ok_or(invalid("inherited index overflow"))?..=r.last.index{chain.extend_from_slice(&self.accepted_header(i)?.body());}}
+        verify_adoption(&self.membership,current,&old,&artifact,&chain)?;
+        Ok((old,artifact,chain))
+    }
+    /// Adopt an exact prior-term entry whose hash chain ends at the current
+    /// majority-certified last position. Return a distinct signed adoption
+    /// receipt, NEVER an old-term append ACK or a commit proof.
+    pub fn adopt_entry(&mut self,current:&[u8],old:&[u8],artifact:&[u8],chain:&[u8])->Result<Vec<u8>>{
+        let s=self.state()?;let log=self.log.as_ref().ok_or(invalid("replicated log not activated"))?;
+        let (r,original,h)=verify_adoption(&self.membership,current,old,artifact,chain)?;
+        if r.term<s.term{return Err(invalid("inherited adoption stale current election"));}
+        if h.index<=s.last.index&&log.matches(h){
+            if r.term>s.term{self.advance(r.term,None,[0;64])?;}
+            return sign_adoption_receipt(&self.membership,&self.signer,self.state()?,r,h.position());
+        }
+        if r.committed!=s.committed||h.index<=s.committed.index||h.previous.index<s.committed.index{return Err(invalid("inherited adoption committed prefix mismatch"));}
+        log.check_election_prefix(original,h)?;
+        let existing=h.index<=s.last.index;
+        if existing{
+            let old_header=log.stored(h.index)?.header;
+            if old_header.term==h.term||r.term<=s.last.term||log.proofs.range(h.index..).next().is_some(){
+                return Err(invalid("inherited adoption conflicting same/newer term or committed suffix"));
+            }
+        }else if h.previous!=s.last{return Err(invalid("inherited adoption missing predecessor"));}
+        let mut next=self.next_state()?;next.last=h.position();
+        if r.term>s.term{next.term=r.term;next.voted_for=None;next.request_digest=[0;64];}
+        let record=log_journal::adopt_record(next,s.checkpoint.tag,&self.key,current,old,artifact,chain)?;
+        self.persist_record(record)?;
+        sign_adoption_receipt(&self.membership,&self.signer,self.state()?,r,h.position())
     }
     /// Retrieve the exact durable majority proof for one committed entry.
     /// Some older local callers committed a later index covering a prefix;
@@ -501,9 +544,58 @@ impl ElectionNode{
         let proof=match event(&bytes,&self.key,&self.membership,s.checkpoint.node)?{
             Some(LogEvent::Commit{certificate,artifact}) if certificate.entry==stored.header=>artifact,
             Some(LogEvent::Historical{header,proof,..}) if header==stored.header=>proof,
+            Some(LogEvent::Covered{..})=>return Err(invalid("index covered by later commit proof; use covered artifact")),
             _=>return Err(Error::Corrupt("historical exact proof record mismatch"))
         };
         Ok((election,artifact,proof))
+    }
+    /// Retrieve an exact committed target plus a majority proof for the
+    /// target or a later terminal entry and bounded hash-chain ancestry.
+    /// No old entry is re-signed and no unproven prefix can be returned.
+    pub fn covered_committed_artifact(&self,index:u64)->Result<(Vec<u8>,Zeroizing<Vec<u8>>,Zeroizing<Vec<u8>>,Zeroizing<Vec<u8>>)>{
+        let s=self.state()?;
+        if index==0||index>s.committed.index{return Err(invalid("covered artifact requires committed index"));}
+        let log=self.log.as_ref().ok_or(invalid("replicated log not activated"))?;
+        let (&at,stored)=log.proofs.range(index..).next().ok_or(invalid("no retained later majority proof"))?;
+        if at-index>MAX_INHERITED_ENTRIES as u64{return Err(invalid("covered artifact ancestry bound"));}
+        let mut bytes=Vec::new();private_file(&state_path(&self.dir,stored.sequence),MAX_LOG_RECORD_BYTES as u64,false)?.take(MAX_LOG_RECORD_BYTES as u64+1).read_to_end(&mut bytes)?;
+        let (actual,_)=decode(&bytes,&self.key,&self.membership,s.checkpoint.node)?;
+        if actual.checkpoint.sequence!=stored.sequence||actual.checkpoint.tag!=stored.tag{return Err(Error::Corrupt("covered proof record sequence/tag"));}
+        let (proof,suffix)=match event(&bytes,&self.key,&self.membership,s.checkpoint.node)?{
+            Some(LogEvent::Commit{certificate,artifact}) if certificate.entry==stored.header=>(artifact,Zeroizing::new(Vec::new())),
+            Some(LogEvent::Historical{header,proof,..}) if header==stored.header=>(proof,Zeroizing::new(Vec::new())),
+            Some(LogEvent::Covered{header,proof,chain,..}) if header==stored.header=>(proof,chain),
+            _=>return Err(Error::Corrupt("covered proof record differs from retained metadata"))
+        };
+        let (election,artifact)=self.accepted_artifact(index)?;let mut chain=Zeroizing::new(Vec::new());
+        if index<at{for i in index.checked_add(1).ok_or(invalid("covered index overflow"))?..=at{chain.extend_from_slice(&self.accepted_header(i)?.body());}}
+        if chain.len().checked_add(suffix.len()).is_none_or(|n|n>MAX_ANCESTRY_BYTES){return Err(invalid("covered proof ancestry exceeds bound"));}
+        chain.extend_from_slice(&suffix);
+        verify_covered(&self.membership,&election,&artifact,&proof,&chain)?;
+        Ok((election,artifact,proof,chain))
+    }
+    /// Install one earlier exact committed ancestor of a later majority
+    /// proof. Commit only that verified successor, not missing data.
+    pub fn install_covered_entry(&mut self,election:&[u8],artifact:&[u8],proof:&[u8],chain:&[u8])->Result<Checkpoint>{
+        if chain.is_empty(){return self.install_committed_entry(election,artifact,proof);}
+        let s=self.state()?;let log=self.log.as_ref().ok_or(invalid("replicated log not activated"))?;
+        let (r,h,terminal)=verify_covered(&self.membership,election,artifact,proof,chain)?;
+        if h.index<=s.committed.index{if !log.matches(h){return Err(invalid("covered proof conflicts with committed prefix"));}return Ok(s.checkpoint);}
+        if h.previous!=s.committed||s.committed.index.checked_add(1)!=Some(h.index){return Err(invalid("covered commit missing exact committed predecessor"));}
+        log.check_election_prefix(r,h)?;
+        let existing=h.index<=s.last.index;let replace=existing&&!log.matches(h);
+        if replace&&(terminal.entry.term<=s.last.term||log.stored(h.index)?.header.term==h.term||log.proofs.range(h.index..).next().is_some())||
+            !existing&&s.last!=s.committed{return Err(invalid("covered proof conflicts with same/newer or committed suffix"));}
+        let mut next=self.next_state()?;if !existing||replace{next.last=h.position();}next.committed=h.position();
+        if terminal.entry.term>s.term{next.term=terminal.entry.term;next.voted_for=None;next.request_digest=[0;64];}
+        let record=log_journal::covered_record(next,s.checkpoint.tag,&self.key,election,artifact,proof,chain)?;
+        self.persist_record(record)?;Ok(self.state.checkpoint)
+    }
+    #[cfg(feature="server-pq")]
+    pub(crate) fn install_covered_entry_receipt(&mut self,election:&[u8],artifact:&[u8],proof:&[u8],chain:&[u8])->Result<Vec<u8>>{
+        let (_,h,_) = verify_covered(&self.membership,election,artifact,proof,chain)?;
+        self.install_covered_entry(election,artifact,proof,chain)?;
+        replicated_log::sign_covered_receipt(&self.membership,&self.signer,self.state()?,h.position(),proof)
     }
     /// Install one exact quorum-proven historical successor without granting
     /// a historical leader write rights. A newer durable vote is preserved.
@@ -543,6 +635,26 @@ impl ElectionNode{
         if index==0||index>s.committed.index{return Err(invalid("replicated entry is not committed"));}
         let (_,artifact)=self.accepted_artifact(index)?;
         let (_,payload)=entry_parts(&artifact)?;Ok(Zeroizing::new(payload.to_vec()))
+    }
+    /// Sign current-term contact evidence, not a leader lease or write token.
+    pub fn heartbeat(&self,election:&[u8],sequence:u64)->Result<Vec<u8>>{
+        let s=self.state()?;let r=verify_certificate(&self.membership,election)?;
+        let log=self.log.as_ref().ok_or(invalid("heartbeat requires activated replicated log"))?;
+        if r.candidate!=s.checkpoint.node||s.term!=r.term||s.voted_for!=Some(r.candidate)||s.request_digest!=r.request_digest()||
+            (r.last.index>0&&log.stored(r.last.index)?.header.position()!=r.last)||
+            (r.committed.index>0&&log.stored(r.committed.index)?.header.position()!=r.committed){
+            return Err(invalid("heartbeat requires exact current elected candidate and retained prefix"));
+        }
+        heartbeat::sign_heartbeat(&self.membership,&self.signer,s,r,sequence)
+    }
+    /// Observe exact signed contact. A newer certified term is persisted,
+    /// but no vote, native write or committed index is granted by contact.
+    pub fn observe_heartbeat(&mut self,election:&[u8],artifact:&[u8])->Result<Vec<u8>>{
+        let s=self.state()?;self.log.as_ref().ok_or(invalid("heartbeat requires activated replicated log"))?;
+        let h=Heartbeat::verify(&self.membership,election,artifact)?;
+        if h.term<s.term{return Err(invalid("stale certified heartbeat"));}
+        if h.term>s.term{self.advance(h.term,None,[0;64])?;}
+        heartbeat::sign_receipt(&self.membership,&self.signer,self.state()?,h,artifact)
     }
     fn request(&self,term:u64)->Request{
         Request{membership:self.membership.pin,term,candidate:self.state.checkpoint.node,last:self.state.last,committed:self.state.committed}

@@ -34,6 +34,9 @@ const VERSION: u32 = 1;
 const REL_VERSION: u32 = 2;
 // Dedicated encrypted quorum-applied database mode; ordinary APIs cannot open it.
 const REPLICATED_RAW_VERSION: u32 = 3;
+// Opt-in immutable dense fixed-width raw snapshots. Older engines reject mode 4.
+const DENSE_VERSION: u32 = 4;
+pub mod dense;
 const PAGE_HEADER: usize = 24;
 const LEAF_SLOT: usize = 24;
 const INNER_SLOT: usize = 16;
@@ -233,7 +236,7 @@ fn decode_header(b: &[u8]) -> Result<Meta> {
         return Err(Error::Corrupt("header magic"));
     }
     let version = u32_at(b, 8);
-    if !matches!(version, VERSION | REL_VERSION | REPLICATED_RAW_VERSION) {
+    if !matches!(version, VERSION | REL_VERSION | REPLICATED_RAW_VERSION | DENSE_VERSION) {
         return Err(Error::Invalid("unsupported format version"));
     }
     let m = Meta {
@@ -264,6 +267,7 @@ struct Entry {
 #[derive(Clone, Debug)]
 enum Page {
     Leaf(Vec<Entry>),
+    DenseLeaf { base:u64, width:u32, count:u32, data:Vec<u8> },
     Inner { first: u64, slots: Vec<(u64, u64)> },
     Blob { next: u64, data: Vec<u8> },
 }
@@ -304,6 +308,14 @@ fn encode_page(p: &Page, ps: usize) -> Result<Vec<u8>> {
                 }
             }
         }
+        Page::DenseLeaf{base,width,count,data}=>{
+            let width_usize=*width as usize;let count_usize=*count as usize;
+            if !(1..=512).contains(&width_usize)||count_usize==0||
+                width_usize.checked_mul(count_usize)!=Some(data.len())||data.len()>ps-PAGE_HEADER||
+                base.checked_add((*count as u64)-1).is_none(){return Err(Error::Invalid("dense leaf bounds"));}
+            b[4]=4;set32(&mut b,8,*count);set32(&mut b,12,*width);set64(&mut b,16,*base);
+            b[PAGE_HEADER..PAGE_HEADER+data.len()].copy_from_slice(data);
+        }
         Page::Inner { first, slots } => {
             if PAGE_HEADER + slots.len() * INNER_SLOT > ps {
                 return Err(Error::Invalid("inner too large"));
@@ -331,7 +343,8 @@ fn encode_page(p: &Page, ps: usize) -> Result<Vec<u8>> {
     set32(&mut b, 0, c);
     Ok(b)
 }
-fn decode_page(b: &[u8], id: u64) -> Result<Page> {
+fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+fn decode_page_for_mode(b:&[u8],id:u64,version:u32)->Result<Page>{
     if id==0||!matches!(b.len(),4096|8192|16384|32768|65536){return Err(Error::Corrupt("page size or ID"));}
     if crc(&b[4..]) != u32_at(b, 0) {
         return Err(Error::Corrupt("page checksum"));
@@ -340,7 +353,13 @@ fn decode_page(b: &[u8], id: u64) -> Result<Page> {
     let ps = b.len();
     let prev_id = |p: u64| p > 0 && p < id;
     match b[4] {
-        1 => {
+        4 if version==DENSE_VERSION=>{
+            let width=u32_at(b,12);let base=u64_at(b,16);let width_usize=width as usize;
+            let bytes=width_usize.checked_mul(n).ok_or(Error::Corrupt("dense leaf size overflow"))?;
+            if b[5..8]!=[0;3]||!(1..=512).contains(&width_usize)||n==0||bytes>ps-PAGE_HEADER||base.checked_add(n as u64-1).is_none()||b[PAGE_HEADER+bytes..].iter().any(|x|*x!=0){return Err(Error::Corrupt("dense leaf bounds or noncanonical padding"));}
+            Ok(Page::DenseLeaf{base,width,count:n as u32,data:b[PAGE_HEADER..PAGE_HEADER+bytes].to_vec()})
+        }
+        1 if version!=DENSE_VERSION => {
             if n > (ps - PAGE_HEADER) / LEAF_SLOT {
                 return Err(Error::Corrupt("leaf slot count"));
             }
@@ -407,7 +426,7 @@ fn decode_page(b: &[u8], id: u64) -> Result<Page> {
             }
             Ok(Page::Inner { first, slots })
         }
-        3 => {
+        3 if version!=DENSE_VERSION => {
             let next = u64_at(b, 16);
             if n == 0 || n > ps - PAGE_HEADER || (next != 0 && !prev_id(next)) {
                 return Err(Error::Corrupt("blob bounds"));
@@ -631,7 +650,7 @@ impl Db {
         if m.root != 0
             && !matches!(
                 db.read_page(m.root, m.pages)?,
-                Page::Leaf(_) | Page::Inner { .. }
+                Page::Leaf(_) | Page::DenseLeaf { .. } | Page::Inner { .. }
             )
         {
             return Err(Error::Corrupt("invalid root"));
@@ -653,7 +672,7 @@ impl Db {
         self.file
             .seek(SeekFrom::Start(checked_offset(id, self.m.ps)?))?;
         self.file.read_exact(&mut b)?;
-        decode_page(&b, id)
+        decode_page_for_mode(&b,id,self.m.version)
     }
     /// Cache and dirty staging budgets are measured in logical page bytes, not process RSS.
     /// Zero disables the read cache. Dirty budget must fit at least one page.
@@ -734,6 +753,7 @@ impl Db {
         let mut id=m.root;if id==0{return Ok(false);}
         for _ in 0..MAX_DEPTH{let page=self.read_point_page(id,m.pages)?;match page.as_ref(){
             Page::Leaf(e)=>return Ok(e.binary_search_by_key(&key,|v|v.key).is_ok()),
+            Page::DenseLeaf{base,count,..}=>return Ok(key.checked_sub(*base).is_some_and(|i|i<*count as u64)),
             Page::Inner{first,slots}=>{let k=slots.partition_point(|(k,_)|*k<=key);id=if k==0{*first}else{slots[k-1].1};},
             _=>return Err(Error::Corrupt("blob in index")),
         }}Err(Error::Corrupt("tree depth"))
@@ -756,6 +776,11 @@ impl Db {
                         },
                         Err(_) => Ok(None),
                     };
+                }
+                Page::DenseLeaf{base,width,count,data}=>{
+                    let Some(i)=key.checked_sub(*base).filter(|i|*i<*count as u64) else{return Ok(None);};
+                    let width=*width as usize;if width>max{return Err(Error::Invalid("record exceeds requested byte limit"));}
+                    let start=(i as usize)*width;return Ok(Some(data[start..start+width].to_vec()));
                 }
                 Page::Inner { first, slots } => {
                     let k = slots.partition_point(|(k, _)| *k <= key);
@@ -849,6 +874,15 @@ impl Db {
                 }
                 Ok(true)
             }
+            Page::DenseLeaf{base,width,count,data}=>{
+                let width=width as usize;let start=lo.saturating_sub(base).min(count as u64) as usize;
+                if hi<base{return Ok(true);}
+                let end=hi.saturating_sub(base).saturating_add(1).min(count as u64) as usize;
+                for i in start..end{
+                    if !f(base+i as u64,&data[i*width..(i+1)*width])?{return Ok(false);}
+                }
+                Ok(true)
+            }
             Page::Inner { first, slots } => {
                 let start = slots.partition_point(|(k, _)| *k <= lo);
                 let end = slots.partition_point(|(k, _)| *k <= hi);
@@ -906,6 +940,12 @@ impl Db {
                     visitor(e.key, &bytes)?;
                 }
                 Ok((entries.len() as u64, depth))
+            }
+            Page::DenseLeaf{base,width,count,data}=>{
+                let last=base.checked_add(count as u64-1).ok_or(Error::Corrupt("dense key overflow"))?;
+                if !in_range(base)||!in_range(last){return Err(Error::Corrupt("dense leaf outside index fence"));}
+                for (i,bytes) in data.chunks_exact(width as usize).enumerate(){visitor(base+i as u64,bytes)?;}
+                Ok((count as u64,depth))
             }
             Page::Inner { first, slots } => {
                 for (k, _) in &slots {
@@ -1151,6 +1191,8 @@ impl Tx<'_> {
             .pages
             .checked_add(1)
             .ok_or(Error::Invalid("page ID exhausted"))?;
+        if (self.m.version!=DENSE_VERSION&&matches!(&p,Page::DenseLeaf{..}))||
+            (self.m.version==DENSE_VERSION&&matches!(&p,Page::Leaf(_)|Page::Blob{..})){return Err(Error::Invalid("dense snapshot page mode"));}
         let b = encode_page(&p, self.m.ps as usize)?;
         self.db
             .file
@@ -1315,6 +1357,37 @@ impl Tx<'_> {
             slots: group,
         })?;
         Ok((key, id))
+    }
+    /// Dense snapshot bulk loader: contiguous keys, fixed-width inline bytes,
+    /// bounded by one packed page and one index level group. No per-row heap
+    /// allocation or ordinary leaf slot overhead. One native durable commit.
+    pub(crate) fn bulk_load_dense<V:AsRef<[u8]>>(&mut self,width:u32,rows:impl IntoIterator<Item=Result<(u64,V)>>)->Result<u64>{
+        if self.failed||self.m.version!=DENSE_VERSION||self.m.root!=0||!(1..=512).contains(&width){return Err(Error::Invalid("dense bulk requires empty mode4 and width 1..512"));}
+        let result=(||{
+            let capacity=(self.m.ps as usize-PAGE_HEADER)/(width as usize);
+            let mut levels:Vec<Vec<(u64,u64)>>=Vec::new();let mut data=Vec::with_capacity(capacity*width as usize);
+            let mut base=0u64;let mut n=0usize;let mut last:Option<u64>=None;let mut total=0u64;
+            for row in rows{
+                let (key,value)=row?;let value=value.as_ref();
+                if value.len()!=width as usize||last.is_some_and(|k|k.checked_add(1)!=Some(key)){return Err(Error::Invalid("dense values fixed width and keys strictly contiguous"));}
+                if n==capacity{
+                    let bytes=std::mem::replace(&mut data,Vec::with_capacity(capacity*width as usize));
+                    let id=self.append(Page::DenseLeaf{base,width,count:n as u32,data:bytes})?;
+                    self.push_level(&mut levels,0,(base,id))?;n=0;
+                }
+                if n==0{base=key;}
+                data.extend_from_slice(value);n+=1;last=Some(key);total=total.checked_add(1).ok_or(Error::Invalid("dense record count overflow"))?;
+            }
+            if n>0{let id=self.append(Page::DenseLeaf{base,width,count:n as u32,data})?;self.push_level(&mut levels,0,(base,id))?;}
+            while let Some(low)=levels.iter().position(|v|!v.is_empty()){
+                let highest=levels.iter().rposition(|v|!v.is_empty()).unwrap();
+                if low==highest&&levels[low].len()==1{self.m.root=levels[low][0].1;break;}
+                let d=self.flush_level(&mut levels,low)?;self.push_level(&mut levels,low+1,d)?;
+            }
+            self.m.count=total;Ok(total)
+        })();
+        if result.is_err(){self.failed=true;}
+        result
     }
     /// Build a balanced tree from strictly increasing keys into a newly created empty store.
     /// The iterator is consumed once; memory is bounded by the tree height, page size and one value.
