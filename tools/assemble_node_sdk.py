@@ -40,7 +40,7 @@ def verify_tarball(tgz,dest,commit):
     if node.get('name')!='@mratom/atomdb' or node.get('version')!='0.4.0' or node.get('license')!='Apache-2.0' or node.get('private') is not True or node.get('scripts')!={} or node.get('dependencies') or node.get('optionalDependencies') or node.get('devDependencies'):
         raise ValueError('unexpected native package metadata')
     os_,cpu=meta.get('os'),meta.get('arch')
-    if (os_,cpu) not in EXPECTED or node.get('os')!=[os_] or node.get('cpu')!=[cpu] or meta.get('commit')!=commit or meta.get('node')!='v22.16.0' or meta.get('napi')!=8 or meta.get('version')!='0.4.0' or not meta.get('scope','').startswith('embedded only;'):
+    if (os_,cpu) not in EXPECTED or node.get('os')!=[os_] or node.get('cpu')!=[cpu] or meta.get('commit')!=commit or meta.get('node')!='v24.24.0' or meta.get('napi')!=8 or meta.get('version')!='0.4.0' or not meta.get('scope','').startswith('embedded only;'):
         raise ValueError('platform/source/API mismatch')
     native={f for f in contents if f.startswith('native/')}
     if native!={f'native/{os_}-{cpu}/atomdb.node',f'native/{os_}-{cpu}/{LIB[os_]}'}: raise ValueError('unexpected native binary layout')
@@ -75,7 +75,7 @@ def assemble(packages,stage,commit,publishable):
     if publishable: manifest['publishConfig']={'access':'public'}
     else: manifest.pop('publishConfig',None)
     (stage/'package.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8',newline='\n')
-    (stage/'PACKAGE.json').write_text(json.dumps({'commit':commit,'version':'0.4.0','node':'v22.16.0','napi':8,'platforms':['-'.join(x) for x in sorted(EXPECTED)],'scope':'embedded only; no remote capability','source_tarball_sha256':artifact_hashes,'publication_metadata_enabled':publishable},indent=2)+'\n',encoding='utf-8',newline='\n')
+    (stage/'PACKAGE.json').write_text(json.dumps({'commit':commit,'version':'0.4.0','node':'v24.24.0','napi':8,'platforms':['-'.join(x) for x in sorted(EXPECTED)],'scope':'embedded only; no remote capability','source_tarball_sha256':artifact_hashes,'publication_metadata_enabled':publishable},indent=2)+'\n',encoding='utf-8',newline='\n')
     (stage/'third-party-licenses/DEPENDENCY-LICENSES.txt').write_text('\n'.join(sorted(inventory))+'\n',encoding='utf-8',newline='\n')
     (stage/'CHECKSUMS.sha256').write_text(''.join(f'{sha(f)}  {rel}\n' for rel,f in sorted(files(stage).items())),encoding='utf-8',newline='\n')
 
@@ -88,8 +88,10 @@ def main():
         work=Path(tmp); stage=work/'package'; stage.mkdir(); assemble(packages,stage,a.commit,a.publishable)
         npm=npm_command();env=npm_environment(work)
         pack=work/'mratom-atomdb-0.4.0.tgz'; package_tarball(stage,pack)
-        consumer=work/'consumer';consumer.mkdir(); (consumer/'package.json').write_text('{"name":"atomdb-universal-consumer","version":"1.0.0","private":true}\n')
-        checked(*npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',pack,cwd=consumer,env=env,capture=True)
+        consumer=work/'consumer';consumer.mkdir()
+        shutil.copy2(pack,consumer/'atomdb-local.tgz')
+        (consumer/'package.json').write_text(json.dumps({'name':'atomdb-universal-consumer','version':'1.0.0','private':True,'dependencies':{'@mratom/atomdb':'file:./atomdb-local.tgz'}})+'\n',encoding='utf-8',newline='\n')
+        checked(*npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',cwd=consumer,env=env,capture=True)
         shutil.copy2(ROOT/'sdk/node/consumer-test.js',consumer/'consumer-test.js')
         qa=checked('node','consumer-test.js',cwd=consumer,env=env,capture=True)
         (out/'PACKAGED_NODE_TEST_RESULT.txt').write_text(qa.stdout+qa.stderr,encoding='utf-8',newline='\n');print(qa.stdout,end='')

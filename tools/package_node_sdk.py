@@ -4,7 +4,7 @@ import argparse, gzip, hashlib, json, os, platform, re, shutil, subprocess, sys,
 from pathlib import Path
 from package_embedded_sdk import add_licenses
 ROOT = Path(__file__).resolve().parents[1]
-NODE_VERSION = '22.16.0'
+NODE_VERSION = '24.24.0'
 
 def checked(*args, cwd=None, env=None, capture=False):
     try:
@@ -105,8 +105,10 @@ def main():
         npm=npm_command(); env=npm_environment(work)
         pack=work/'mratom-atomdb-0.4.0.tgz'; package_tarball(stage,pack)
         result=out/f'atomdb-embedded-0.4.0-{system}-{arch}-{a.commit[:7]}.tgz'
-        consumer=work/'consumer'; consumer.mkdir(); (consumer/'package.json').write_text('{"name":"atomdb-qa-consumer","version":"1.0.0","private":true}\n',encoding='utf-8',newline='\n')
-        installed=checked(*npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',pack,cwd=consumer,env=env,capture=True)
+        consumer=work/'consumer'; consumer.mkdir()
+        shutil.copy2(pack,consumer/'atomdb-local.tgz')
+        (consumer/'package.json').write_text(json.dumps({'name':'atomdb-qa-consumer','version':'1.0.0','private':True,'dependencies':{'@mratom/atomdb':'file:./atomdb-local.tgz'}})+'\n',encoding='utf-8',newline='\n')
+        installed=checked(*npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',cwd=consumer,env=env,capture=True)
         print(installed.stdout,end='')
         shutil.copy2(ROOT/'sdk/node/consumer-test.js',consumer/'consumer-test.js')
         test=checked('node','consumer-test.js',cwd=consumer,env=env,capture=True)

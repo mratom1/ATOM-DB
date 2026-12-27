@@ -106,3 +106,12 @@ Planned **optional** commercial offerings: supported deployments and migration a
 [Download native SDK by OS/CPU](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) or [use source from GitHub](DEVELOPER_QUICKSTART.md#direct-source--github-native-sdk-no-public-registry-required). All six [Python wheel CI jobs](https://github.com/mratom1/ATOM-DB/actions/runs/52134547913) have passed actual offline installation and encrypted CRUD/reopen on Linux, Windows and macOS x64/ARM64. Linux wheels are auditwheel-repaired manylinux_2_28 builds. Node-API universal package checks continue across those six targets. Public registry publication requires the maintainer's verified registry accounts and successful package tests; it is not yet a public pip/npm install. See [developer guide](DEVELOPER_QUICKSTART.md) · [မြန်မာ](DEVELOPER_QUICKSTART_MM.md).
 
 မြန်မာ။ Package manager သို့မဟုတ် GitHub source/native SDK ဖြင့် ခေါ်သုံးရန် နည်းလမ်းနှစ်မျိုးရှိမည်။ လက်ရှိ OS အလိုက် native SDK release ကို ရယူ၍ တိုက်ရိုက် code တွင် အသုံးပြုနိုင်သည်။ pip/npm public package အတွက် စစ်ဆေးမှုနှင့် registry publication ဆက်လုပ်နေသည်။
+
+
+**GitHub Python install (auto-select OS/CPU, hash-verified):**
+
+```sh
+python -m pip install --no-deps --require-hashes -r https://raw.githubusercontent.com/mratom1/ATOM-DB/main/release/python-requirements.txt
+```
+
+မြန်မာ။ GitHub မှ ကိုက်ညီသော Python wheel ကို အလိုအလျောက်ရွေး၍ install လုပ်နိုင်သည်။ Linux x64 တွင် command အစစ်နှင့် encrypted CRUD စမ်းအောင်ထားသည်။

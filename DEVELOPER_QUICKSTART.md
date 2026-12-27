@@ -170,3 +170,10 @@ atomdb = { git = "https://github.com/mratom1/ATOM-DB.git", tag = "sdk-0.4.0-lice
 The release includes the native C ABI header and library; Android uses the verified AAR and Java/Kotlin wrapper; iOS uses the XCFramework. For public Python and npm registry installs, the package names are `atomdb-sdk` and `@mratom/atomdb`. The Python wheels have all six native consumer gates passed, including manylinux_2_28 repair; the npm universal gate remains in progress. Registry publishing requires maintainer account trust. Verified local build artifacts and GitHub release assets can be installed before registry publishing. No mandatory ATOM service or internet is needed for embedded use once installed.
 
 မြန်မာ။ GitHub Release မှ OS/CPU ကိုက်ညီသည့် native SDK ရယူပါ။ Python wrapper ကို PYTHONPATH ထည့်၍ app ထဲမှာ တိုက်ရိုက် import လုပ်နိုင်သည်။ Linux x64 released SDK ကို download၊ SHA စစ်၊ သီးခြား consumer directory မှ native encrypted CRUD/reopen အမှန်တကယ် စမ်းအောင်ပြီးဖြစ်သည်။ Source code ကိုလည်း clone လုပ်၍ Rust build သို့မဟုတ် Git dependency အဖြစ် ခေါ်နိုင်သည်။ Python wheel/npm artifact များကို platform အလိုက် install runtime စစ်နေသည်။ Public registry ပေါ် မတင်ရသေးသရွေ့ public install command အောင်ပြီးဟု မဆိုလိုပါ။
+
+
+### GitHub Python packages: automatic OS/CPU selection
+
+`python -m pip install --no-deps --require-hashes -r https://raw.githubusercontent.com/mratom1/ATOM-DB/main/release/python-requirements.txt` selects the matching verified wheel among the six supported platform tags using environment markers, downloads from the public GitHub release and verifies the pinned SHA-256. Linux x64 actual fresh-venv install and encrypted CRUD/reopen passed. Requires Python >=3.10 and a supported OS/CPU (Linux glibc >=2.28, macOS >=13, supported Windows x64/ARM64).
+
+မြန်မာ။ Command တစ်ကြောင်းဖြင့် မိမိ OS/CPU ကို အလိုအလျောက်ရွေး၊ GitHub release မှ download လုပ်ပြီး SHA-256 စစ်၍ pip install လုပ်နိုင်သည်။ Linux x64 အစစ်စမ်းအောင်ထားသည်။ PyPI သီးခြား publish လုပ်နေဆဲဖြစ်သည်။

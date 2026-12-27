@@ -60,7 +60,7 @@ jobs:
           architecture: ${{ matrix.arch }}
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.16.0'
+          node-version: '24.24.0'
           architecture: ${{ matrix.arch }}
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
@@ -95,7 +95,7 @@ jobs:
           python-version: '3.12'
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.16.0'
+          node-version: '24.24.0'
           architecture: x64
       - uses: actions/download-artifact@v4
         with:
