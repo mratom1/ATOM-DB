@@ -68,6 +68,9 @@ int32_t atomdb_restore_encrypted(const uint8_t *source,size_t source_len,const u
  const uint8_t *archive_password,size_t archive_password_len,const uint8_t *archive_key,size_t archive_key_len,
  const uint8_t *db_password,size_t db_password_len,const uint8_t *db_key,size_t db_key_len);
 int32_t atomdb_close(atomdb_handle handle);
+/* Exclusive local embedded handle only. Read cache may be zero; both
+ * budgets <=64 MiB; dirty staging >= page size. Not an OS memory quota. */
+int32_t atomdb_configure_buffers(atomdb_handle handle,size_t read_bytes,size_t dirty_bytes);
 int32_t atomdb_raw_put(atomdb_handle handle,uint64_t key,const uint8_t *bytes,size_t len);
 int32_t atomdb_raw_get(atomdb_handle handle,uint64_t key,atomdb_raw_callback callback,void *user);
 int32_t atomdb_raw_delete(atomdb_handle handle,uint64_t key);

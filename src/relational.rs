@@ -1652,6 +1652,19 @@ mod tests {
         assert!(matches!(db.scan_posting_range("t","n",&Value::Unsigned(5),&Value::Unsigned(5),|_|Ok(true)),Err(Error::Corrupt(_))));
     }
     #[test]
+    fn delta_hash_codec_exact_full_range_and_malformed_fail_closed(){
+        let mut ids=(0..127).map(|x|x*10).collect::<Vec<u64>>();ids.push(u64::MAX);
+        let TextBucket::Delta{count,len,bytes}=text_inline(&ids).unwrap().unwrap()else{panic!("expected delta");};
+        assert_eq!(hash_delta_ids(count as usize,&bytes[..len as usize]).unwrap(),ids);
+        for n in 0..len as usize{assert!(hash_delta_ids(count as usize,&bytes[..n]).is_err());}
+        let mut bad=bytes[..len as usize].to_vec();bad.push(0);assert!(hash_delta_ids(count as usize,&bad).is_err());
+        let mut bad=bytes[..len as usize].to_vec();bad[1]=0;assert!(hash_delta_ids(count as usize,&bad).is_err());
+        let mut bad=vec![0x80,0];bad.extend_from_slice(&bytes[1..len as usize]);assert!(hash_delta_ids(count as usize,&bad).is_err());
+        let sparse=(0..128).map(|x|x*(u64::MAX/128)).collect::<Vec<_>>();assert!(text_inline(&sparse).unwrap().is_none());
+        assert!(text_inline(&(0..129).collect::<Vec<u64>>()).unwrap().is_none());
+        assert!(text_inline(&[1,1]).is_err());
+    }
+    #[test]
     fn malformed_small_hash_posting_with_valid_page_crc_fails_closed(){
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("hash-corrupt.atomdb");
         let mut db=RelDb::create(&path,4096).unwrap();let mut tx=db.transaction().unwrap();
@@ -1753,7 +1766,14 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
                     let (items,following)=text_bucket_batch(&mut source.db,source_meta,i,start)?;
                     for (key,bucket) in items{
                         let new=match bucket{
-                            inline if inline.count()<=INLINE_POSTING_MAX as u64=>numeric_inline(&numeric_small_ids(&mut source.db,source_meta,inline)?)?,
+                            inline if inline.count()<=HASH_DELTA_MAX_IDS as u64=>{
+                                let ids=text_bounded_ids(&mut source.db,source_meta,inline)?;
+                                if let Some(b)=text_inline(&ids)?{b}else{
+                                    tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
+                                    let n=tx.bulk_load_sorted(ids.into_iter().map(|id|Ok((id,[0u8;0]))))?;
+                                    TextBucket::Tree(Posting{root:tx.m.root,count:n})
+                                }
+                            },
                             TextBucket::Tree(p)=>{
                                 tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
                                 let n=tx.bulk_load_sorted(source.db.cursor_at(posting_meta(source_meta,p))?)?;
@@ -1873,8 +1893,8 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
                     for ((kx,px),(ky,py)) in xs.into_iter().zip(ys){
                         if kx!=ky{return Err(Error::Corrupt("compacted text bucket key mismatch"));}
                         if px.count()!=py.count(){return Err(Error::Corrupt("compacted hash posting count mismatch"));}
-                        if px.count()<=INLINE_POSTING_MAX as u64{
-                            if numeric_small_ids(&mut source.db,source_meta,px)?!=numeric_small_ids(&mut destination.db,dest_meta,py)?{return Err(Error::Corrupt("compacted inline hash posting mismatch"));}
+                        if px.count()<=HASH_DELTA_MAX_IDS as u64{
+                            if text_bounded_ids(&mut source.db,source_meta,px)?!=text_bounded_ids(&mut destination.db,dest_meta,py)?{return Err(Error::Corrupt("compacted inline hash posting mismatch"));}
                         }else{
                             let (TextBucket::Tree(a),TextBucket::Tree(b))=(px,py)else{return Err(Error::Corrupt("hash posting shape"));};
                             crate::compact::compare_cursors(source.db.cursor_at(posting_meta(source_meta,a))?,destination.db.cursor_at(posting_meta(dest_meta,b))?)?;
@@ -2955,14 +2975,89 @@ fn text_hash(s:&str)->u64{
     #[cfg(test)] { full & 255 }
     #[cfg(not(test))] { full }
 }
-// Hash buckets also hold sorted row IDs, but use a distinct on-disk tag
-// so legacy singleton/tree descriptor encodings remain readable.
-type TextBucket=NumericBucket;
+// Hash buckets preserve legacy singleton/tree/fixed-small encodings. Medium
+// groups use bounded positive delta varints, with a tree fallback for sparse
+// IDs or larger counts. This is independent of a specific data distribution.
+const HASH_DELTA_MAX_IDS:usize=128;
+const HASH_DELTA_MAX_BYTES:usize=256;
+#[derive(Clone,Copy,Debug)]
+enum TextBucket{
+    Single(u64),Small{len:u8,ids:[u64;INLINE_POSTING_MAX]},
+    Delta{count:u8,len:u16,bytes:[u8;HASH_DELTA_MAX_BYTES]},Tree(Posting),
+}
+impl TextBucket{fn count(self)->u64{match self{Self::Single(_)=>1,Self::Small{len,..}=>u64::from(len),Self::Delta{count,..}=>u64::from(count),Self::Tree(p)=>p.count}}}
+fn hash_put_var(out:&mut Vec<u8>,mut n:u64){while n>=128{out.push((n as u8&127)|128);n>>=7;}out.push(n as u8);}
+fn hash_read_var(b:&mut &[u8])->Result<u64>{
+    let mut n=0u64;
+    for i in 0..10{
+        let x=take(b,1)?[0];
+        if i==9&&x>1{return Err(Error::Corrupt("hash posting varint overflow"));}
+        n|=u64::from(x&127)<<(i*7);
+        if x&128==0{if i>0&&x==0{return Err(Error::Corrupt("noncanonical hash posting varint"));}return Ok(n);}
+    }
+    Err(Error::Corrupt("unterminated hash posting varint"))
+}
+fn hash_delta_walk(count:usize,mut b:&[u8],mut visit:impl FnMut(u64))->Result<()>{
+    if !(INLINE_POSTING_MAX+1..=HASH_DELTA_MAX_IDS).contains(&count)||b.len()>HASH_DELTA_MAX_BYTES{return Err(Error::Corrupt("hash delta bounds"));}
+    let mut id=hash_read_var(&mut b)?;visit(id);
+    for _ in 1..count{
+        let d=hash_read_var(&mut b)?;
+        if d==0{return Err(Error::Corrupt("zero hash posting delta"));}
+        id=id.checked_add(d).ok_or(Error::Corrupt("hash posting ID overflow"))?;visit(id);
+    }
+    if !b.is_empty(){return Err(Error::Corrupt("hash posting trailing bytes"));}
+    Ok(())
+}
+fn hash_delta_ids(count:usize,b:&[u8])->Result<Vec<u64>>{
+    let mut ids=Vec::new();hash_delta_walk(count,b,|id|ids.push(id))?;Ok(ids)
+}
+fn text_inline(ids:&[u64])->Result<Option<TextBucket>>{
+    if ids.is_empty()||ids.windows(2).any(|w|w[0]>=w[1]){return Err(Error::Corrupt("invalid inline hash posting IDs"));}
+    if ids.len()==1{return Ok(Some(TextBucket::Single(ids[0])));}
+    if ids.len()<=INLINE_POSTING_MAX{let mut out=[0;INLINE_POSTING_MAX];out[..ids.len()].copy_from_slice(ids);return Ok(Some(TextBucket::Small{len:ids.len()as u8,ids:out}));}
+    if ids.len()>HASH_DELTA_MAX_IDS{return Ok(None);}
+    let mut encoded=Vec::with_capacity(HASH_DELTA_MAX_BYTES);
+    hash_put_var(&mut encoded,ids[0]);
+    for w in ids.windows(2){hash_put_var(&mut encoded,w[1]-w[0]);if encoded.len()>HASH_DELTA_MAX_BYTES{return Ok(None);}}
+    let mut bytes=[0;HASH_DELTA_MAX_BYTES];bytes[..encoded.len()].copy_from_slice(&encoded);
+    Ok(Some(TextBucket::Delta{count:ids.len()as u8,len:encoded.len()as u16,bytes}))
+}
+fn text_bounded_ids(db:&mut Db,m:Meta,b:TextBucket)->Result<Vec<u64>>{
+    match b{
+        TextBucket::Single(id)=>Ok(vec![id]),
+        TextBucket::Small{len,ids}=>Ok(ids[..len as usize].to_vec()),
+        TextBucket::Delta{count,len,bytes}=>hash_delta_ids(count as usize,&bytes[..len as usize]),
+        TextBucket::Tree(p) if p.count<=HASH_DELTA_MAX_IDS as u64=>{
+            let mut cursor=db.cursor_at(posting_meta(m,p))?;
+            let mut out=Vec::with_capacity(p.count as usize);
+            for item in &mut cursor{let (id,b)=item?;if !b.is_empty()||out.len()>=p.count as usize{return Err(Error::Corrupt("legacy hash posting payload/count"));}out.push(id);}
+            if out.len()!=p.count as usize||out.windows(2).any(|w|w[0]>=w[1]){return Err(Error::Corrupt("legacy hash posting order/count"));}
+            Ok(out)
+        }
+        _=>Err(Error::Corrupt("not a bounded hash posting")),
+    }
+}
+fn visit_text_bucket(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,bucket:TextBucket,visit:&mut impl FnMut(Row)->Result<bool>)->Result<bool>{
+    match bucket{
+        TextBucket::Tree(p)=>visit_posting(db,m,t,i,key,p,visit),
+        inline=>{
+            for id in text_bounded_ids(db,m,inline)?{
+                let raw=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("inline hash posting points to missing row"))?;
+                let r=decode_checked_row(t,id,&raw)?;
+                let valid=if i.key_kind==IndexKeyKind::FullTextHash{fulltext_keys(i,Some(&r))?.contains(&key)}else{row_key(t,i,Some(&r))?==Some(key)};
+                if !valid{return Err(Error::Corrupt("inline hash posting row key mismatch"));}
+                if !visit(r)?{return Ok(false);}
+            }
+            Ok(true)
+        }
+    }
+}
 fn text_bucket_encode(b:TextBucket)->Vec<u8>{
     match b{
         TextBucket::Single(id)=>{let mut b=vec![0];b.extend_from_slice(&id.to_le_bytes());b},
         TextBucket::Tree(p)=>{let mut b=vec![1];b.extend_from_slice(&posting_encode(p));b},
         TextBucket::Small{len,ids}=>{let mut b=Vec::with_capacity(2+8*len as usize);b.extend_from_slice(&[2,len]);for id in &ids[..len as usize]{b.extend_from_slice(&id.to_le_bytes());}b},
+        TextBucket::Delta{count,len,bytes}=>{let mut b=Vec::with_capacity(2+len as usize);b.extend_from_slice(&[3,count]);b.extend_from_slice(&bytes[..len as usize]);b},
     }
 }
 fn text_bucket_decode(b:&[u8],m:Meta,index:&IndexInfo)->Result<TextBucket>{
@@ -2973,7 +3068,14 @@ fn text_bucket_decode(b:&[u8],m:Meta,index:&IndexInfo)->Result<TextBucket>{
             let n=b[1]as usize;
             if !(2..=INLINE_POSTING_MAX).contains(&n)||b.len()!=2+8*n||n as u64>index.entries{return Err(Error::Corrupt("small hash posting descriptor"));}
             let ids=b[2..].chunks_exact(8).map(|x|u64::from_le_bytes(x.try_into().unwrap())).collect::<Vec<_>>();
-            numeric_inline(&ids)
+            text_inline(&ids)?.ok_or(Error::Corrupt("small hash posting shape"))
+        },
+        Some(3) if b.len()>=2=>{
+            let count=b[1]as usize;
+            if count as u64>index.entries{return Err(Error::Corrupt("hash delta posting count exceeds index"));}
+            hash_delta_walk(count,&b[2..],|_|{})?;
+            let mut bytes=[0;HASH_DELTA_MAX_BYTES];bytes[..b.len()-2].copy_from_slice(&b[2..]);
+            Ok(TextBucket::Delta{count:count as u8,len:(b.len()-2)as u16,bytes})
         },
         _=>Err(Error::Corrupt("invalid text hash bucket")),
     }
@@ -2986,6 +3088,7 @@ fn check_text_member(db:&mut Db,m:Meta,i:&IndexInfo,key:u64,id:u64)->Result<()>{
         TextBucket::Single(found) if found==id=>Ok(()),
         TextBucket::Single(_)=>Err(Error::Corrupt("wrong singleton text row ID")),
         TextBucket::Small{len,ids}=>if ids[..len as usize].binary_search(&id).is_ok(){Ok(())}else{Err(Error::Corrupt("missing inline hash posting row ID"))},
+        TextBucket::Delta{count,len,bytes}=>{let mut found=false;hash_delta_walk(count as usize,&bytes[..len as usize],|x|found|=x==id)?;if found{Ok(())}else{Err(Error::Corrupt("missing delta hash posting row ID"))}},
         TextBucket::Tree(p)=>{
             let b=db.get_at(posting_meta(m,p),id)?.ok_or(Error::Corrupt("missing text posting row ID"))?;
             if b.is_empty(){Ok(())}else{Err(Error::Corrupt("text posting payload not empty"))}
@@ -3044,7 +3147,7 @@ fn scan_hash_index(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,expected:&[&Value
     let Some(key)=key else{return Ok(());};
     let Some(bucket)=text_bucket_for(db,m,i,key)? else{return Ok(());};
     let matches=|r:&Row|i.columns.iter().zip(expected).all(|(c,v)|&r.values[*c as usize]==*v);
-    visit_numeric_bucket(db,m,t,i,key,bucket,&mut|r|if matches(&r){visit(r)}else{Ok(true)})?;
+    visit_text_bucket(db,m,t,i,key,bucket,&mut|r|if matches(&r){visit(r)}else{Ok(true)})?;
     Ok(())
 }
 fn ensure_hash_unique(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,expected:&[&Value],id:u64)->Result<()>{
@@ -3058,7 +3161,7 @@ fn scan_fulltext(db:&mut Db,m:Meta,t:&TableInfo,column:&str,query:&str,mut visit
     let key=crate::fulltext::hash(&expected);
     let Some(bucket)=text_bucket_for(db,m,i,key)? else{return Ok(());};
     let exact=|r:&Row|match &r.values[col]{Value::Text(s)=>crate::fulltext::contains(s,&expected),_=>Err(Error::Corrupt("full-text row type"))};
-    visit_numeric_bucket(db,m,t,i,key,bucket,&mut|r|if exact(&r)?{visit(r)}else{Ok(true)})?;
+    visit_text_bucket(db,m,t,i,key,bucket,&mut|r|if exact(&r)?{visit(r)}else{Ok(true)})?;
     Ok(())
 }
 impl RelTx<'_>{
@@ -3097,19 +3200,19 @@ fn mutate_text_bucket(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remo
                 if tx.m.root!=0{tx.db.walk(tx.m.root,tx.m.pages,0,0,u64::MAX,&mut|_,_|Err(Error::Corrupt("hash posting count mismatch")))?;}
                 None
             }
-            else if tx.m.count<=INLINE_POSTING_MAX as u64{
-                let p=Posting{root:tx.m.root,count:tx.m.count};Some(numeric_inline(&numeric_small_ids(tx.db,tx.m,TextBucket::Tree(p))?)?)
+            else if tx.m.count<=HASH_DELTA_MAX_IDS as u64{
+                let p=Posting{root:tx.m.root,count:tx.m.count};
+                Some(text_inline(&text_bounded_ids(tx.db,tx.m,TextBucket::Tree(p))?)?.unwrap_or(TextBucket::Tree(p)))
             }else{Some(TextBucket::Tree(Posting{root:tx.m.root,count:tx.m.count}))}
         }
         existing=>{
-            let mut ids=if let Some(b)=existing{numeric_small_ids(tx.db,*cat,b)?}else{Vec::new()};
+            let mut ids=if let Some(b)=existing{text_bounded_ids(tx.db,*cat,b)?}else{Vec::new()};
             if let Some(id)=remove{let pos=ids.binary_search(&id).map_err(|_|Error::Corrupt("inline hash delete missing ID"))?;ids.remove(pos);}
             ids.extend_from_slice(adds);ids.sort_unstable();
             if ids.windows(2).any(|w|w[0]==w[1]){return Err(Error::Corrupt("duplicate hash posting row ID"));}
-            match ids.len(){
-                0=>None,n if n<=INLINE_POSTING_MAX=>Some(numeric_inline(&ids)?),
-                _=>{tx.m=Meta{pages:tx.m.pages,root:0,count:0,..*cat};let count=tx.bulk_load_sorted(ids.into_iter().map(|id|Ok((id,[0u8;0]))))?;tx.flush_staged()?;Some(TextBucket::Tree(Posting{root:tx.m.root,count}))}
-            }
+            if ids.is_empty(){None}
+            else if let Some(b)=text_inline(&ids)?{Some(b)}
+            else{tx.m=Meta{pages:tx.m.pages,root:0,count:0,..*cat};let count=tx.bulk_load_sorted(ids.into_iter().map(|id|Ok((id,[0u8;0]))))?;tx.flush_staged()?;Some(TextBucket::Tree(Posting{root:tx.m.root,count}))}
         }
     };
     cat.pages=tx.m.pages;tx.m=index_meta(*cat,i);
@@ -3126,10 +3229,12 @@ impl RelTx<'_>{
         }
         // Globally sorted singleton paths keep the append frontier in bounded COW
         // staging. A repeated key can continue in another bounded row-ID chunk.
-        if first_for_hash&&(ids.len()==1||(!i.unique&&ids.len()<=INLINE_POSTING_MAX)){
-            self.tx.insert(key,&text_bucket_encode(numeric_inline(ids)?))?;
-            i.entries=i.entries.checked_add(ids.len()as u64).ok_or(Error::Corrupt("hash index count overflow"))?;
-            return Ok(());
+        if first_for_hash&&(ids.len()==1||!i.unique){
+            if let Some(b)=text_inline(ids)?{
+                self.tx.insert(key,&text_bucket_encode(b))?;
+                i.entries=i.entries.checked_add(ids.len()as u64).ok_or(Error::Corrupt("hash index count overflow"))?;
+                return Ok(());
+            }
         }
         self.tx.flush_staged()?;i.root=self.tx.m.root;i.distinct_values=self.tx.m.count;cat.pages=self.tx.m.pages;self.tx.m=*cat;
         if i.unique{
@@ -3287,16 +3392,17 @@ mod seeded_relational_fuzz{
             }
         }
         let meta=Meta{version:crate::REL_VERSION,ps:4096,generation:3,root:50,pages:100,count:1};
-        let index=&table.indexes[1];
+        let mut index=table.indexes[1].clone();index.entries=128;let index=&index;
         let base_posting=posting_encode(Posting{root:18,count:2}).to_vec();
         let one=text_bucket_encode(TextBucket::Single(u64::MAX));
         let many=text_bucket_encode(TextBucket::Tree(Posting{root:18,count:2}));
-        let small=text_bucket_encode(numeric_inline(&[1,u64::MAX]).unwrap());
+        let small=text_bucket_encode(text_inline(&[1,u64::MAX]).unwrap().unwrap());
+        let delta=text_bucket_encode(text_inline(&(0..16).map(|x|x*100).collect::<Vec<u64>>()).unwrap().unwrap());
         let mut posting_ok=0;let mut bucket_ok=0;
         for i in 0..100_000{
             let b=mutate(&mut rng,base_posting.clone(),true);
             if let Ok(p)=posting_decode(&b,meta,index){posting_ok+=1;assert_eq!(posting_encode(p).as_slice(),b.as_slice());}
-            let b=mutate(&mut rng,match i%3{0=>one.clone(),1=>many.clone(),_=>small.clone()},true);
+            let b=mutate(&mut rng,match i%4{0=>one.clone(),1=>many.clone(),2=>small.clone(),_=>delta.clone()},true);
             if let Ok(p)=text_bucket_decode(&b,meta,index){bucket_ok+=1;assert_eq!(text_bucket_encode(p),b);}
         }
         assert!(valid_rows>0&&valid_rows<100000&&valid_cats>0&&valid_cats<100000);

@@ -1,0 +1,16 @@
+table=artworks cache_mib=0 api=direct pass=0 exact=5000 p50_ms=0.030948 p95_ms=0.132348 cache_hits=0 cache_misses=15000 cache_pages=0
+table=artworks cache_mib=0 api=direct pass=1 exact=5000 p50_ms=0.031379 p95_ms=0.394970 cache_hits=0 cache_misses=15000 cache_pages=0
+table=artworks cache_mib=0 api=sql pass=0 exact=5000 p50_ms=0.039213 p95_ms=1.103165 cache_hits=0 cache_misses=15000 cache_pages=0
+table=artworks cache_mib=0 api=sql pass=1 exact=5000 p50_ms=0.046287 p95_ms=2.689104 cache_hits=0 cache_misses=15000 cache_pages=0
+table=artworks cache_mib=8 api=direct pass=0 exact=5000 p50_ms=0.015288 p95_ms=0.076753 cache_hits=10254 cache_misses=4746 cache_pages=2048
+table=artworks cache_mib=8 api=direct pass=1 exact=5000 p50_ms=0.017102 p95_ms=4.849779 cache_hits=10487 cache_misses=4513 cache_pages=2048
+table=artworks cache_mib=8 api=sql pass=0 exact=5000 p50_ms=0.020338 p95_ms=0.129212 cache_hits=10254 cache_misses=4746 cache_pages=2048
+table=artworks cache_mib=8 api=sql pass=1 exact=5000 p50_ms=0.020158 p95_ms=0.090420 cache_hits=10487 cache_misses=4513 cache_pages=2048
+table=artworks cache_mib=32 api=direct pass=0 exact=5000 p50_ms=0.017182 p95_ms=0.397694 cache_hits=10487 cache_misses=4513 cache_pages=4513
+table=artworks cache_mib=32 api=direct pass=1 exact=5000 p50_ms=0.006493 p95_ms=0.798504 cache_hits=15000 cache_misses=0 cache_pages=4513
+table=artworks cache_mib=32 api=sql pass=0 exact=5000 p50_ms=0.020980 p95_ms=0.273843 cache_hits=10487 cache_misses=4513 cache_pages=4513
+table=artworks cache_mib=32 api=sql pass=1 exact=5000 p50_ms=0.009067 p95_ms=0.063750 cache_hits=15000 cache_misses=0 cache_pages=4513
+table=artworks cache_mib=64 api=direct pass=0 exact=5000 p50_ms=0.020327 p95_ms=0.185817 cache_hits=10487 cache_misses=4513 cache_pages=4513
+table=artworks cache_mib=64 api=direct pass=1 exact=5000 p50_ms=0.004007 p95_ms=0.007364 cache_hits=15000 cache_misses=0 cache_pages=4513
+table=artworks cache_mib=64 api=sql pass=0 exact=5000 p50_ms=0.020278 p95_ms=0.108833 cache_hits=10487 cache_misses=4513 cache_pages=4513
+table=artworks cache_mib=64 api=sql pass=1 exact=5000 p50_ms=0.008526 p95_ms=0.019265 cache_hits=15000 cache_misses=0 cache_pages=4513

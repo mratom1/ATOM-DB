@@ -1,0 +1,13 @@
+EncryptedCompactReport {
+    source_generation: 2,
+    records: 610197,
+    tables: 27,
+    source_logical_bytes: 116207616,
+    destination_logical_bytes: 97947648,
+    source_physical_bytes: 117346552,
+    destination_physical_bytes: 98908264,
+}
+
+real	0m26.680s
+user	0m22.691s
+sys	0m3.810s

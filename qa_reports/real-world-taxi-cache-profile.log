@@ -1,0 +1,16 @@
+table=trips cache_mib=0 api=direct pass=0 exact=1000 p50_ms=0.039214 p95_ms=0.096861 cache_hits=0 cache_misses=4000 cache_pages=0
+table=trips cache_mib=0 api=direct pass=1 exact=1000 p50_ms=0.039284 p95_ms=0.152405 cache_hits=0 cache_misses=4000 cache_pages=0
+table=trips cache_mib=0 api=sql pass=0 exact=1000 p50_ms=0.194434 p95_ms=1.722865 cache_hits=0 cache_misses=4000 cache_pages=0
+table=trips cache_mib=0 api=sql pass=1 exact=1000 p50_ms=0.043932 p95_ms=0.500970 cache_hits=0 cache_misses=4000 cache_pages=0
+table=trips cache_mib=8 api=direct pass=0 exact=1000 p50_ms=0.015128 p95_ms=0.221344 cache_hits=2725 cache_misses=1275 cache_pages=1275
+table=trips cache_mib=8 api=direct pass=1 exact=1000 p50_ms=0.003076 p95_ms=0.004588 cache_hits=4000 cache_misses=0 cache_pages=1275
+table=trips cache_mib=8 api=sql pass=0 exact=1000 p50_ms=0.018545 p95_ms=0.124453 cache_hits=2725 cache_misses=1275 cache_pages=1275
+table=trips cache_mib=8 api=sql pass=1 exact=1000 p50_ms=0.006432 p95_ms=0.014197 cache_hits=4000 cache_misses=0 cache_pages=1275
+table=trips cache_mib=32 api=direct pass=0 exact=1000 p50_ms=0.013857 p95_ms=0.073668 cache_hits=2725 cache_misses=1275 cache_pages=1275
+table=trips cache_mib=32 api=direct pass=1 exact=1000 p50_ms=0.002655 p95_ms=0.003587 cache_hits=4000 cache_misses=0 cache_pages=1275
+table=trips cache_mib=32 api=sql pass=0 exact=1000 p50_ms=0.021050 p95_ms=0.404237 cache_hits=2725 cache_misses=1275 cache_pages=1275
+table=trips cache_mib=32 api=sql pass=1 exact=1000 p50_ms=0.006713 p95_ms=0.024636 cache_hits=4000 cache_misses=0 cache_pages=1275
+table=trips cache_mib=64 api=direct pass=0 exact=1000 p50_ms=0.014137 p95_ms=0.064721 cache_hits=2725 cache_misses=1275 cache_pages=1275
+table=trips cache_mib=64 api=direct pass=1 exact=1000 p50_ms=0.003025 p95_ms=0.004779 cache_hits=4000 cache_misses=0 cache_pages=1275
+table=trips cache_mib=64 api=sql pass=0 exact=1000 p50_ms=0.016522 p95_ms=0.037831 cache_hits=2725 cache_misses=1275 cache_pages=1275
+table=trips cache_mib=64 api=sql pass=1 exact=1000 p50_ms=0.005741 p95_ms=0.006943 cache_hits=4000 cache_misses=0 cache_pages=1275

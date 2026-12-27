@@ -1,0 +1,87 @@
+{
+  "dataset": "lahman",
+  "sqlite_bytes": 69300224,
+  "native_bytes": {
+    "lahman-small-hash.atomdb": 196240752,
+    "lahman-delta-hash.atomdb": 98904128
+  },
+  "queries": [
+    {
+      "query": "people primary lookup",
+      "requests": 200,
+      "matched_rows_per_database": 200,
+      "sqlite": {
+        "p50_ms": 0.0166565,
+        "p95_ms": 0.333163
+      },
+      "native": {
+        "lahman-small-hash.atomdb": {
+          "p50_ms": 0.0363685,
+          "p95_ms": 0.156003
+        },
+        "lahman-delta-hash.atomdb": {
+          "p50_ms": 0.030116,
+          "p95_ms": 0.109054
+        }
+      }
+    },
+    {
+      "query": "batting text index",
+      "requests": 200,
+      "matched_rows_per_database": 1092,
+      "sqlite": {
+        "p50_ms": 0.22445,
+        "p95_ms": 3.248851
+      },
+      "native": {
+        "lahman-small-hash.atomdb": {
+          "p50_ms": 0.2729215,
+          "p95_ms": 3.058386
+        },
+        "lahman-delta-hash.atomdb": {
+          "p50_ms": 0.308753,
+          "p95_ms": 2.3876
+        }
+      }
+    },
+    {
+      "query": "batting composite equality",
+      "requests": 200,
+      "matched_rows_per_database": 200,
+      "sqlite": {
+        "p50_ms": 0.0276465,
+        "p95_ms": 0.146784
+      },
+      "native": {
+        "lahman-small-hash.atomdb": {
+          "p50_ms": 0.136165,
+          "p95_ms": 0.970978
+        },
+        "lahman-delta-hash.atomdb": {
+          "p50_ms": 0.1255045,
+          "p95_ms": 0.955208
+        }
+      }
+    },
+    {
+      "query": "people/batting join",
+      "requests": 50,
+      "matched_rows_per_database": 272,
+      "sqlite": {
+        "p50_ms": 0.0603775,
+        "p95_ms": 0.428462
+      },
+      "native": {
+        "lahman-small-hash.atomdb": {
+          "p50_ms": 0.4485595,
+          "p95_ms": 2.82045
+        },
+        "lahman-delta-hash.atomdb": {
+          "p50_ms": 0.372753,
+          "p95_ms": 3.410494
+        }
+      }
+    }
+  ],
+  "caveat": "native encrypted, SQLite plaintext; shared VM, warm/repeated workload"
+}

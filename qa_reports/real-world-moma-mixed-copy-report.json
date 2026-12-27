@@ -1,0 +1,16 @@
+{
+  "dataset": "moma",
+  "update": 100,
+  "delete": 100,
+  "insert": 100,
+  "matched_changed_index_rows": 200,
+  "native_seconds": 0.311909164998724,
+  "sqlite_seconds": 0.060035495000192896,
+  "native_before_bytes": 115944448,
+  "native_after_bytes": 128997664,
+  "sqlite_before_bytes": 89788416,
+  "sqlite_after_bytes": 90021888,
+  "native_total_rows": 354029,
+  "rollback_checked": true,
+  "source_unchanged": true
+}

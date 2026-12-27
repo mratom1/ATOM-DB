@@ -1,0 +1,24 @@
+"""Execute with ATOMDB_NATIVE_LIBRARY set to the matching Rust library."""
+import decimal,tempfile,unittest,uuid
+from pathlib import Path
+from atomdb import Database,Unsigned,DateDays,TimeMicros,TimestampMicros,JsonText,AtomError
+class TypedSDK(unittest.TestCase):
+    def test_all_native_extended_types_exact_and_reopen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"test.atomdb"
+            expected=(Unsigned(1),uuid.UUID("00000000-1234-4567-89ab-abcdef012345"),decimal.Decimal("-123456789012345678901234567890.12345678"),DateDays(-719162),TimeMicros(86399999999),TimestampMicros(-1),JsonText('{"n":1.000,"m":"မြန်မာ","n":1e0}'))
+            with Database(None,p,create=True,password=b"fixture") as db:
+                db.execute("CREATE TABLE t(id UNSIGNED PRIMARY KEY,u UUID,d DECIMAL,day DATE,clock TIME,ts TIMESTAMP,j JSON)")
+                db.execute_typed("INSERT INTO t VALUES(?,?,?,?,?,?,?)",expected)
+                actual=db.query_typed("SELECT * FROM t WHERE id=?",(Unsigned(1),))[0]
+                self.assertEqual(actual,expected);self.assertEqual(tuple(map(type,actual)),tuple(map(type,expected)))
+                self.assertEqual(db.query_typed("SELECT id FROM t WHERE u=?",(expected[1],)),[(Unsigned(1),)])
+                for bad in (decimal.Decimal("1e1000000"),decimal.Decimal("NaN"),DateDays(-719163),TimeMicros(86400000000),TimestampMicros(253402300800000000),JsonText("{")):
+                    with self.assertRaises(AtomError):db.execute_typed("INSERT INTO t(id,u,d,day,clock,ts,j) VALUES (?,?,?,?,?,?,?)",(Unsigned(2),expected[1],bad if isinstance(bad,decimal.Decimal) else expected[2],bad if isinstance(bad,DateDays) else expected[3],bad if isinstance(bad,TimeMicros) else expected[4],bad if isinstance(bad,TimestampMicros) else expected[5],bad if isinstance(bad,JsonText) else expected[6]))
+                with self.assertRaises(AtomError):db.execute("SELECT * FROM t WHERE ts=?",(TimestampMicros(-1),))
+                with self.assertRaises(AtomError):db.query("SELECT * FROM t")
+                with self.assertRaises(AtomError):db.query_typed("DELETE FROM t WHERE id=1")
+                self.assertEqual(db.check(),(1,1))
+            with Database(None,p,password=b"fixture") as db:
+                self.assertEqual(db.query_typed("SELECT * FROM t"),[expected])
+if __name__=="__main__":unittest.main()

@@ -2,17 +2,42 @@
 from __future__ import annotations
 import ctypes as c
 from pathlib import Path
-import os, platform, threading, math
+import os, platform, threading, math, uuid, decimal
 class AtomError(RuntimeError):
     def __init__(self,message,status=None):super().__init__(message);self.status=status
 class Unsigned(int): pass
-class TimestampMicros(int): """Explicit UTC microsecond timestamp value for sorted bulk import."""
+class TimestampMicros(int): """Explicit UTC microsecond timestamp."""
+class DateDays(int): """Days since 1970-01-01 (Gregorian calendar)."""
+class TimeMicros(int): """Microseconds since midnight."""
+class JsonText(str): """Exact serialized JSON text, including original number spelling."""
+def _decimal_bytes(x):
+    if not x.is_finite():raise AtomError("nonfinite decimal")
+    sign,digits,exp=x.as_tuple()
+    if len(digits)>10000:raise AtomError("decimal input digit bound")
+    digits=list(digits)
+    while digits and digits[-1]==0:digits.pop();exp+=1
+    if not digits:return bytes(17)
+    if exp>=0:
+        if len(digits)+exp>38:raise AtomError("decimal precision exceeds 38 digits")
+        coef=int("".join(map(str,digits)))*10**exp;scale=0
+    else:
+        scale=-exp
+        if len(digits)>38 or scale>38:raise AtomError("decimal precision or scale exceeds 38")
+        coef=int("".join(map(str,digits)))
+    if sign:coef=-coef
+    return coef.to_bytes(16,"little",signed=True)+bytes([scale])
+def _decimal_value(b):
+    if len(b)!=17 or b[16]>38:raise AtomError("native decimal payload")
+    coef=int.from_bytes(b[:16],"little",signed=True)
+    if abs(coef)>=10**38:raise AtomError("native decimal precision")
+    return decimal.Decimal((int(coef<0),tuple(map(int,str(abs(coef)))),-b[16]))
 class Value(c.Structure):
     _fields_=[("tag",c.c_uint32),("reserved",c.c_uint32),("integer",c.c_int64),("unsigned_value",c.c_uint64),("real",c.c_double),("bytes",c.c_void_p),("len",c.c_size_t)]
 class Event(c.Structure):
     _fields_=[("kind",c.c_uint32),("reserved",c.c_uint32),("values",c.POINTER(Value)),("count",c.c_size_t),("affected",c.c_uint64)]
 Callback=c.CFUNCTYPE(c.c_int32,c.c_void_p,c.POINTER(Event))
 BASE_MASK=0x7f
+FULL_MASK=0x1fff
 
 def locate_library(library=None):
     if library is not None:return Path(library).resolve(strict=True)
@@ -48,7 +73,7 @@ class _Handle:
         finally:self._mutex.release()
     def __enter__(self):return self
     def __exit__(self,*_):self.close()
-    def _sql(self,sql,params,on_row,fn,extra=(),remote=False):
+    def _sql(self,sql,params,on_row,fn,extra=(),remote=False,typed=False):
         self._enter()
         try:
             if not self.handle.value:raise AtomError("closed handle")
@@ -58,6 +83,24 @@ class _Handle:
             for i,x in enumerate(params):
                 v=vals[i]
                 if x is None:v.tag=0
+                elif isinstance(x,(TimestampMicros,DateDays,TimeMicros,uuid.UUID,decimal.Decimal,JsonText)):
+                    if not typed:raise AtomError("extended parameter requires typed SQL API")
+                    if isinstance(x,TimestampMicros):
+                        if not -62135596800000000<=x<=253402300799999999:raise AtomError("timestamp out of range")
+                        v.tag=11;v.integer=x
+                    elif isinstance(x,DateDays):
+                        if not -719162<=x<=2932896:raise AtomError("date out of range")
+                        v.tag=9;v.integer=x
+                    elif isinstance(x,TimeMicros):
+                        if not 0<=x<86400000000:raise AtomError("time out of range")
+                        v.tag=10;v.unsigned_value=x
+                    else:
+                        if isinstance(x,uuid.UUID):v.tag=7;b=x.bytes
+                        elif isinstance(x,decimal.Decimal):v.tag=8;b=_decimal_bytes(x)
+                        else:v.tag=12;b=x.encode("utf-8")
+                        total+=len(b)
+                        if len(b)>16*1024*1024 or total>32*1024*1024:raise AtomError("parameter byte bound")
+                        buf=c.create_string_buffer(b);keep.append(buf);v.bytes=c.cast(buf,c.c_void_p).value;v.len=len(b)
                 elif isinstance(x,Unsigned):
                     if not 0<=x<2**64:raise AtomError("unsigned overflow")
                     v.tag=2;v.unsigned_value=x
@@ -92,6 +135,17 @@ class _Handle:
                                 if v.len>16*1024*1024:raise AtomError("native field byte bound")
                                 x=c.string_at(v.bytes,v.len) if v.len else b""
                                 if v.tag==5:x=x.decode("utf-8")
+                            elif typed and v.tag==9:x=DateDays(v.integer)
+                            elif typed and v.tag==10:x=TimeMicros(v.unsigned_value)
+                            elif typed and v.tag==11:x=TimestampMicros(v.integer)
+                            elif typed and v.tag in (7,8,12):
+                                if v.len>16*1024*1024:raise AtomError("native field byte bound")
+                                b=c.string_at(v.bytes,v.len) if v.len else b""
+                                if v.tag==7:
+                                    if len(b)!=16:raise AtomError("native UUID payload")
+                                    x=uuid.UUID(bytes=b)
+                                elif v.tag==8:x=_decimal_value(b)
+                                else:x=JsonText(b.decode("utf-8"))
                             else:raise AtomError(f"unsupported result tag {v.tag}")
                             row.append(x)
                         if on_row(tuple(row)) is False:return 1
@@ -139,8 +193,38 @@ class Database(_Handle):
             if not self.handle.value:raise AtomError("closed handle")
             a,b=c.c_uint64(),c.c_uint64();self._check(self.lib.atomdb_check(self.handle,c.byref(a),c.byref(b)));return a.value,b.value
         finally:self._mutex.release()
+    def configure_buffers(self,read_bytes,dirty_bytes):
+        """Local exclusive DB cache/staging budgets in bytes, at most 64 MiB each."""
+        if type(read_bytes) is not int or type(dirty_bytes) is not int or not 0<=read_bytes<=64*1024*1024 or not 1<=dirty_bytes<=64*1024*1024:
+            raise AtomError("buffer budget out of range")
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            try:fn=self.lib.atomdb_configure_buffers
+            except AttributeError:raise AtomError("native SDK lacks buffer configuration; update native library")
+            fn.argtypes=[c.c_uint64,c.c_size_t,c.c_size_t];fn.restype=c.c_int32
+            self._check(fn(self.handle,read_bytes,dirty_bytes))
+        finally:self._mutex.release()
     def execute(self,sql,params=(),on_row=None):
         self._sql(sql,params,on_row,self.lib.atomdb_sql)
+    def execute_typed(self,sql,params=(),on_row=None):
+        """Opt into all native types; no implicit conversion of dates, money, or JSON."""
+        try:fn=self.lib.atomdb_sql_with_types
+        except AttributeError:raise AtomError("native SDK lacks extended typed SQL; update native library")
+        fn.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,c.c_uint64,Callback,c.c_void_p];fn.restype=c.c_int32
+        self._sql(sql,params,on_row,fn,(FULL_MASK,),typed=True)
+    def each_typed(self,sql,params,on_row):
+        self._sql(sql,params,on_row,self.lib.atomdb_sql_read_only,(FULL_MASK,),typed=True)
+    def query_typed(self,sql,params=(),*,limit=1000,max_bytes=16*1024*1024):
+        if not 1<=limit<=10000 or not 128<=max_bytes<=16*1024*1024:raise AtomError("query result bound")
+        out=[];size=0
+        def collect(row):
+            nonlocal size
+            size+=sum(len(x.encode("utf-8")) if isinstance(x,str) else len(x) if isinstance(x,bytes) else 32 for x in row)
+            if len(out)>=limit or size>max_bytes:raise AtomError("result exceeds bound; use each_typed() to stream")
+            out.append(row)
+        self.each_typed(sql,params,collect)
+        return out
     def bulk_insert_sorted(self,table,rows):
         """Stream (unsigned_id, *column_values) in strictly ascending ID order.
         Only empty unindexed tables. Iterator error/cancellation rolls back.

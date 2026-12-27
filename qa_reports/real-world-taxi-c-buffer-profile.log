@@ -1,0 +1,9 @@
+same cache budget MiB=8, 5000 queries/pass
+{"pass":0,"exact":5000,"sqlite_p50_ms":0.019246,"sqlite_p95_ms":0.831006,"atom_p50_ms":0.045676,"atom_p95_ms":1.930827}
+{"pass":1,"exact":5000,"sqlite_p50_ms":0.008185,"sqlite_p95_ms":0.025017,"atom_p50_ms":0.019206,"atom_p95_ms":0.119414}
+same cache budget MiB=32, 5000 queries/pass
+{"pass":0,"exact":5000,"sqlite_p50_ms":0.010008,"sqlite_p95_ms":0.129522,"atom_p50_ms":0.022953,"atom_p95_ms":0.293029}
+{"pass":1,"exact":5000,"sqlite_p50_ms":0.005731,"sqlite_p95_ms":0.010249,"atom_p50_ms":0.006973,"atom_p95_ms":0.012363}
+same cache budget MiB=64, 5000 queries/pass
+{"pass":0,"exact":5000,"sqlite_p50_ms":0.008796,"sqlite_p95_ms":0.025087,"atom_p50_ms":0.020127,"atom_p95_ms":0.092393}
+{"pass":1,"exact":5000,"sqlite_p50_ms":0.005991,"sqlite_p95_ms":0.017714,"atom_p50_ms":0.007093,"atom_p95_ms":0.021741}

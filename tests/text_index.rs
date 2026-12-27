@@ -92,3 +92,31 @@ fn small_hash_buckets_promote_demote_composite_and_fulltext_reopen(){
     for id in 0..7{let mut tx=db.transaction().unwrap();tx.delete("t",id).unwrap();tx.commit().unwrap();}
     assert_ids(&mut db,&[7]);assert_eq!(db.check().unwrap(),(1,1));
 }
+#[test]
+fn delta_hash_posting_tree_promotion_sparse_fallback_and_compaction(){
+    let dir=tempfile::tempdir().unwrap();let p=dir.path().join("delta.atomdb");let c=dir.path().join("compact.atomdb");
+    let mut db=RelDb::create_encrypted(&p,4096,b"fixture",None).unwrap();
+    script(&mut db,"CREATE TABLE t (id UNSIGNED PRIMARY KEY, word TEXT, kind UNSIGNED);");
+    let mut ids=(0..128).collect::<Vec<u64>>();ids.push(u64::MAX);
+    let sparse=(0..100).map(|x|x*(u64::MAX/100)+1000).collect::<Vec<u64>>();
+    let mut tx=db.transaction().unwrap();
+    for id in &ids{tx.insert("t",Row{id:*id,values:vec![Value::Text("common".into()),Value::Unsigned(7)]}).unwrap();}
+    for id in &sparse{tx.insert("t",Row{id:*id,values:vec![Value::Text("sparse".into()),Value::Unsigned(8)]}).unwrap();}
+    tx.commit().unwrap();
+    script(&mut db,"CREATE INDEX ix_word ON t(word); CREATE INDEX ix_tuple ON t(word,kind); CREATE FULLTEXT INDEX ix_body ON t(word);");
+    let assert_ids=|db:&mut RelDb,word:&str,kind:u64,expect:&[u64]|{
+        let mut found=vec![];db.scan_text_eq("t","word",&Value::Text(word.into()),|r|{found.push(r.id);Ok(true)}).unwrap();assert_eq!(found,expect);
+        let mut found=vec![];db.scan_composite_eq("t","ix_tuple",&[Value::Text(word.into()),Value::Unsigned(kind)],|r|{found.push(r.id);Ok(true)}).unwrap();assert_eq!(found,expect);
+        let mut found=vec![];db.scan_fulltext_match("t","word",word,|r|{found.push(r.id);Ok(true)}).unwrap();assert_eq!(found,expect);
+    };
+    assert_ids(&mut db,"common",7,&ids);assert_ids(&mut db,"sparse",8,&sparse);assert_eq!(db.check().unwrap(),(1,229));
+    let mut tx=db.transaction().unwrap();tx.delete("t",u64::MAX).unwrap();tx.commit().unwrap();
+    assert_ids(&mut db,"common",7,&ids[..128]);
+    let mut tx=db.transaction().unwrap();tx.insert("t",Row{id:u64::MAX,values:vec![Value::Text("common".into()),Value::Unsigned(7)]}).unwrap();tx.rollback();
+    assert_ids(&mut db,"common",7,&ids[..128]);
+    compact::encrypted_relational(&mut db,&c,b"new",None).unwrap();drop(db);
+    let mut db=RelDb::open_encrypted(&c,b"new",None).unwrap();assert_ids(&mut db,"common",7,&ids[..128]);assert_ids(&mut db,"sparse",8,&sparse);
+    assert_eq!(db.check().unwrap(),(1,228));
+    let mut tx=db.transaction().unwrap();for id in 8..128{tx.delete("t",id).unwrap();}tx.commit().unwrap();
+    assert_ids(&mut db,"common",7,&ids[..8]);assert_eq!(db.check().unwrap(),(1,108));
+}

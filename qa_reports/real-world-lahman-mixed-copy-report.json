@@ -1,0 +1,16 @@
+{
+  "dataset": "lahman",
+  "update": 100,
+  "delete": 100,
+  "insert": 100,
+  "matched_changed_index_rows": 200,
+  "native_seconds": 1.1317355989995121,
+  "sqlite_seconds": 0.030613115000960534,
+  "native_before_bytes": 98904128,
+  "native_after_bytes": 117346552,
+  "sqlite_before_bytes": 69300224,
+  "sqlite_after_bytes": 69386240,
+  "native_total_rows": 610197,
+  "rollback_checked": true,
+  "source_unchanged": true
+}

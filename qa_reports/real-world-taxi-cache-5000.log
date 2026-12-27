@@ -1,0 +1,16 @@
+table=trips cache_mib=0 api=direct pass=0 exact=5000 p50_ms=0.040476 p95_ms=0.529912 cache_hits=0 cache_misses=20000 cache_pages=0
+table=trips cache_mib=0 api=direct pass=1 exact=5000 p50_ms=0.051557 p95_ms=0.569867 cache_hits=0 cache_misses=20000 cache_pages=0
+table=trips cache_mib=0 api=sql pass=0 exact=5000 p50_ms=0.044123 p95_ms=0.533989 cache_hits=0 cache_misses=20000 cache_pages=0
+table=trips cache_mib=0 api=sql pass=1 exact=5000 p50_ms=0.043832 p95_ms=0.283563 cache_hits=0 cache_misses=20000 cache_pages=0
+table=trips cache_mib=8 api=direct pass=0 exact=5000 p50_ms=0.014497 p95_ms=0.140162 cache_hits=14609 cache_misses=5391 cache_pages=2048
+table=trips cache_mib=8 api=direct pass=1 exact=5000 p50_ms=0.013987 p95_ms=0.027952 cache_hits=14986 cache_misses=5014 cache_pages=2048
+table=trips cache_mib=8 api=sql pass=0 exact=5000 p50_ms=0.020839 p95_ms=0.193572 cache_hits=14609 cache_misses=5391 cache_pages=2048
+table=trips cache_mib=8 api=sql pass=1 exact=5000 p50_ms=0.025248 p95_ms=1.044277 cache_hits=14986 cache_misses=5014 cache_pages=2048
+table=trips cache_mib=32 api=direct pass=0 exact=5000 p50_ms=0.014488 p95_ms=0.044474 cache_hits=14874 cache_misses=5126 cache_pages=5126
+table=trips cache_mib=32 api=direct pass=1 exact=5000 p50_ms=0.003096 p95_ms=0.005330 cache_hits=20000 cache_misses=0 cache_pages=5126
+table=trips cache_mib=32 api=sql pass=0 exact=5000 p50_ms=0.017794 p95_ms=0.150652 cache_hits=14874 cache_misses=5126 cache_pages=5126
+table=trips cache_mib=32 api=sql pass=1 exact=5000 p50_ms=0.006352 p95_ms=0.008997 cache_hits=20000 cache_misses=0 cache_pages=5126
+table=trips cache_mib=64 api=direct pass=0 exact=5000 p50_ms=0.014137 p95_ms=0.413594 cache_hits=14874 cache_misses=5126 cache_pages=5126
+table=trips cache_mib=64 api=direct pass=1 exact=5000 p50_ms=0.003788 p95_ms=0.121788 cache_hits=20000 cache_misses=0 cache_pages=5126
+table=trips cache_mib=64 api=sql pass=0 exact=5000 p50_ms=0.017713 p95_ms=0.137648 cache_hits=14874 cache_misses=5126 cache_pages=5126
+table=trips cache_mib=64 api=sql pass=1 exact=5000 p50_ms=0.006742 p95_ms=0.014016 cache_hits=20000 cache_misses=0 cache_pages=5126

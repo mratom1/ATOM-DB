@@ -21,7 +21,7 @@ with Database("target/release/libatomdb.so", "inventory.atomdb",
     print(db.check())
 ```
 
-The callback streams rows; do not accumulate unbounded results. Synchronous API, do not re-enter the same handle from a callback; use worker threads/queues appropriate to your app. Write errors propagate; nonzero callback interruption is handled by native engine. Supports NULL/int/unsigned/finite float/bool/text/blob base types; extended UUID/DECIMAL/temporal/JSON, remote API, async, transaction helper and platform package are future work. Private credentials should be kept in a trusted OS key store; Python process memory is not guaranteed erased. Never embed a server-owner private key in a distributable client or web browser.
+The callback streams rows; do not accumulate unbounded results. Synchronous API, do not re-enter the same handle from a callback; use worker threads/queues appropriate to your app. Write errors propagate; nonzero callback interruption is handled by native engine. Supports NULL/int/unsigned/finite float/bool/text/blob base types. Explicit local typed methods also support UUID, exact Decimal, DATE, TIME, UTC TIMESTAMP and lossless JSON text. The legacy base methods retain their base type mask. Remote typed API, async and additional platform packages still need verification/implementation. Private credentials should be kept in a trusted OS key store; Python process memory is not guaranteed erased. Never embed a server-owner private key in a distributable client or web browser.
 
 The Developer SDK wheel bundles the verified Linux x64 shared library. Install
 local wheel with pip --no-index; from atomdb import connect, connect_remote,
@@ -35,3 +35,22 @@ writes uncertain. Local query bounded, each streams with callback cancellation.
 ## မြန်မာလို အနှစ်ချုပ်
 
 Python တွင် OS ကိုက်ညီသော native library နှင့် atomdb wrapper ချိတ်ပါ။ Parameter bind သုံးပြီး database handle ကို ပိတ်ပါ။ Embedded operation အတွက် internet မလိုပါ။
+
+## Typed local SQL and bounded cache
+
+```python
+from atomdb import Database, Unsigned, TimestampMicros, DateDays, TimeMicros, JsonText
+from decimal import Decimal
+from uuid import UUID
+
+with Database(None, "example.atomdb", create=True, password=b"replace-in-production") as db:
+    db.configure_buffers(8*1024**2, 8*1024**2)
+    db.execute("CREATE TABLE t(id UNSIGNED PRIMARY KEY, amount DECIMAL, ts TIMESTAMP, doc JSON)")
+    db.execute_typed("INSERT INTO t VALUES(?,?,?,?)",
+                     (Unsigned(1), Decimal("123.45"), TimestampMicros(-1), JsonText('{"a":1.00}')))
+    print(db.query_typed("SELECT * FROM t"))
+```
+
+Use `each_typed(sql, params, callback)` to stream read-only results. UUID uses Python UUID objects; Decimal is exactly represented without floating point; DateDays and TimeMicros are explicit units. JsonText preserves original text bytes, not a reserialized dictionary. Typed methods negotiate the extended mask with the matching native library; old base methods reject unsupported types. Cache budgets are exclusive local only, bounded to 64 MiB each, and are not process RSS limits.
+
+မြန်မာ။ Extended native type များကို `execute_typed`၊ `query_typed`၊ `each_typed` ဖြင့် ခေါ်နိုင်သည်။ ငွေကြေး Decimal ကို floating-point မပြောင်းဘဲ တိကျစွာ ထိန်းထားသည်။ UUID၊ နေ့စွဲ၊ အချိန်၊ UTC timestamp၊ မူရင်း JSON စာသားတို့ကို round-trip လုပ်နိုင်သည်။ Cache ကို အသုံးပြုမည့် local workload အလိုက် 64MiB အတွင်း သတ်မှတ်နိုင်သည်။ 

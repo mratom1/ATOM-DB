@@ -338,6 +338,19 @@ pub extern "C" fn atomdb_close(handle:u64)->i32{
         drop(removed);Ok(())
     })
 }
+/// Bounded local embedded page/cache budgets; no format or durability changes.
+/// Remote/managed shared handles cannot alter server/shared cache policy.
+#[unsafe(no_mangle)]
+pub extern "C" fn atomdb_configure_buffers(handle:u64,read_bytes:usize,dirty_bytes:usize)->i32{
+    boundary(||with_db(handle,|db|{
+        match db{
+            Database::Raw(d)=>d.configure_buffers(read_bytes,dirty_bytes)?,
+            Database::Rel(d)=>d.configure_buffers(read_bytes,dirty_bytes)?,
+            _=>return Err(failure(INVALID,"buffer configuration requires an exclusive local database handle")),
+        }
+        Ok(())
+    }))
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn atomdb_raw_put(handle:u64,key:u64,bytes:*const u8,len:usize)->i32{
     boundary(||{

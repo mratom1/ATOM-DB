@@ -1,0 +1,87 @@
+{
+  "dataset": "moma",
+  "sqlite_bytes": 89788416,
+  "native_bytes": {
+    "moma-small-hash.atomdb": 115948584,
+    "moma-delta-hash.atomdb": 115944448
+  },
+  "queries": [
+    {
+      "query": "artworks primary lookup",
+      "requests": 200,
+      "matched_rows_per_database": 200,
+      "sqlite": {
+        "p50_ms": 0.0244605,
+        "p95_ms": 2.351721
+      },
+      "native": {
+        "moma-small-hash.atomdb": {
+          "p50_ms": 0.0760625,
+          "p95_ms": 1.502151
+        },
+        "moma-delta-hash.atomdb": {
+          "p50_ms": 0.059241,
+          "p95_ms": 0.961658
+        }
+      }
+    },
+    {
+      "query": "text grouping",
+      "requests": 3,
+      "matched_rows_per_database": 24,
+      "sqlite": {
+        "p50_ms": 112.096453,
+        "p95_ms": 161.229706
+      },
+      "native": {
+        "moma-small-hash.atomdb": {
+          "p50_ms": 714.920137,
+          "p95_ms": 829.731605
+        },
+        "moma-delta-hash.atomdb": {
+          "p50_ms": 1155.283894,
+          "p95_ms": 1327.693183
+        }
+      }
+    },
+    {
+      "query": "numeric indexed grouping",
+      "requests": 3,
+      "matched_rows_per_database": 44349,
+      "sqlite": {
+        "p50_ms": 123.04958,
+        "p95_ms": 195.134947
+      },
+      "native": {
+        "moma-small-hash.atomdb": {
+          "p50_ms": 103.334734,
+          "p95_ms": 166.457039
+        },
+        "moma-delta-hash.atomdb": {
+          "p50_ms": 158.764483,
+          "p95_ms": 257.490256
+        }
+      }
+    },
+    {
+      "query": "three-table join",
+      "requests": 50,
+      "matched_rows_per_database": 58,
+      "sqlite": {
+        "p50_ms": 0.4293185,
+        "p95_ms": 3.241007
+      },
+      "native": {
+        "moma-small-hash.atomdb": {
+          "p50_ms": 0.381594,
+          "p95_ms": 1.967693
+        },
+        "moma-delta-hash.atomdb": {
+          "p50_ms": 0.5131405,
+          "p95_ms": 2.060938
+        }
+      }
+    }
+  ],
+  "caveat": "native encrypted, SQLite plaintext; shared VM, warm/repeated workload"
+}

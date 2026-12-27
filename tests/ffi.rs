@@ -244,3 +244,21 @@ fn remote_abi_capability_and_invalid_inputs_fail_closed(){
  assert_eq!(rc,INVALID);assert_eq!(h,0);
  assert_ne!(unsafe{atomdb_remote_query(u64::MAX,b"SELECT id FROM t".as_ptr(),16,ptr::null(),0,BASE_TYPES,1,1024,None,ptr::null_mut())},OK);
 }
+#[test]
+fn local_buffer_budgets_bounded_and_do_not_change_durable_rows(){
+ let d=tempfile::tempdir().unwrap();
+ for (name,flags) in [("raw",CREATE|ENCRYPTED),("rel",CREATE|RELATIONAL|ENCRYPTED)]{
+  let path=d.path().join(name);let (rc,h)=open(path.to_str().unwrap(),flags,b"fixture",b"");assert_eq!(rc,OK);
+  assert_eq!(atomdb_configure_buffers(h,0,4096),OK);
+  assert_eq!(atomdb_configure_buffers(h,32<<20,8<<20),OK);
+  assert_eq!(atomdb_configure_buffers(h,65<<20,8<<20),INVALID);
+  assert_eq!(atomdb_configure_buffers(h,8<<20,0),INVALID);
+  assert_eq!(atomdb_configure_buffers(h,8<<20,65<<20),INVALID);
+  if flags&RELATIONAL!=0{assert_eq!(sql(h,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,v TEXT); INSERT INTO t VALUES (1,'မြန်မာ')",&[],None,ptr::null_mut()),OK);}
+  else{assert_eq!(raw_put(h,1,b"hello"),OK);}
+  let (mut tables,mut records)=(0,0);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!(records,1);
+  assert_eq!(atomdb_configure_buffers(h,0,8<<20),OK);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!(records,1);
+  assert_eq!(atomdb_close(h),OK);assert_eq!(atomdb_configure_buffers(h,8<<20,8<<20),INVALID);
+  let (rc,h)=open(path.to_str().unwrap(),flags&!CREATE,b"fixture",b"");assert_eq!(rc,OK);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!(records,1);assert_eq!(atomdb_close(h),OK);
+ }
+}

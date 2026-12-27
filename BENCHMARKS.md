@@ -441,3 +441,55 @@ Final public cross-dataset query retest, same exact SQL results on source SQLite
 The latest native layout had lower observed latency than the preceding native layout on these eight shapes. SQLite remained faster for MoMA text aggregate, Lahman composite equality and Lahman join. Retest logs and exact query scripts accompany these results. See qa_reports/real-world-{moma,lahman}-broad-retest.json.
 
 မြန်မာ။ တူညီသော SQL နှင့် parameter ကို သုံးပြီး MoMA နှင့် Lahman အတွက် primary lookup၊ text/composite index lookup၊ group နှင့် JOIN အမျိုးမျိုးကို exact တိုက်စစ်သည်။ Native layout အသစ်က ရွေးထားသော workload ရှစ်မျိုးစလုံးတွင် ယခင် native layout ထက် တိုင်းတာချိန် နည်းခဲ့သည်။ သို့သော် MoMA text GROUP BY၊ Lahman composite equality နှင့် Lahman JOIN တို့တွင် SQLite က ပိုမြန်နေဆဲဖြစ်သည်။ ဖိုင် encryption မတူခြင်းနှင့် shared VM timing ကွာခြားမှုကို ထည့်တွက်ရမည်။ ရလဒ်အားလုံး exact ဖြစ်သည်။
+
+### Cache and API-path profiling, three different public databases
+
+The new opt-in Rust example `rel_lookup_profile DATABASE PASSWORD_FILE TABLE IDS_FILE` compares native direct get and prepared SQL for the same verified row IDs, starts each API at a fresh bounded read-cache setting and checks every value. On 1,000 repeated IDs in NYC/MoMA/Lahman, 8 MiB held the sampled pages, with zero cache misses on the second pass; prepared SQL P95 0.014197 / 0.027121 / 0.013895 ms respectively. This is Rust in-process timing, not a direct SQLite C/Python comparison. Increasing cache beyond the working set is unnecessary.
+
+A separate **same C API, equal cache budget, 5,000 queries per pass** NYC benchmark uses the new optional SDK buffer control, native encrypted packed DB and plaintext SQLite, with exact normalized row digest for all queries. Warm-pass P95 in ms: 8MiB native 0.119414 / SQLite 0.025017; 32MiB native 0.012363 / SQLite 0.010249; 64MiB native 0.021741 / SQLite 0.017714. Thus 32MiB is effective for this larger sampled working set, near parity with SQLite in that specific observed warm workload. Cold/first-pass timings varied (see actual log). No universal cache size, memory use or speed guarantee. Keep low-memory profiles and select larger cache if the actual working set warrants it.
+
+မြန်မာ။ Rust direct get နှင့် SQL လမ်းကြောင်းကို NYC၊ MoMA၊ Lahman သုံးခုတွင် တစ်မျိုးစီ ID 1,000 အတိအကျ ပြန်စမ်းရာ 8MiB cache တွင် နောက်တစ်ကြိမ်ဖတ်စဉ် cache miss 0 ဖြစ်ပြီး SQL P95 0.014–0.027ms ဖြစ်သည်။ C API နှစ်ဖက်တူညီသော memory 32MiB နှင့် ID 5,000 ပြန်စမ်းရာ ATOM DB 0.0124ms၊ SQLite 0.0102ms ဖြစ်သည်။ 8MiB တွင် ATOM 0.1194ms ဖြစ်သဖြင့် workload ကြီးလာသည့်အခါ cache လုံလောက်ခြင်း အရေးကြီးသည်။ Mobile/low-memory အတွက် 8MiB သို့မဟုတ် နည်းသော config ကို ဆက်သုံးနိုင်ပြီး ရလဒ်အတိုင်း သင့်တော်သော profile ရွေးနိုင်သည်။ Database encryption ကွာခြားချက်နှင့် shared VM timing ကန့်သတ်ချက် ရှိသည်။
+
+The larger native 5,000-key profile also confirms that cache demand is workload-dependent. On the repeated SQL pass at 8 MiB, NYC had 5,014 misses and MoMA 4,513; at 32 MiB each had zero. Lahman People had zero misses already at 8 MiB (838 cached pages). No reason to force 32 MiB on that working set. These are actual cache counters, not an estimated RAM requirement. All 1,000 and 5,000-key profiles check every returned row against a reference native read; the C paired benchmark separately validates against SQLite. The `qa_reports/real-world-{taxi,moma,lahman}-cache-5000.log` files retain both first/warm passes, direct/prepared API and 0/8/32/64 MiB settings.
+
+မြန်မာ။ ID 5,000 ပြန်ဖတ်ရာတွင် NYC နှင့် MoMA တို့က 8MiB cache မှာ miss ရှိသော်လည်း 32MiB သို့ပြောင်းမှ miss 0 ဖြစ်သည်။ Lahman People မှာ 8MiB ဖြင့်ပင် miss 0 ဖြစ်ပြီး cache ပိုတိုးရန် မလိုသည်။ တူညီသော data အမျိုးအစားမဟုတ်သဖြင့် အမြဲတမ်း cache တစ်ပုံစံတည်း ပေးခြင်းထက် အလုပ်လိုအပ်ချက်ကို အခြေခံရွေးရမည်။
+
+### Medium hash postings: real dataset verification
+
+A further generic delta-varint hash posting format (9–128 IDs, bounded 256-byte body) was evaluated on copies of the public encrypted databases. All rows and every logical index ID matched the previous format. Lahman native **196,240,752 → 98,904,128 bytes**, 66.009 s including full exact comparison, concurrent gate work; this is 80.6% smaller than the older 510,506,440-byte compacted native copy, and about 1.43× the plaintext SQLite 69,300,224-byte source. MoMA **115,948,584 →115,944,448 bytes**, 48.898 s including exact comparison, a one-page difference. High-cardinality singleton and very large postings cannot benefit from this specific medium-group encoding; sparse IDs exceeding the bounded byte budget fall back to the tree. The same code is used for text, composite and full-text posting buckets in every table.
+
+မြန်မာ။ 9–128 ID အုပ်စုများကို delta variable-length စနစ်ဖြင့် သက်သာစေသော hash posting format ကို public DB copy နှစ်ခုတွင် စမ်းပြီး row နှင့် index ID များအားလုံး တိကျကြောင်း စစ်ထားသည်။ Lahman 196.24MB→98.90MB၊ SQLite plain 69.3MB ဖြစ်သည်။ MoMA မှာ 115.95MB မှ page တစ်ခုစာသာ သက်သာသည်။ အုပ်စုအရွယ်အစား မတူသောကြောင့် workload အားလုံးအပေါ် အကျိုးသက်ရောက်မှု အတူတူ မဟုတ်ပါ။ 
+
+### Delta layout: exact query and durable mutation retest
+
+Native old/new layouts were opened by the same final code, compared to the same public source SQLite. All result rows matched. Shared VM timing remains variable; no other build was intentionally running. P95 lookup/JOIN milliseconds and median whole-query grouping milliseconds:
+
+| Workload | Previous native | Delta native | SQLite |
+|---|---:|---:|---:|
+| MoMA primary point | 1.502 | 0.962 | 2.352 |
+| MoMA text GROUP BY | 714.920 | 1155.284 | 112.096 |
+| MoMA numeric GROUP BY | 103.335 | 158.764 | 123.050 |
+| MoMA three-table JOIN | 1.968 | 2.061 | 3.241 |
+| Lahman primary point | 0.156 | 0.109 | 0.333 |
+| Lahman text index | 3.058 | 2.388 | 3.249 |
+| Lahman composite equality | 0.971 | 0.955 | 0.147 |
+| Lahman two-table JOIN | 2.820 | 3.410 | 0.428 |
+
+This is not a universal latency improvement; text aggregates and several joins/composite queries remain slower, and some layout-to-layout timings regressed. Actual reports in qa_reports/real-world-{moma,lahman}-delta-retest.json.
+
+On **separate disposable copies**, each workload performed 100 indexed-field updates, 100 deletes, and 100 inserts in one durable transaction; reopened exact changed-index query matched all 200 affected output rows, deletes were absent, explicit rollback matched unchanged results, native full integrity totals remained 354,029 and 610,197, SQLite quick check passed and SHA-256 of the original source files was unchanged. SQLite used WAL and synchronous FULL; ATOM DB was encrypted with native COW commit. The two modes are not security-equivalent.
+
+| 300 operations / one transaction | ATOM DB encrypted | SQLite plain |
+|---|---:|---:|
+| MoMA mutation seconds | 0.311909 | 0.060035 |
+| MoMA file bytes before→after | 115,944,448→128,997,664 | 89,788,416→90,021,888 |
+| Lahman mutation seconds | 1.131736 | 0.030613 |
+| Lahman file bytes before→after | 98,904,128→117,346,552 | 69,300,224→69,386,240 |
+
+The large relational COW write amplification remains a priority. The earlier native live reuse applies to raw mode 5/6 only, not this relational workload; do not claim the issue is solved. The reproducible script broad_mutation.py and actual reports real-world-{moma,lahman}-mixed-copy-report.json record the measurement.
+
+မြန်မာ။ Delta layout နှင့် ယခင် layout ကို တူညီသော engine code ဖြင့် SQLite source နှင့် SQL result အကုန်တိကျစွာ တိုက်စစ်သည်။ အချို့ lookup မြန်လာသော်လည်း GROUP BY နှင့် JOIN တချို့မှာ နှေးလာသည်။ ထို့ပြင် public DB မိတ္တူများတွင် update 100/delete 100/insert 100 ကို durable transaction တစ်ခုဖြင့် စမ်းသပ်ရာ rollback၊ index နှင့် data အားလုံး exact ဖြစ်သည်။ Lahman native 1.132s နှင့် SQLite 0.031s၊ native file 98.9→117.35MB ဖြစ်သဖြင့် relational COW write amplification ကို ထပ်မံပြင်ဆင်ရန်လိုသည်။ Raw mode page reuse ရှိပြီးဖြစ်သော်လည်း SQL relational ကို အလိုအလျောက် မဖြေရှင်းသေးပါ။
+
+Explicit safe encrypted compact-copy after these **real mutations** reclaimed all of the observed growth: MoMA 128,997,664→115,940,312 bytes (13.429s) and Lahman 117,346,552→98,908,264 bytes (26.680s), exact logical rows and indexes after reopen. The source mixed copy was retained; this is an explicit non-destructive operation, not transparent live SQL reuse. New useful records remain, so the compacted size need not be exactly the pre-mutation size.
+
+မြန်မာ။ ပြင်ထားသော public DB မိတ္တူများကို encrypted compact-copy သီးသန့်ပြုလုပ်ရာ MoMA 129.00→115.94MB၊ Lahman 117.35→98.91MB ဖြစ်ပြီး record နှင့် index အားလုံး ထပ်စစ်အောင်သည်။ ဤနည်းသည် မူရင်းမပြောင်းဘဲ file အသစ်ထုတ်ခြင်းသာဖြစ်ပြီး live relational page reuse အလိုအလျောက် လုပ်နိုင်ပြီဟု မဆိုလိုပါ။

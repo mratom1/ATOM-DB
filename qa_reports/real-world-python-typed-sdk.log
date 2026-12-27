@@ -1,0 +1,6 @@
+test_all_native_extended_types_exact_and_reopen (__main__.TypedSDK.test_all_native_extended_types_exact_and_reopen) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 9.070s
+
+OK
