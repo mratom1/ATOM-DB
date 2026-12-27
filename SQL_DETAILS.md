@@ -766,3 +766,7 @@ Primary key မဟုတ်သော numeric column တစ်ခုအတွက�
 
 ### UUID
 UUID ကို 16 bytes အဖြစ် exact binary သိမ်းထားပြီး canonical typed parse၊ equality နှင့် standalone/composite hash index တို့ ပံ့ပိုးသည်။ String သက်သက်နှင့် မတူသဖြင့် UUID value ကို သက်ဆိုင်ရာ typed ABI capability ဖြင့် အသုံးပြုပါ။ Unique index မှ hash collision ကို UUID bytes အတိအကျ စစ်သည်။ UUID တစ်ခုသည် authorization token သို့မဟုတ် encryption key မဟုတ်ပါ။
+
+### Snapshot across requests (development)
+Read snapshots hold immutable generation roots with table-level dependency validation; final write batch is atomic only if all touched table/FK metadata and roots remain exact. Other-table writes can proceed. Conflicting changes, cancellation or unauthorized data fail closed; no arbitrary DDL or cross-request staged DML. Actual local and strict-PQ remote Python/C ABI tests passed.
+မြန်မာ။ Snapshot ဖွင့်ပြီး ဖတ်ထားသော table ကို အခြားသူ ပြောင်းလဲခဲ့လျှင် commit အချိန်တွင် conflict ပြန်ပေး၍ အမှားအယွင်း မရေးပါ။ မသက်ဆိုင်သော table ပြောင်းလဲမှုသည် အတူတူ ဆက်လုပ်နိုင်သည်။ 

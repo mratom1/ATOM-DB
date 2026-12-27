@@ -1385,7 +1385,6 @@ impl PreparedStatement {
 
 /// Resolve all statement dependencies using persistent table IDs before
 /// executing any batch statement. DDL and unsupported query shapes remain denied.
-#[cfg(feature="server")]
 fn authorize_remote_statement(tx:&mut RelTx<'_>,stmt:&Stmt,authorize:&mut impl FnMut(&str,u64,bool)->Result<()>,expanded:bool)->Result<()>{
     // New explicit batch command expands read-only operators, never DDL.
     // Join authorization resolves both persistent table IDs before any row
@@ -1421,7 +1420,6 @@ fn authorize_remote_statement(tx:&mut RelTx<'_>,stmt:&Stmt,authorize:&mut impl F
     Ok(())
 }
 
-#[cfg(feature="server")]
 fn authorize_table(tx:&mut RelTx<'_>,table:&str,write:bool,authorize:&mut impl FnMut(&str,u64,bool)->Result<()>)->Result<crate::relational::TableInfo>{
     let t=tx.find(table).map_err(|e|match e{Error::NotFound=>Error::Invalid("remote table access denied"),other=>other})?;
     authorize(&t.name,t.id,write)?;
@@ -1430,27 +1428,13 @@ fn authorize_table(tx:&mut RelTx<'_>,table:&str,write:bool,authorize:&mut impl F
 
 /// Explicit bounded remote batch. Parsing, type binding and authorization of
 /// every statement precede execution; no lock or transaction spans requests.
-#[cfg(feature="server")]
 pub(crate) fn execute_remote_batch(
     db:&mut RelDb,sql:&str,parameters:&[Value],control:&mut QueryControl,
     mut authorize:impl FnMut(&str,u64,bool)->Result<()>,
     mut out:impl FnMut(Event)->Result<()>,
 )->Result<()>{
     control.check()?;
-    let tokens=tokenize(sql)?;
-    let mut groups=tokens.split(|t|*t==Tok::Sym(';')).filter(|g|!g.is_empty());
-    let mut stmts=Vec::new();
-    let mut offset=0usize;
-    for group in groups.by_ref(){
-        if stmts.len()>=256{return Err(Error::Invalid("remote batch statement limit"));}
-        let parameter_count=group.iter().filter(|t|**t==Tok::Param).count();
-        let end=offset.checked_add(parameter_count).ok_or(Error::Invalid("SQL parameter count overflow"))?;
-        let bound=parameters.get(offset..end).ok_or(Error::Invalid("SQL parameter count mismatch"))?;
-        let statement=PreparedStatement{tokens:group.to_vec(),parameter_count};
-        stmts.push(statement.bound_statement(bound)?);
-        offset=end;
-    }
-    if stmts.is_empty()||offset!=parameters.len(){return Err(Error::Invalid("empty batch or SQL parameter count mismatch"));}
+    let stmts=parse_bounded_batch(sql,parameters)?;
     let mut tx=db.transaction()?;
     // Authorization includes FK dependencies, and occurs before any output.
     for stmt in &stmts{
@@ -1467,6 +1451,58 @@ pub(crate) fn execute_remote_batch(
     control.check()?;
     tx.commit()?;
     let _=out(Event::Transaction("commit"));
+    Ok(())
+}
+
+fn parse_bounded_batch(sql:&str,parameters:&[Value])->Result<Vec<Stmt>>{
+    if parameters.len()>100_000{return Err(Error::Invalid("SQL batch parameter count bound"));}
+    let mut bytes=0usize;
+    for v in parameters{
+        let n=match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>8};
+        bytes=bytes.checked_add(n).ok_or(Error::Invalid("SQL batch parameter size overflow"))?;
+        if bytes>crate::MAX_VALUE{return Err(Error::Invalid("SQL batch parameter bytes exceed 16 MiB"));}
+    }
+    let tokens=tokenize(sql)?;
+    let mut groups=tokens.split(|t|*t==Tok::Sym(';')).filter(|g|!g.is_empty());
+    let mut stmts=Vec::new();
+    let mut offset=0usize;
+    for group in groups.by_ref(){
+        if stmts.len()>=256{return Err(Error::Invalid("remote batch statement limit"));}
+        let parameter_count=group.iter().filter(|t|**t==Tok::Param).count();
+        let end=offset.checked_add(parameter_count).ok_or(Error::Invalid("SQL parameter count overflow"))?;
+        let bound=parameters.get(offset..end).ok_or(Error::Invalid("SQL parameter count mismatch"))?;
+        let statement=PreparedStatement{tokens:group.to_vec(),parameter_count};
+        stmts.push(statement.bound_statement(bound)?);
+        offset=end;
+    }
+    if stmts.is_empty()||offset!=parameters.len(){return Err(Error::Invalid("empty batch or SQL parameter count mismatch"));}
+    Ok(stmts)
+}
+fn snapshot_read_stmt(stmt:&Stmt)->bool{
+    match stmt{
+        Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Sort(_)|Stmt::Join(_)=>true,
+        Stmt::Explain(inner)|Stmt::ExplainAnalyze(inner)=>matches!(inner.as_ref(),Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Sort(_)|Stmt::Join(_)),
+        _=>false
+    }
+}
+/// Execute one parsed read-only SQL statement on a retained snapshot
+/// transaction, which must never publish a header or append pages.
+pub(crate) fn snapshot_query(tx:&mut RelTx<'_>,sql:&str,parameters:&[Value],control:&mut QueryControl,
+    mut observed:impl FnMut(&str,u64,bool)->Result<()>,mut out:impl FnMut(Event)->Result<()>
+)->Result<()>{
+    control.check()?;
+    let stmt=PreparedStatement::prepare(sql)?.bound_statement(parameters)?;
+    if !snapshot_read_stmt(&stmt){return Err(Error::Invalid("snapshot SQL read requires one supported SELECT or EXPLAIN"));}
+    authorize_remote_statement(tx,&stmt,&mut observed,true)?;
+    execute(tx,stmt,control,&mut out)?;control.check()
+}
+/// Parse and resolve dependencies on the exact snapshot before executing a
+/// conditional batch on the current generation, including FK participants.
+pub(crate) fn snapshot_batch_dependencies(tx:&mut RelTx<'_>,sql:&str,params:&[Value],control:&mut QueryControl,
+    mut observe:impl FnMut(&str,u64,bool)->Result<()>
+)->Result<()>{
+    let statements=parse_bounded_batch(sql,params)?;
+    for stmt in &statements{control.check()?;authorize_remote_statement(tx,stmt,&mut observe,true)?;}
     Ok(())
 }
 

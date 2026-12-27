@@ -1,0 +1,2 @@
+{"engine":"MySQL 8.4.13 InnoDB","records":1000000,"entropy":0,"data_bytes":99221504,"insert_s":13.462121,"lookup_p50_us":1027.353,"lookup_p95_us":6865.410,"lookup_p99_us":17127.063,"lookup_max_us":171950.224,"verify_s":6.043822,"exact_verified":1000000,"durability":"LOAD DATA LOCAL; one transaction; flush_log_at_trx_commit=1; doublewrite on; reported allocated table/index estimate (actual ibd separately)"}
+{"engine":"MySQL 8.4.13 InnoDB","physical_ibd_bytes":109051904,"physical_db_directory_bytes":322506488}

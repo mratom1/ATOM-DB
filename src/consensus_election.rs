@@ -133,10 +133,10 @@ impl LogPosition{
         if self==Self::GENESIS||self.term>0&&self.index>0&&self.digest!=[0;64]{Ok(self)}
         else{Err(invalid("noncanonical election log position"))}
     }
-    fn bytes(self)->[u8;POSITION_BYTES]{
+    pub fn bytes(self)->[u8;POSITION_BYTES]{
         let mut b=[0;POSITION_BYTES];b[..8].copy_from_slice(&self.term.to_be_bytes());b[8..16].copy_from_slice(&self.index.to_be_bytes());b[16..].copy_from_slice(&self.digest);b
     }
-    fn parse(b:&[u8])->Result<Self>{
+    pub fn parse(b:&[u8])->Result<Self>{
         if b.len()!=POSITION_BYTES{return Err(invalid("election log position length"));}
         Self{term:u64::from_be_bytes(b[..8].try_into().unwrap()),index:u64::from_be_bytes(b[8..16].try_into().unwrap()),digest:b[16..].try_into().unwrap()}.validate()
     }

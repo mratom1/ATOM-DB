@@ -1,4 +1,4 @@
-"""Bounded, explicit-schema CSV/JSONL import/export for native ATOM DB.
+"""Bounded, explicit-schema CSV/JSONL/JSON array/Parquet import/export for native ATOM DB.
 
 Only base ABI types are supported. Import creates a verified NEW database;
 export creates a verified NEW plaintext data file. Neither replaces files.
@@ -183,7 +183,11 @@ def _convert(value, col, fmt):
             raise ValueError("invalid text")
         value.encode("utf-8", errors="strict")  # reject lone surrogate escapes
     elif ty == "BLOB":
-        value = _base64(value)
+        if fmt == "parquet":
+            if type(value) is not bytes:
+                raise ValueError("Parquet BLOB must be binary")
+        else:
+            value = _base64(value)
     return value
 
 def _row_bytes(row):
@@ -225,9 +229,170 @@ class Lines:
     def reset(self):
         self.consumed = 0
 
+# Parquet's external decoder manages its own memory; these are explicit
+# trusted-input metadata, row-group and post-decode bounds, not a sandbox
+# or a guarantee about allocations made by a hostile compressed file.
+PARQUET_GROUP_BYTES = 64 * 1024 * 1024
+PARQUET_FOOTER_BYTES = 16 * 1024 * 1024
+PARQUET_BATCH_ROWS = 256
+
+def _arrow():
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError as e:
+        raise RuntimeError("Parquet support requires optional pyarrow") from e
+    return pa, pq
+
+def _arrow_schema(columns):
+    pa, _ = _arrow()
+    types = {"INTEGER": pa.int64(), "UNSIGNED": pa.uint64(), "REAL": pa.float64(),
+             "BOOLEAN": pa.bool_(), "TEXT": pa.string(), "BLOB": pa.binary()}
+    return pa.schema([pa.field(c["name"], types[c["type"]], nullable=c["nullable"]) for c in columns])
+
+def _file_digest(raw):
+    raw.seek(0)
+    h = hashlib.sha256()
+    while True:
+        b = raw.read(1024 * 1024)
+        if not b:
+            break
+        h.update(b)
+    raw.seek(0)
+    return h
+
+class ParquetInput:
+    def __init__(self, f):
+        self.f = f
+        f.seek(0, os.SEEK_END)
+        length = f.tell()
+        if length < 12:
+            raise ValueError("truncated Parquet file")
+        f.seek(length - 8)
+        footer = f.read(8)
+        size = int.from_bytes(footer[:4], "little")
+        if footer[4:] != b"PAR1" or size > PARQUET_FOOTER_BYTES or size > length - 12:
+            raise ValueError("Parquet footer length or format outside bounds")
+        f.seek(0)
+        if f.read(4) != b"PAR1":
+            raise ValueError("missing Parquet header")
+        self.digest = _file_digest(f)
+    def rows(self, columns):
+        _, pq = _arrow()
+        pf = pq.ParquetFile(self.f, memory_map=False, pre_buffer=False,
+                            thrift_string_size_limit=PARQUET_FOOTER_BYTES,
+                            thrift_container_size_limit=1_000_000,
+                            page_checksum_verification=True, arrow_extensions_enabled=False)
+        try:
+            if not pf.schema_arrow.equals(_arrow_schema(columns), check_metadata=False):
+                raise ValueError("Parquet schema must exactly match scalar manifest types, field order and nullability")
+            meta = pf.metadata
+            if meta.num_columns != len(columns) or meta.num_row_groups > 1_000_000:
+                raise ValueError("Parquet metadata column/group bounds")
+            expected = meta.num_rows
+            seen = 0
+            for i in range(meta.num_row_groups):
+                group = meta.row_group(i)
+                if group.num_rows > 1_000_000 or group.total_byte_size > PARQUET_GROUP_BYTES:
+                    raise ValueError("Parquet row group exceeds declared resource budget")
+                uncompressed = sum(group.column(j).total_uncompressed_size for j in range(group.num_columns))
+                if uncompressed < 0 or uncompressed > PARQUET_GROUP_BYTES or any(group.column(j).total_uncompressed_size < 0 for j in range(group.num_columns)):
+                    raise ValueError("Parquet column sizes outside bound")
+                for batch in pf.iter_batches(batch_size=PARQUET_BATCH_ROWS, row_groups=[i], use_threads=False):
+                    if batch.num_rows > PARQUET_BATCH_ROWS or batch.nbytes > PARQUET_GROUP_BYTES:
+                        raise ValueError("decoded Parquet batch exceeds budget")
+                    # Convert one row at a time rather than materializing all
+                    # Python objects for the record batch.
+                    for j in range(batch.num_rows):
+                        yield _row([batch.column(k)[j].as_py() for k in range(batch.num_columns)], columns, "parquet")
+                        seen += 1
+            if seen != expected:
+                raise ValueError("Parquet metadata row count differs from decoded data")
+        finally:
+            pf.close()
+        if _file_digest(self.f).digest() != self.digest.digest():
+            raise ValueError("Parquet file changed while reading")
+
+class JsonArrayInput:
+    """Top-level JSON array of manifest objects, streamed even for one huge line."""
+    def __init__(self, f):
+        self.f = f
+        self.digest = hashlib.sha256()
+    def bytes(self):
+        while True:
+            chunk = self.f.read(65536)
+            if not chunk:
+                break
+            self.digest.update(chunk)
+            yield from chunk
+    def rows(self, columns):
+        source = self.bytes()
+        names = [c["name"] for c in columns]
+        def nonspace():
+            for b in source:
+                if b not in b" \t\r\n":
+                    return b
+            return None
+        if nonspace() != ord("["):
+            raise ValueError("JSON import requires top-level array")
+        first = nonspace()
+        if first == ord("]"):
+            if nonspace() is not None:
+                raise ValueError("trailing JSON array bytes")
+            return
+        while True:
+            if first != ord("{"):
+                raise ValueError("JSON array item must be an object")
+            buf = bytearray(b"{")
+            stack = [ord("}")]
+            string = False
+            escape = False
+            for b in source:
+                if len(buf) >= MAX_RECORD:
+                    raise ValueError("JSON array record exceeds 16 MiB")
+                buf.append(b)
+                if string:
+                    if escape:
+                        escape = False
+                    elif b == ord("\\"):
+                        escape = True
+                    elif b == ord('"'):
+                        string = False
+                    continue
+                if b == ord('"'):
+                    string = True
+                elif b in (ord("{"), ord("[")):
+                    if len(stack) >= 64:
+                        raise ValueError("JSON array record nesting bound")
+                    stack.append(ord("}") if b == ord("{") else ord("]"))
+                elif b in (ord("}"), ord("]")):
+                    if not stack or b != stack.pop():
+                        raise ValueError("mismatched JSON array record delimiters")
+                    if not stack:
+                        break
+            if stack or string or escape:
+                raise ValueError("truncated JSON array record")
+            obj = _json(buf.decode("utf-8", errors="strict"))
+            if not isinstance(obj, dict) or set(obj) != set(names):
+                raise ValueError("JSON object keys must exactly match schema names")
+            yield _row([obj[name] for name in names], columns, "json")
+            sep = nonspace()
+            if sep == ord("]"):
+                if nonspace() is not None:
+                    raise ValueError("trailing JSON array bytes")
+                return
+            if sep != ord(","):
+                raise ValueError("invalid JSON array item separator")
+            first = nonspace()
+
+def _input(raw, fmt):
+    return ParquetInput(raw) if fmt == "parquet" else JsonArrayInput(raw) if fmt == "json" else Lines(raw)
+
 def _records(lines, columns, fmt):
     names = [c["name"] for c in columns]
-    if fmt == "csv":
+    if fmt in ("json", "parquet"):
+        yield from lines.rows(columns)
+    elif fmt == "csv":
         with CSV_LOCK:
             limit = csv.field_size_limit(MAX_RECORD)
             try:
@@ -267,7 +432,7 @@ def _records(lines, columns, fmt):
             finally:
                 lines.reset()
     else:
-        raise ValueError("format must be csv or jsonl")
+        raise ValueError("format must be csv, jsonl, json or parquet")
 
 def _cancel(cancel):
     if cancel is not None and cancel():
@@ -329,8 +494,8 @@ def import_records(source, destination, spec, fmt, library=None, *, password=Non
     """Copy then reopen and exactly verify all records; publish only new file."""
     spec = validate_schema(spec)
     _credentials(password, key, plaintext)
-    if fmt not in ("csv", "jsonl"):
-        raise ValueError("format must be csv or jsonl")
+    if fmt not in ("csv", "jsonl", "json", "parquet"):
+        raise ValueError("format must be csv, jsonl, json or parquet")
     source = _regular(source)
     destination = _destination(destination)
     table = spec["table"]
@@ -343,7 +508,7 @@ def import_records(source, destination, spec, fmt, library=None, *, password=Non
     last = None
     with source.open("rb") as raw, tempfile.TemporaryDirectory(prefix=".atomdb-records-", dir=destination.parent) as tmp:
         stage = Path(tmp) / "verified.atomdb"
-        lines = Lines(raw)
+        lines = _input(raw, fmt)
         with Database(library, stage, create=True, password=password, key=key) as db:
             db.execute(f"CREATE TABLE {table} ({definition})")
             rows = _records(lines, cols, fmt)
@@ -365,7 +530,7 @@ def import_records(source, destination, spec, fmt, library=None, *, password=Non
                 db.execute(f"CREATE {'UNIQUE ' if idx['unique'] else ''}INDEX {idx['name']} ON {table}({idx['column']})")
         first_hash = lines.digest.hexdigest()
         raw.seek(0)
-        lines = Lines(raw)
+        lines = _input(raw, fmt)
         with Database(library, stage, password=password, key=key) as db:
             _verify_schema(db, spec, verify_indexes=True)
             verified = 0
@@ -428,10 +593,10 @@ def _wire_value(value, col, fmt):
     if type(value) is not required:
         raise ValueError("native value type differs from manifest")
     if t == "BLOB":
-        return base64.b64encode(value).decode("ascii")
+        return value if fmt == "parquet" else base64.b64encode(value).decode("ascii")
     if t == "REAL" and not math.isfinite(value):
         raise ValueError("native nonfinite real")
-    if fmt == "jsonl":
+    if fmt in ("jsonl", "json", "parquet"):
         return value
     if t == "BOOLEAN":
         return "true" if value else "false"
@@ -446,8 +611,8 @@ def export_records(source, destination, spec, fmt, library=None, *, password=Non
     _credentials(password, key, plaintext)
     if not allow_plaintext_export:
         raise ValueError("export is plaintext; explicit allow_plaintext_export required")
-    if fmt not in ("csv", "jsonl"):
-        raise ValueError("format must be csv or jsonl")
+    if fmt not in ("csv", "jsonl", "json", "parquet"):
+        raise ValueError("format must be csv, jsonl, json or parquet")
     source = _regular(source)
     destination = _destination(destination)
     table = spec["table"]
@@ -466,25 +631,59 @@ def export_records(source, destination, spec, fmt, library=None, *, password=Non
                 return buf.getvalue()
             if fmt == "csv":
                 out.write(csv_record(names).encode("utf-8"))
+            elif fmt == "json":
+                out.write(b"[\n")
+            writer = None
+            batch = []
+            batch_bytes = 0
+            if fmt == "parquet":
+                pa, pq = _arrow()
+                schema = _arrow_schema(cols)
+                writer = pq.ParquetWriter(out, schema, compression="zstd",
+                                          use_dictionary=False, write_page_checksum=True,
+                                          write_batch_size=PARQUET_BATCH_ROWS)
+            def flush():
+                nonlocal batch, batch_bytes
+                if not batch:
+                    return
+                arrays = [pa.array([r[i] for r in batch], type=schema.field(i).type) for i in range(len(cols))]
+                writer.write_batch(pa.RecordBatch.from_arrays(arrays, schema=schema))
+                batch=[];batch_bytes=0
             def write(row):
-                nonlocal count
+                nonlocal count, batch_bytes
                 _cancel(cancel)
                 if len(row) != len(cols) or _row_bytes(row) > MAX_VALUE_BYTES:
                     raise ValueError("native row exceeds exporter bounds")
                 fields = [_wire_value(v, c, fmt) for v,c in zip(row,cols)]
-                text = csv_record(fields) if fmt == "csv" else json.dumps(dict(zip(names, fields)), ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
-                data = text.encode("utf-8")
-                if len(data) > MAX_RECORD:
-                    raise ValueError("export record exceeds encoded record bound")
-                out.write(data)
+                if fmt == "parquet":
+                    n = _row_bytes(row)
+                    if batch and (len(batch) >= PARQUET_BATCH_ROWS or batch_bytes+n > MAX_BATCH_BYTES):
+                        flush()
+                    batch.append(fields);batch_bytes+=n
+                else:
+                    text = csv_record(fields) if fmt == "csv" else json.dumps(dict(zip(names, fields)), ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
+                    data = text.encode("utf-8")
+                    if len(data) > MAX_RECORD:
+                        raise ValueError("export record exceeds encoded record bound")
+                    if fmt == "json" and count:
+                        out.write(b",\n")
+                    out.write(data)
                 count += 1
                 if count % 16384 == 0:
                     progress(f"{table}: {count} records exported")
-            db.each(query, (), write)
+            try:
+                db.each(query, (), write)
+                if writer is not None:
+                    flush()
+                elif fmt == "json":
+                    out.write(b"]\n")
+            finally:
+                if writer is not None:
+                    writer.close()
             out.flush()
             os.fsync(out.fileno())
         with stage.open("rb") as raw:
-            verified_lines = Lines(raw)
+            verified_lines = _input(raw, fmt)
             records = _records(verified_lines, cols, fmt)
             verified = 0
             def verify(actual):
@@ -512,7 +711,7 @@ def export_records(source, destination, spec, fmt, library=None, *, password=Non
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("operation", choices=("import", "export"))
-    p.add_argument("format", choices=("csv", "jsonl"))
+    p.add_argument("format", choices=("csv", "jsonl", "json", "parquet"))
     p.add_argument("source")
     p.add_argument("destination")
     p.add_argument("--schema", required=True)

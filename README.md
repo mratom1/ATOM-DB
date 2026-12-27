@@ -2,7 +2,7 @@
 
 Independent, Rust-native database engine for embedded applications and experimental TLS servers. No SQLite, PostgreSQL, MySQL, MongoDB or other database engine is used as storage. Embedded operation stores data locally without an account, internet connection or central ATOM service. Self-hosted server/distributed operation uses the developer's own configured endpoints; no mandatory relay through the ATOM project owner's server, and no owner-server access to user data is needed. An optional separately chosen hosting service is not part of the core data path.
 
-**Unreleased 0.4.0 · 335 Linux release tests passed across unit, integration and serial TLS suites, zero failed (18 intentional subprocess helpers ignored). Not production-ready.**
+**Unreleased 0.4.0 · 352 Linux release tests passed across unit, integration and serial TLS suites, zero failed (18 intentional subprocess helpers ignored). Not production-ready.**
 
 ## Start here
 

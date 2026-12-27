@@ -1,0 +1,22 @@
+test_cancel_no_clobber_schema_and_plaintext_guards (test_records.Tests.test_cancel_no_clobber_schema_and_plaintext_guards) ... ok
+test_duplicate_id_and_unique_index_failure_atomic_publication (test_records.Tests.test_duplicate_id_and_unique_index_failure_atomic_publication) ... ok
+test_empty_tables (test_records.Tests.test_empty_tables) ... ok
+test_invalid_csv_and_oversize_not_published (test_records.Tests.test_invalid_csv_and_oversize_not_published) ... ok
+test_malformed_and_lossy_jsonl_data_not_published (test_records.Tests.test_malformed_and_lossy_jsonl_data_not_published) ... ok
+test_mutated_source_rejected_even_if_values_same (test_records.Tests.test_mutated_source_rejected_even_if_values_same) ... ok
+test_real_encrypted_jsonl_csv_roundtrip_and_index_queries (test_records.Tests.test_real_encrypted_jsonl_csv_roundtrip_and_index_queries) ... ok
+test_sorted_csv_multiline_and_escape (test_records.Tests.test_sorted_csv_multiline_and_escape) ... ok
+test_empty_array (test_json_array.JsonArrayTest.test_empty_array) ... ok
+test_exact_roundtrip_pretty_and_single_line (test_json_array.JsonArrayTest.test_exact_roundtrip_pretty_and_single_line) ... ok
+test_exact_roundtrip_and_fences (test_parquet.ParquetTest.test_exact_roundtrip_and_fences) ... ok
+test_reject_wrong_schema_and_corrupt_footer (test_parquet.ParquetTest.test_reject_wrong_schema_and_corrupt_footer) ... ok
+test_dynamic_type_denial (test_sqlite_migration.Tests.test_dynamic_type_denial) ... ok
+test_negative_key_denial (test_sqlite_migration.Tests.test_negative_key_denial) ... ok
+test_real_encrypted_migration_and_reopen (test_sqlite_migration.Tests.test_real_encrypted_migration_and_reopen) ... ok
+test_schema_plan_does_not_touch_source_and_includes_similarly_named_table (test_sqlite_migration.Tests.test_schema_plan_does_not_touch_source_and_includes_similarly_named_table) ... ok
+test_unsupported_schema_and_source_unchanged (test_sqlite_migration.Tests.test_unsupported_schema_and_source_unchanged) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 24.054s
+
+OK

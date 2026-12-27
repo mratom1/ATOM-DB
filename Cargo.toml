@@ -19,12 +19,14 @@ path = "src/bin/atomdb-server.rs"
 required-features = ["server"]
 
 [features]
-default = []
+default = ["accelerated-crc"]
+accelerated-crc = ["dep:crc32c"]
 server = ["dep:rustls", "dep:rustls-pemfile"]
 pq-identity = ["dep:aws-lc-rs"]
 server-pq = ["server", "rustls/aws_lc_rs", "pq-identity"]
 
 [dependencies]
+crc32c = { version = "=0.6.8", optional = true }
 argon2 = { version = "=0.5.3", features = ["zeroize"] }
 chacha20poly1305 = "=0.10.1"
 getrandom = "=0.2.16"

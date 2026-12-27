@@ -1,0 +1,8 @@
+mode=raw records=1000000 bytes=89411584 insert_s=0.426340 lookup_p50_us=4.929 lookup_p95_us=37.731 lookup_p99_us=262.772 lookup_max_us=3492.929 verify_s=0.214004 exact_verified=1000000
+mode=packed records=1000000 bytes=68550656 insert_s=0.246088 lookup_p50_us=4.708 lookup_p95_us=9.107 lookup_p99_us=101.950 lookup_max_us=5071.304 verify_s=0.154547 exact_verified=1000000
+mode=raw-enc records=1000000 bytes=90288840 insert_s=0.766674 lookup_p50_us=12.293 lookup_p95_us=23.864 lookup_p99_us=181.459 lookup_max_us=3916.626 verify_s=0.867078 exact_verified=1000000
+mode=packed-enc records=1000000 bytes=69224192 insert_s=0.702125 lookup_p50_us=12.513 lookup_p95_us=46.847 lookup_p99_us=608.029 lookup_max_us=5440.314 verify_s=0.511390 exact_verified=1000000
+mode=raw records=10000000 bytes=893960192 insert_s=4.061452 lookup_p50_us=6.102 lookup_p95_us=25.247 lookup_p99_us=231.845 lookup_max_us=4258.589 verify_s=2.199615 exact_verified=10000000
+mode=packed records=10000000 bytes=685371392 insert_s=3.981434 lookup_p50_us=6.032 lookup_p95_us=11.662 lookup_p99_us=60.734 lookup_max_us=4750.843 verify_s=2.135745 exact_verified=10000000
+mode=raw-enc records=10000000 bytes=902694368 insert_s=7.496541 lookup_p50_us=13.645 lookup_p95_us=55.925 lookup_p99_us=291.516 lookup_max_us=16341.987 verify_s=5.274293 exact_verified=10000000
+mode=packed-enc records=10000000 bytes=692068568 insert_s=6.434150 lookup_p50_us=17.823 lookup_p95_us=49.944 lookup_p99_us=761.676 lookup_max_us=16491.703 verify_s=3.711417 exact_verified=10000000

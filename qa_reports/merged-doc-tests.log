@@ -1,0 +1,58 @@
+warning: function `crc_table` is never used
+  --> src/lib.rs:82:10
+   |
+82 | const fn crc_table() -> [u32; 256] {
+   |          ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `CRC_TABLE` is never used
+   --> src/lib.rs:101:7
+    |
+101 | const CRC_TABLE: [u32; 256] = crc_table();
+    |       ^^^^^^^^^
+
+warning: function `slicing_tables` is never used
+   --> src/lib.rs:102:10
+    |
+102 | const fn slicing_tables() -> [[u32; 256]; 8] {
+    |          ^^^^^^^^^^^^^^
+
+warning: constant `CRC_SLICES` is never used
+   --> src/lib.rs:117:7
+    |
+117 | const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
+    |       ^^^^^^^^^^
+
+warning: function `crc_update_portable` is never used
+   --> src/lib.rs:119:4
+    |
+119 | fn crc_update_portable(mut c: u32, d: &[u8]) -> u32 {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `encode_page` is never used
+   --> src/lib.rs:347:4
+    |
+347 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:411:4
+    |
+411 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: constant `MAX_HIST_FRAME` is never used
+  --> src/election_transport.rs:13:7
+   |
+13 | const MAX_HIST_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
+   |       ^^^^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 8 warnings
+    Finished `release` profile [optimized] target(s) in 1.37s
+   Doc-tests atomdb
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

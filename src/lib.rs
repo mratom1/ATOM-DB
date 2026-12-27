@@ -34,9 +34,12 @@ const VERSION: u32 = 1;
 const REL_VERSION: u32 = 2;
 // Dedicated encrypted quorum-applied database mode; ordinary APIs cannot open it.
 const REPLICATED_RAW_VERSION: u32 = 3;
-// Opt-in immutable dense fixed-width raw snapshots. Older engines reject mode 4.
+// Opt-in dense contiguous fixed-width raw records. Ordinary modes cannot open mode 4.
 const DENSE_VERSION: u32 = 4;
 pub mod dense;
+const COMPACT_RAW_VERSION:u32=5;
+pub mod packed_raw;
+pub mod resource;
 const PAGE_HEADER: usize = 24;
 const LEAF_SLOT: usize = 24;
 const INNER_SLOT: usize = 16;
@@ -113,7 +116,7 @@ const fn slicing_tables() -> [[u32; 256]; 8] {
 }
 const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
 // Portable slicing-by-eight; identical CRC32C polynomial and on-disk bytes.
-fn crc_update(mut c: u32, d: &[u8]) -> u32 {
+fn crc_update_portable(mut c: u32, d: &[u8]) -> u32 {
     let mut chunks = d.chunks_exact(8);
     for a in &mut chunks {
         let x = c ^ u32::from_le_bytes([a[0], a[1], a[2], a[3]]);
@@ -130,6 +133,21 @@ fn crc_update(mut c: u32, d: &[u8]) -> u32 {
         c = CRC_TABLE[((c ^ u32::from(b)) & 255) as usize] ^ (c >> 8);
     }
     c
+}
+fn crc_update(c:u32,d:&[u8])->u32{
+    #[cfg(feature="accelerated-crc")] { !crc32c::crc32c_append(!c,d) }
+    #[cfg(not(feature="accelerated-crc"))] { crc_update_portable(c,d) }
+}
+#[cfg(test)]
+#[test]
+fn accelerated_crc_matches_legacy_and_streaming(){
+    let mut b=[0u8;65536];let mut r=0x2e75cce591a0bc21u64;
+    for x in &mut b{r^=r<<13;r^=r>>7;r^=r<<17;*x=r as u8;}
+    for n in [0,1,7,8,63,128,4096,65536]{
+        assert_eq!(crc_update(!0,&b[..n]),crc_update_portable(!0,&b[..n]));
+        let i=n/3;assert_eq!(crc_update(crc_update(!0,&b[..i]),&b[i..n]),crc_update_portable(!0,&b[..n]));
+    }
+    assert_eq!(crc(b"123456789"),0xe3069283);
 }
 fn crc(d: &[u8]) -> u32 {
     !crc_update(!0, d)
@@ -236,7 +254,7 @@ fn decode_header(b: &[u8]) -> Result<Meta> {
         return Err(Error::Corrupt("header magic"));
     }
     let version = u32_at(b, 8);
-    if !matches!(version, VERSION | REL_VERSION | REPLICATED_RAW_VERSION | DENSE_VERSION) {
+    if !matches!(version, VERSION | REL_VERSION | REPLICATED_RAW_VERSION | DENSE_VERSION | COMPACT_RAW_VERSION) {
         return Err(Error::Invalid("unsupported format version"));
     }
     let m = Meta {
@@ -271,6 +289,31 @@ enum Page {
     Inner { first: u64, slots: Vec<(u64, u64)> },
     Blob { next: u64, data: Vec<u8> },
 }
+#[derive(Clone,Copy)]
+struct PointEntry{key:u64,offset:usize,len:u32,first:u64}
+enum PointPage{Leaf{bytes:Vec<u8>,entries:Vec<PointEntry>},Other(Page)}
+fn decode_legacy_leaf(b:&[u8],id:u64,mut emit:impl FnMut(PointEntry))->Result<()>{
+    let n=u32_at(b,8) as usize;let ps=b.len();
+    if n>(ps-PAGE_HEADER)/LEAF_SLOT{return Err(Error::Corrupt("leaf slot count"));}
+    let min=PAGE_HEADER+n*LEAF_SLOT;let mut end=ps;let mut previous=None;
+    for i in 0..n{
+        let s=PAGE_HEADER+i*LEAF_SLOT;let key=u64_at(b,s);
+        if previous.is_some_and(|prior|prior>=key){return Err(Error::Corrupt("unsorted leaf"));}
+        previous=Some(key);
+        let len=u32_at(b,s+8);let off=u32_at(b,s+12) as usize;let first=u64_at(b,s+16);
+        if len as usize>MAX_VALUE{return Err(Error::Corrupt("value size limit"));}
+        if first==0{
+            let top=off.checked_add(len as usize).ok_or(Error::Corrupt("inline overflow"))?;
+            if off<min||top!=end{return Err(Error::Corrupt("inline slot bounds"));}
+            end=off;
+        }else if off!=0||len==0||first>=id{return Err(Error::Corrupt("overflow pointer"));}
+        emit(PointEntry{key,offset:off,len,first});
+    }Ok(())
+}
+fn descriptor_value(b:&[u8],e:PointEntry)->Value{
+    if e.first==0{Value::Inline(b[e.offset..e.offset+e.len as usize].to_vec())}
+    else{Value::Overflow{first:e.first,len:e.len}}
+}
 fn leaf_bytes(e: &[Entry]) -> usize {
     PAGE_HEADER
         + e.len() * LEAF_SLOT
@@ -281,9 +324,31 @@ fn leaf_bytes(e: &[Entry]) -> usize {
             })
             .sum::<usize>()
 }
-fn encode_page(p: &Page, ps: usize) -> Result<Vec<u8>> {
+fn leaf_bytes_mode(e:&[Entry],version:u32)->usize{
+    if version==COMPACT_RAW_VERSION{packed_raw::size(e)}else{leaf_bytes(e)}
+}
+fn entry_cost(previous:Option<u64>,key:u64,value:&Value,version:u32)->usize{
+    if version==COMPACT_RAW_VERSION{packed_raw::cost(previous,key,value)}else{LEAF_SLOT+match value{Value::Inline(v)=>v.len(),_=>0}}
+}
+fn choose_leaf_split(e:&[Entry],ps:usize,version:u32)->Option<usize>{
+    let total=leaf_bytes_mode(e,version);let mut prefix=PAGE_HEADER;let mut best=None;
+    for i in 1..e.len(){
+        let prev=i.checked_sub(2).map(|j|e[j].key);
+        prefix+=entry_cost(prev,e[i-1].key,&e[i-1].value,version);
+        let old=entry_cost(Some(e[i-1].key),e[i].key,&e[i].value,version);
+        let fresh=entry_cost(None,e[i].key,&e[i].value,version);
+        let right=PAGE_HEADER+total-prefix-old+fresh;
+        if prefix<=ps&&right<=ps{
+            let score=prefix.abs_diff(right);if best.is_none_or(|(_,s)|score<s){best=Some((i,score));}
+        }
+    }
+    best.map(|(i,_)|i)
+}
+fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+fn encode_page_for_mode(p: &Page, ps: usize,version:u32) -> Result<Vec<u8>> {
     let mut b = vec![0; ps];
     match p {
+        Page::Leaf(e) if version==COMPACT_RAW_VERSION => packed_raw::encode(e,&mut b)?,
         Page::Leaf(e) => {
             if leaf_bytes(e) > ps {
                 return Err(Error::Invalid("leaf too large"));
@@ -344,12 +409,27 @@ fn encode_page(p: &Page, ps: usize) -> Result<Vec<u8>> {
     Ok(b)
 }
 fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
-fn decode_page_for_mode(b:&[u8],id:u64,version:u32)->Result<Page>{
+fn validate_page_header(b:&[u8],id:u64)->Result<()>{
     if id==0||!matches!(b.len(),4096|8192|16384|32768|65536){return Err(Error::Corrupt("page size or ID"));}
-    if crc(&b[4..]) != u32_at(b, 0) {
-        return Err(Error::Corrupt("page checksum"));
-    }
-    let n = u32_at(b, 8) as usize;
+    if crc(&b[4..])!=u32_at(b,0){return Err(Error::Corrupt("page checksum"));}Ok(())
+}
+fn decode_page_for_mode(b:&[u8],id:u64,version:u32)->Result<Page>{
+    validate_page_header(b,id)?;decode_page_body(b,id,version)
+}
+fn decode_point_page(b:Vec<u8>,id:u64,version:u32)->Result<PointPage>{
+    validate_page_header(&b,id)?;
+    if (b[4]==1&&version!=DENSE_VERSION&&version!=COMPACT_RAW_VERSION)||(b[4]==5&&version==COMPACT_RAW_VERSION){
+        let n=u32_at(&b,8) as usize;
+        let minimum=if b[4]==1{LEAF_SLOT}else{3};
+        if n>(b.len()-PAGE_HEADER)/minimum{return Err(Error::Corrupt("point leaf count"));}
+        let mut entries=Vec::with_capacity(n);
+        if b[4]==1{decode_legacy_leaf(&b,id,|e|entries.push(e))?;}
+        else{packed_raw::decode_entries(&b,id,|e|entries.push(e))?;}
+        Ok(PointPage::Leaf{bytes:b,entries})
+    }else{Ok(PointPage::Other(decode_page_body(&b,id,version)?))}
+}
+fn decode_page_body(b:&[u8],id:u64,version:u32)->Result<Page>{
+    let n=u32_at(b,8) as usize;
     let ps = b.len();
     let prev_id = |p: u64| p > 0 && p < id;
     match b[4] {
@@ -359,42 +439,10 @@ fn decode_page_for_mode(b:&[u8],id:u64,version:u32)->Result<Page>{
             if b[5..8]!=[0;3]||!(1..=512).contains(&width_usize)||n==0||bytes>ps-PAGE_HEADER||base.checked_add(n as u64-1).is_none()||b[PAGE_HEADER+bytes..].iter().any(|x|*x!=0){return Err(Error::Corrupt("dense leaf bounds or noncanonical padding"));}
             Ok(Page::DenseLeaf{base,width,count:n as u32,data:b[PAGE_HEADER..PAGE_HEADER+bytes].to_vec()})
         }
-        1 if version!=DENSE_VERSION => {
-            if n > (ps - PAGE_HEADER) / LEAF_SLOT {
-                return Err(Error::Corrupt("leaf slot count"));
-            }
-            let min = PAGE_HEADER + n * LEAF_SLOT;
-            let mut end = ps;
-            let mut out = Vec::with_capacity(n);
-            for i in 0..n {
-                let s = PAGE_HEADER + i * LEAF_SLOT;
-                let key = u64_at(b, s);
-                if out.last().is_some_and(|e: &Entry| e.key >= key) {
-                    return Err(Error::Corrupt("unsorted leaf"));
-                }
-                let len = u32_at(b, s + 8);
-                let off = u32_at(b, s + 12) as usize;
-                let first = u64_at(b, s + 16);
-                if len as usize > MAX_VALUE {
-                    return Err(Error::Corrupt("value size limit"));
-                }
-                let value = if first == 0 {
-                    let top = off
-                        .checked_add(len as usize)
-                        .ok_or(Error::Corrupt("inline overflow"))?;
-                    if off < min || top != end {
-                        return Err(Error::Corrupt("inline slot bounds"));
-                    }
-                    end = off;
-                    Value::Inline(b[off..top].to_vec())
-                } else {
-                    if off != 0 || len == 0 || !prev_id(first) {
-                        return Err(Error::Corrupt("overflow pointer"));
-                    }
-                    Value::Overflow { first, len }
-                };
-                out.push(Entry { key, value })
-            }
+        5 if version==COMPACT_RAW_VERSION=>packed_raw::decode(b,id),
+        1 if version!=DENSE_VERSION && version!=COMPACT_RAW_VERSION=>{
+            if n>(ps-PAGE_HEADER)/LEAF_SLOT{return Err(Error::Corrupt("leaf slot count"));}
+            let mut out=Vec::with_capacity(n);decode_legacy_leaf(b,id,|e|out.push(Entry{key:e.key,value:descriptor_value(b,e)}))?;
             Ok(Page::Leaf(out))
         }
         2 => {
@@ -446,7 +494,7 @@ pub struct Db {
     m: Meta,
     poisoned: bool,
     header_degraded: bool,
-    cache: BTreeMap<u64, (u64, Arc<Page>)>,
+    cache: BTreeMap<u64, (u64, Arc<PointPage>)>,
     cache_lru: BTreeSet<(u64, u64)>,
     cache_clock: u64,
     cache_pages: usize,
@@ -664,7 +712,7 @@ impl Db {
             Ok(())
         }
     }
-    fn read_page(&mut self, id: u64, limit: u64) -> Result<Page> {
+    fn read_page_buffer(&mut self,id:u64,limit:u64)->Result<Vec<u8>>{
         if id == 0 || id > limit {
             return Err(Error::Corrupt("page ID outside snapshot"));
         }
@@ -672,7 +720,13 @@ impl Db {
         self.file
             .seek(SeekFrom::Start(checked_offset(id, self.m.ps)?))?;
         self.file.read_exact(&mut b)?;
-        decode_page_for_mode(&b,id,self.m.version)
+        Ok(b)
+    }
+    fn read_page(&mut self,id:u64,limit:u64)->Result<Page>{
+        let b=self.read_page_buffer(id,limit)?;decode_page_for_mode(&b,id,self.m.version)
+    }
+    fn read_point_uncached(&mut self,id:u64,limit:u64)->Result<PointPage>{
+        let b=self.read_page_buffer(id,limit)?;decode_point_page(b,id,self.m.version)
     }
     /// Cache and dirty staging budgets are measured in logical page bytes, not process RSS.
     /// Zero disables the read cache. Dirty budget must fit at least one page.
@@ -690,7 +744,7 @@ impl Db {
         self.cache_misses = 0;
         Ok(())
     }
-    fn read_point_page(&mut self, id: u64, limit: u64) -> Result<Arc<Page>> {
+    fn read_point_page(&mut self, id: u64, limit: u64) -> Result<Arc<PointPage>> {
         if id == 0 || id > limit {
             return Err(Error::Corrupt("page ID outside snapshot"));
         }
@@ -711,7 +765,7 @@ impl Db {
                 return Ok(Arc::clone(page));
             }
             self.cache_misses = self.cache_misses.saturating_add(1);
-            let p = Arc::new(self.read_page(id, limit)?);
+            let p = Arc::new(self.read_point_uncached(id, limit)?);
             if self.cache.len() >= self.cache_pages {
                 if let Some((_, old)) = self.cache_lru.pop_first() {
                     self.cache.remove(&old);
@@ -722,7 +776,7 @@ impl Db {
             return Ok(p);
         }
         self.cache_misses = self.cache_misses.saturating_add(1);
-        Ok(Arc::new(self.read_page(id, limit)?))
+        Ok(Arc::new(self.read_point_uncached(id, limit)?))
     }
     fn read_value(&mut self, v: &Value, limit: u64) -> Result<Vec<u8>> {
         match v {
@@ -752,9 +806,9 @@ impl Db {
     fn contains_at(&mut self,m:Meta,key:u64)->Result<bool>{
         let mut id=m.root;if id==0{return Ok(false);}
         for _ in 0..MAX_DEPTH{let page=self.read_point_page(id,m.pages)?;match page.as_ref(){
-            Page::Leaf(e)=>return Ok(e.binary_search_by_key(&key,|v|v.key).is_ok()),
-            Page::DenseLeaf{base,count,..}=>return Ok(key.checked_sub(*base).is_some_and(|i|i<*count as u64)),
-            Page::Inner{first,slots}=>{let k=slots.partition_point(|(k,_)|*k<=key);id=if k==0{*first}else{slots[k-1].1};},
+            PointPage::Leaf{entries,..}=>return Ok(entries.binary_search_by_key(&key,|v|v.key).is_ok()),
+            PointPage::Other(Page::DenseLeaf{base,count,..})=>return Ok(key.checked_sub(*base).is_some_and(|i|i<*count as u64)),
+            PointPage::Other(Page::Inner{first,slots})=>{let k=slots.partition_point(|(k,_)|*k<=key);id=if k==0{*first}else{slots[k-1].1};},
             _=>return Err(Error::Corrupt("blob in index")),
         }}Err(Error::Corrupt("tree depth"))
     }
@@ -766,25 +820,23 @@ impl Db {
         }
         for _ in 0..MAX_DEPTH {
             let page = self.read_point_page(id, m.pages)?;
-            match page.as_ref() {
-                Page::Leaf(e) => {
-                    return match e.binary_search_by_key(&key, |v| v.key) {
-                        Ok(i) => {
-                            let len=match &e[i].value{Value::Inline(b)=>b.len(),Value::Overflow{len,..}=>*len as usize};
-                            if len>max{return Err(Error::Invalid("record exceeds requested byte limit"));}
-                            Ok(Some(self.read_value(&e[i].value,m.pages)?))
-                        },
-                        Err(_) => Ok(None),
+            match page.as_ref(){
+                PointPage::Leaf{bytes,entries}=>{
+                    return match entries.binary_search_by_key(&key,|v|v.key){
+                        Ok(i)=>{
+                            let e=entries[i];if e.len as usize>max{return Err(Error::Invalid("record exceeds requested byte limit"));}
+                            if e.first==0{Ok(Some(bytes[e.offset..e.offset+e.len as usize].to_vec()))}
+                            else{Ok(Some(self.read_value(&Value::Overflow{first:e.first,len:e.len},m.pages)?))}
+                        },Err(_)=>Ok(None)
                     };
                 }
-                Page::DenseLeaf{base,width,count,data}=>{
+                PointPage::Other(Page::DenseLeaf{base,width,count,data})=>{
                     let Some(i)=key.checked_sub(*base).filter(|i|*i<*count as u64) else{return Ok(None);};
                     let width=*width as usize;if width>max{return Err(Error::Invalid("record exceeds requested byte limit"));}
                     let start=(i as usize)*width;return Ok(Some(data[start..start+width].to_vec()));
                 }
-                Page::Inner { first, slots } => {
-                    let k = slots.partition_point(|(k, _)| *k <= key);
-                    id = if k == 0 { *first } else { slots[k - 1].1 }
+                PointPage::Other(Page::Inner{first,slots})=>{
+                    let k=slots.partition_point(|(k,_)|*k<=key);id=if k==0{*first}else{slots[k-1].1};
                 }
                 _ => return Err(Error::Corrupt("blob in index")),
             }
@@ -826,6 +878,7 @@ impl Db {
             db: self,
             m,
             failed: false,
+            snapshot_only:false,
             staged: BTreeMap::new(),
             next_virtual: VIRTUAL_ID,
             budget,
@@ -1109,6 +1162,7 @@ pub struct Tx<'a> {
     db: &'a mut Db,
     m: Meta,
     failed: bool,
+    snapshot_only:bool,
     staged: BTreeMap<u64, Page>,
     next_virtual: u64,
     budget: usize,
@@ -1134,6 +1188,7 @@ impl Tx<'_> {
         }
     }
     fn stage(&mut self, id: u64, p: Page) -> Result<u64> {
+        if self.snapshot_only{return Err(Error::Invalid("cannot stage writes in snapshot read transaction"));}
         if id >= VIRTUAL_ID {
             if !self.staged.contains_key(&id) {
                 return Err(Error::Corrupt("missing private page"));
@@ -1170,6 +1225,7 @@ impl Tx<'_> {
                 Page::Inner { first, slots }
             }
             Page::Leaf(e) => Page::Leaf(e),
+            p@Page::DenseLeaf{..} if self.m.version==DENSE_VERSION=>p,
             _ => return Err(Error::Corrupt("unexpected private blob")),
         };
         self.append(p)
@@ -1186,6 +1242,7 @@ impl Tx<'_> {
         Ok(())
     }
     fn append(&mut self, p: Page) -> Result<u64> {
+        if self.snapshot_only{return Err(Error::Invalid("cannot append pages in snapshot read transaction"));}
         let id = self
             .m
             .pages
@@ -1193,7 +1250,7 @@ impl Tx<'_> {
             .ok_or(Error::Invalid("page ID exhausted"))?;
         if (self.m.version!=DENSE_VERSION&&matches!(&p,Page::DenseLeaf{..}))||
             (self.m.version==DENSE_VERSION&&matches!(&p,Page::Leaf(_)|Page::Blob{..})){return Err(Error::Invalid("dense snapshot page mode"));}
-        let b = encode_page(&p, self.m.ps as usize)?;
+        let b = encode_page_for_mode(&p, self.m.ps as usize,self.m.version)?;
         self.db
             .file
             .seek(SeekFrom::Start(checked_offset(id, self.m.ps)?))?;
@@ -1253,23 +1310,18 @@ impl Tx<'_> {
                         });
                     }
                 }
-                if leaf_bytes(&e) <= self.m.ps as usize {
+                if leaf_bytes_mode(&e,self.m.version) <= self.m.ps as usize {
                     return Ok(Edit {
                         id: self.stage(id, Page::Leaf(e))?,
                         split: None,
                         existed,
                     });
                 }
-                let mid = (1..e.len())
-                    .filter(|&i| {
-                        leaf_bytes(&e[..i]) <= self.m.ps as usize
-                            && leaf_bytes(&e[i..]) <= self.m.ps as usize
-                    })
-                    .min_by_key(|&i| leaf_bytes(&e[..i]).abs_diff(leaf_bytes(&e[i..])))
+                let mid = choose_leaf_split(&e,self.m.ps as usize,self.m.version)
                     .ok_or(Error::Invalid("no valid leaf split"))?;
                 let right = e.split_off(mid);
                 let sep = right[0].key;
-                if leaf_bytes(&e) > self.m.ps as usize || leaf_bytes(&right) > self.m.ps as usize {
+                if leaf_bytes_mode(&e,self.m.version) > self.m.ps as usize || leaf_bytes_mode(&right,self.m.version) > self.m.ps as usize {
                     return Err(Error::Invalid("leaf split overflow"));
                 }
                 let left = self.stage(id, Page::Leaf(e))?;
@@ -1358,6 +1410,39 @@ impl Tx<'_> {
         })?;
         Ok((key, id))
     }
+    /// Overwrite an existing packed record without altering key, width,
+    /// leaf cardinality or B+ separators. COW retains old committed pages.
+    fn edit_dense(&mut self,id:u64,key:u64,value:&[u8],depth:usize)->Result<u64>{
+        if id==0{return Err(Error::NotFound);}
+        if depth>=MAX_DEPTH{return Err(Error::Corrupt("dense edit tree depth"));}
+        match self.read_node(id)?{
+            Page::DenseLeaf{base,width,count,mut data}=>{
+                let i=key.checked_sub(base).filter(|i|*i<count as u64).ok_or(Error::NotFound)? as usize;
+                let w=width as usize;if value.len()!=w{return Err(Error::Invalid("dense overwrite requires existing fixed width"));}
+                let start=i*w;
+                if &data[start..start+w]==value{return Ok(id);}
+                data[start..start+w].copy_from_slice(value);
+                self.stage(id,Page::DenseLeaf{base,width,count,data})
+            }
+            Page::Inner{mut first,mut slots}=>{
+                let i=slots.partition_point(|(k,_)|*k<=key);
+                let child=if i==0{first}else{slots[i-1].1};
+                let edited=self.edit_dense(child,key,value,depth+1)?;
+                if edited==child{return Ok(id);}
+                if i==0{first=edited}else{slots[i-1].1=edited}
+                self.stage(id,Page::Inner{first,slots})
+            }
+            _=>Err(Error::Corrupt("dense edit encountered non-dense page"))
+        }
+    }
+    pub(crate) fn overwrite_dense(&mut self,key:u64,value:&[u8])->Result<()>{
+        if self.failed||self.m.version!=DENSE_VERSION{return Err(Error::Invalid("dense overwrite requires healthy mode4 transaction"));}
+        let result=(||{self.m.root=self.edit_dense(self.m.root,key,value,0)?;
+            if self.staged.len()>=self.budget{self.flush_staged()?;}Ok(())
+        })();
+        if result.is_err(){self.failed=true;}
+        result
+    }
     /// Dense snapshot bulk loader: contiguous keys, fixed-width inline bytes,
     /// bounded by one packed page and one index level group. No per-row heap
     /// allocation or ordinary leaf slot overhead. One native durable commit.
@@ -1411,11 +1496,7 @@ impl Tx<'_> {
                     return Err(Error::Invalid("bulk keys must be strictly increasing"));
                 }
                 let value = self.value(bytes.as_ref())?;
-                let cost = LEAF_SLOT
-                    + match &value {
-                        Value::Inline(v) => v.len(),
-                        _ => 0,
-                    };
+                let mut cost=entry_cost(leaf.last().map(|e:&Entry|e.key),key,&value,self.m.version);
                 if used + cost > self.m.ps as usize {
                     let first: u64 = leaf
                         .first()
@@ -1424,6 +1505,7 @@ impl Tx<'_> {
                     let id = self.append(Page::Leaf(std::mem::take(&mut leaf)))?;
                     self.push_level(&mut levels, 0, (first, id))?;
                     used = PAGE_HEADER;
+                    cost=entry_cost(None,key,&value,self.m.version);
                 }
                 leaf.push(Entry { key, value });
                 used += cost;
@@ -1505,20 +1587,24 @@ impl Tx<'_> {
         }
         for _ in 0..MAX_DEPTH {
             let p = if id >= VIRTUAL_ID {
-                Arc::new(self.read_node(id)?)
+                Arc::new(PointPage::Other(self.read_node(id)?))
             } else {
                 self.db.read_point_page(id, self.m.pages)?
             };
             match p.as_ref() {
-                Page::Leaf(e) => {
-                    return match e.binary_search_by_key(&key, |v| v.key) {
-                        Ok(i) => Ok(Some(self.db.read_value(&e[i].value, self.m.pages)?)),
-                        Err(_) => Ok(None),
+                PointPage::Leaf{bytes,entries}=>{
+                    return match entries.binary_search_by_key(&key,|v|v.key){
+                        Ok(i)=>{let e=entries[i];if e.first==0{Ok(Some(bytes[e.offset..e.offset+e.len as usize].to_vec()))}else{Ok(Some(self.db.read_value(&Value::Overflow{first:e.first,len:e.len},self.m.pages)?))}},
+                        Err(_)=>Ok(None)
                     };
                 }
-                Page::Inner { first, slots } => {
-                    let i = slots.partition_point(|(k, _)| *k <= key);
-                    id = if i == 0 { *first } else { slots[i - 1].1 }
+                PointPage::Other(Page::Leaf(e))=>{
+                    return match e.binary_search_by_key(&key,|v|v.key){
+                        Ok(i)=>Ok(Some(self.db.read_value(&e[i].value,self.m.pages)?)),Err(_)=>Ok(None)
+                    }
+                }
+                PointPage::Other(Page::Inner{first,slots})=>{
+                    let i=slots.partition_point(|(k,_)|*k<=key);id=if i==0{*first}else{slots[i-1].1};
                 }
                 _ => return Err(Error::Corrupt("blob in index")),
             }
@@ -1549,6 +1635,7 @@ impl Tx<'_> {
     pub fn commit(self) -> Result<()> {self.commit_impl(None)}
     pub(crate) fn commit_journal(self,path:&Path)->Result<()>{self.commit_impl(Some(path))}
     fn commit_impl(mut self,journal_path:Option<&Path>) -> Result<()> {
+        if self.snapshot_only{return Err(Error::Invalid("cannot commit snapshot read transaction"));}
         if self.failed {
             return Err(Error::Invalid("failed transaction"));
         }
@@ -1689,12 +1776,13 @@ impl PackedBuilder {
     fn push(&mut self,tx:&mut Tx<'_>,key:u64,bytes:&[u8])->Result<()>{
         if self.last.is_some_and(|k|k>=key){return Err(Error::Invalid("packed keys must be strictly increasing"));}
         let value=tx.value(bytes)?;
-        let cost=LEAF_SLOT+match &value{Value::Inline(v)=>v.len(),_=>0};
+        let mut cost=entry_cost(self.leaf.last().map(|e|e.key),key,&value,tx.m.version);
         if self.used+cost>tx.m.ps as usize{
             let first=self.leaf.first().map(|e|e.key).ok_or(Error::Invalid("empty packed leaf"))?;
             let id=tx.append(Page::Leaf(std::mem::take(&mut self.leaf)))?;
             tx.push_level(&mut self.levels,0,(first,id))?;
             self.used=PAGE_HEADER;
+            cost=entry_cost(None,key,&value,tx.m.version);
         }
         self.leaf.push(Entry{key,value});self.used+=cost;self.last=Some(key);
         self.count=self.count.checked_add(1).ok_or(Error::Invalid("packed count overflow"))?;

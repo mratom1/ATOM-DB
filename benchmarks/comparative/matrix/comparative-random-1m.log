@@ -1,0 +1,4 @@
+{"engine":"LMDB","records":1000000,"entropy":1,"data_bytes":83980288,"insert_s":2.015044,"lookup_p50_us":1.112,"lookup_p95_us":3.627,"lookup_p99_us":6.532,"lookup_max_us":3237.411,"verify_s":0.086771,"exact_verified":1000000,"durability":"single durable transaction; default sync; sorted MDB_APPEND"}
+{"engine":"RocksDB uncompressed","records":1000000,"entropy":1,"data_bytes":77421441,"insert_s":6.529945,"lookup_p50_us":13.054,"lookup_p95_us":37.109,"lookup_p99_us":840.684,"lookup_max_us":6290.636,"verify_s":1.580010,"exact_verified":1000000,"durability":"sync WAL; batches 10000; flush before size"}
+{"engine":"RocksDB Snappy","records":1000000,"entropy":1,"data_bytes":77264691,"insert_s":5.143818,"lookup_p50_us":12.613,"lookup_p95_us":44.864,"lookup_p99_us":1360.226,"lookup_max_us":7612.922,"verify_s":5.419827,"exact_verified":1000000,"durability":"sync WAL; batches 10000; flush before size"}
+

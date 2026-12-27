@@ -257,3 +257,29 @@ target/release/examples/dense_bench 10000000 /path/to/scratch raw
 1 ဘီလီယံ record ကို cloud 20 GB virtual ext4 disk ပေါ်တွင် အမှန်တကယ် ထည့်ပြီး 8,009,924,040 bytes (8.01 GB) ရှိသော native encrypted file ထွက်ခဲ့သည်။ Record တစ်ခုကို 8-byte payload အပြည့် ထည့်ထားပြီး u64 key ကို contiguous index အလိုက်တွက်ယူသည်။ Data တစ်ခုလုံးကို RAM ထဲမထည့်ပါ။ Commit ပြီး file ကိုပိတ်၊ password ဖြင့်ပြန်ဖွင့်၊ 1,000,000,000 record အားလုံး၏ key အစဉ်နှင့် value bytes ကို တစ်ခုချင်း တူညီကြောင်း စစ်ပြီးနောက် random lookup 10,000 ကြိမ်ကိုလည်း တန်ဖိုးမှန်ကြောင်း အတည်ပြုခဲ့သည်။ Write 99.15 စက္ကန့်၊ full verification 58.88 စက္ကန့်၊ peak process RAM 65.26 MiB နဲ့ အောင်ခဲ့သည်။ Database ကို အသုံးပြုပြီးသား production user data အပေါ် မစမ်းသပ်ဘဲ synthetic data သီးသန့် သုံးခဲ့သည်။
 
 ဒီ mode သည် record အရှည်တူပြီး key အစဉ်လိုက် immutable snapshot များအတွက် ရည်ရွယ်ထားသည်။ Arbitrary mutable SQL၊ UPDATE/DELETE၊ general joins၊ distributed 1B workload အတွက် သက်သေမဟုတ်ပါ။ Benchmark တွင် disk cache ကို သီးသန့် flush မလုပ်ထားသလို cloud တွင် အခြား tests ပြေးနေသောကြောင့် အမြန်ဆုံး database ဟု ယှဉ်ပြိုင်ကြေညာရန် မလုံလောက်ပါ။ တူညီသော 10M synthetic workload တွင် dense file 80.21 MB၊ raw 320.61 MB ဖြစ်ပြီး အရွယ်အစား ~75% သက်သာခဲ့သော်လည်း 100k/1M build timing တွင် raw က မြန်ချိန်ရှိသည်။
+
+## Same-host comparative matrix (2026-12-27; development)
+64-byte records (uint64 key encoded LE then zero padding), ordered distinct keys, 10,000 deterministic indexed point queries and exact full-record verification in every engine. Single-threaded clients; background release compilation was active, OS cache mixed/uncontrolled. Engine-specific server and client configurations, durability on, unencrypted at rest for the main comparison; this measures the specified workloads, not equivalent functionality or universal ranking.
+
+| Engine | Data/index MB (decimal) | Durable bulk load s | Client point P95 µs | Exact scan s |
+|---|---:|---:|---:|---:|
+| ATOM DB 0.4 mode 5 | 68.55 | 0.480 | 52.37 | 0.280 |
+| ATOM DB legacy raw | 89.41 | 0.602 | 40.44 | 0.233 |
+| SQLite 3.46.1 | 74.65 | 1.912 | 11.06 | 1.044 (incl integrity check) |
+| LMDB 0.9.31 | 83.98 | 1.124 | 3.64 | 0.055 |
+| RocksDB 9.10 uncompressed | 77.42 | 3.478 | 61.96 | 1.320 |
+| RocksDB 9.10 Snappy | 14.87 | 4.298 | 85.88 | 1.664 |
+| PostgreSQL 17.12 | 131.89 | 9.068 | 1116.01 | 1.854 |
+| MariaDB 11.8.9 InnoDB | 109.05 | 23.500 | 9327.05 | 2.497 |
+| MySQL 8.4.13 InnoDB | 109.05 | 13.462 | 6865.41 | 6.044 |
+| MongoDB 7.0.14 WiredTiger Snappy | 29.86 | 19.482 | 7643.52 | 5.708 |
+| DuckDB 2.0.1 | 23.34 | 2.908 | 4346.23 | 3.775 |
+
+Data size: SQLite/ATOM/LMDB database file; RocksDB whole data directory after flush; PostgreSQL heap+indexes, global cluster 323.59 MB; MariaDB actual ibd file (allocated estimate 99.22 MB), global directory 272.01 MB; MySQL ibd file (allocated estimate 99.22 MB), whole directory 322.51 MB; Mongo collection storage+indexes, whole directory 344.73 MB; DuckDB file after CHECKPOINT. WAL/redo/global system catalogs not always part of table size. LMDB default sync single transaction, Rocks synchronous WAL batches of 10k, PostgreSQL binary COPY single transaction with fsync/synchronous_commit/full_page_writes enabled, MariaDB/MySQL LOAD DATA single transaction with flush_log_at_trx_commit=1 and doublewrite enabled, Mongo w=1/j=true batches 10k then fsync, DuckDB explicit transaction & checkpoint. PostgreSQL shared_buffers 8MiB, MariaDB/MySQL buffer pool 32MiB, Mongo 256MiB, DuckDB limit 256MiB and one worker; unlike resource budgets and client overhead explicitly prevent engine-wide claims. MongoDB 8.0.12 binary failed CPU topology startup in this VM; 7.0.14 was the actually executed version. Source and exact logs in benchmarks/comparative/matrix. No existing DB engine is linked into ATOM DB; comparators are isolated.
+
+**မြန်မာရှင်းလင်းချက်။** တူညီသော 64-byte တန်ဖိုးနှင့် key တစ်သန်းကို engine မျိုးစုံဖြင့် သိမ်း၊ တစ်သောင်း random lookup ပြုလုပ်ပြီး record အားလုံး အမှန်တကယ်ပြန်စစ်ခဲ့သည်။ LMDB သည် read latency ကောင်းပြီး RocksDB Snappy/MongoDB/DuckDB သည် ထပ်နေသော data ကို ချုံ့ရာတွင် အားသာသည်။ Server DB ၏ latency တွင် client နှင့် loopback network overhead ပါဝင်သည်။ Test run အတွင်း regression build လည်း run နေသောကြောင့် အမြန်ဆုံးဆိုသော claim မပြုပါ။ Table size နှင့် global log/catalog size သည် မတူပါ။
+
+The separate accelerated-CRC mode-5 same-host rerun at 10M: native packed 685,371,392 B, 3.981434 s, P95 11.662 µs; SQLite 757,690,368 B, 16.711931 s, P95 13.956 µs. Encrypted native packed 692,068,568 B, 6.434150 s, P95 49.944 µs. All native records exactly verified; SQLite comparator sampled values + integrity/count in that earlier run. One workload, not a blanket claim.
+
+### Scope of later feature tests
+Native mode4 fixed-width existing-value updates, resource profiles, streaming fixed-file import, local SQL snapshot, remote snapshot and raw quorum clients have separate integration evidence. New compressed mode6 is not part of this checkpoint. No claim of general mutable SQL 1B.

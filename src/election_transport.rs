@@ -261,6 +261,14 @@ pub struct HeartbeatHint{pub term:u64,pub leader:NodeId,pub sequence:u64,pub age
 #[derive(Debug)]
 pub struct HeartbeatReport{pub term:u64,pub sequence:u64,pub acknowledged:usize,pub unavailable:usize,pub superseded:bool,pub majority:bool,pub peers:Vec<HeartbeatReceipt>}
 pub struct CampaignReport{pub term:u64,pub votes:usize,pub unavailable:usize,pub denied:usize,pub superseded:bool,pub certificate:Option<Vec<u8>>}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum ConditionalWrite {
+    CommittedApplied(e::LogPosition),
+    CommittedPendingApply(e::LogPosition),
+    Conflict,
+    Pending,
+    NotReady,
+}
 pub struct ReplicationReport{pub position:e::LogPosition,pub accepted:usize,pub unavailable:usize,pub local_committed:bool,pub remote_committed:usize,pub superseded:bool}
 /// Shared owner of the exclusive native ElectionNode. Campaign network I/O
 /// never holds the node mutex; an inbound newer-term grant can supersede it.
@@ -279,6 +287,66 @@ impl ElectionControl{
         let result={let Inner{node,native,..}=&mut *inner;native.as_mut().ok_or(bad("native replica not attached"))?.get(node,key)};
         match result{Ok(value)=>Ok((value.map(Zeroizing::new),status.last_verified_applied_index)),Err(error)=>{inner.native_failed=true;Err(error)}}
 
+    }
+    /// Stable cluster authentication identity scoped to this signed membership.
+    pub fn quorum_client_identity(&self)->[u8;16]{super::quorum_raw::cluster_identity(self.peers.membership.pin())}
+    pub(crate) fn local_leaf_pin(&self)->Result<[u8;64]>{Ok(self.peers.peer(self.state()?.checkpoint.node)?.leaf)}
+    pub fn native_value_at(&self,key:u64)->Result<(Option<Zeroizing<Vec<u8>>>,e::LogPosition)>{
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
+        let status=inner.native_status()?;let state=inner.state()?;
+        if !status.healthy||status.last_verified_applied_index!=status.committed_index||key==0{
+            return Err(bad("native replica is missing, unhealthy, behind or key is reserved"));
+        }
+        let result={let Inner{node,native,..}=&mut *inner;native.as_mut().ok_or(bad("native replica not attached"))?.get(node,key)};
+        match result{Ok(value)=>Ok((value.map(Zeroizing::new),state.committed)),Err(error)=>{inner.native_failed=true;Err(error)}}
+    }
+    fn exact_committed(inner:&Inner,position:e::LogPosition)->Result<bool>{
+        let s=inner.state()?;
+        Ok(position.index<=s.committed.index&&(position==e::LogPosition::GENESIS||inner.node.accepted_header(position.index)?.position()==position))
+    }
+    /// Match a requested logical write to the *exact immediate successor* of
+    /// its retained predecessor, never merely a greater committed index.
+    /// None means the predecessor equals the current tip with no accepted suffix.
+    fn conditional_status(inner:&Inner,expected:e::LogPosition,payload:&[u8])->Result<Option<ConditionalWrite>>{
+        expected.validate()?;let next=expected.index.checked_add(1).ok_or(bad("conditional write index exhausted"))?;
+        let state=inner.state()?;
+        if expected.index>state.committed.index{return Ok(Some(ConditionalWrite::NotReady));}
+        if !Self::exact_committed(inner,expected)?{return Ok(Some(ConditionalWrite::Conflict));}
+        if next<=state.committed.index{
+            let h=inner.node.accepted_header(next)?;
+            if h.previous!=expected{return Err(Error::Corrupt("conditional committed predecessor mismatch"));}
+            if inner.node.committed_payload(next)?.as_slice()!=payload{return Ok(Some(ConditionalWrite::Conflict));}
+            let native=inner.native_status()?;
+            return Ok(Some(if native.healthy&&native.last_verified_applied_index>=next{ConditionalWrite::CommittedApplied(h.position())}
+                          else{ConditionalWrite::CommittedPendingApply(h.position())}));
+        }
+        if state.last!=state.committed{return Ok(Some(ConditionalWrite::Pending));}
+        Ok(None)
+    }
+    /// CAS predecessor + exact operation body is a retry token. A new attempt
+    /// requires the same token; never transparently rebase an ambiguous write.
+    pub fn conditional_replicate(&self,election:Option<&[u8]>,expected:e::LogPosition,payload:&[u8])->Result<ConditionalWrite>{
+        crate::replicated_apply::decode_batch(payload)?;
+        if !payload.starts_with(b"ATDBREQ1"){return Err(bad("conditional write requires request envelope"));}
+        let _operation=self.operation.lock().map_err(|_|Error::Poisoned)?;
+        let (artifact,ack)={
+            let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
+            if let Some(status)=Self::conditional_status(&inner,expected,payload)?{return Ok(status);}
+            let Some(cert)=election else{return Ok(ConditionalWrite::NotReady);};
+            let status=inner.native_status()?;
+            if !status.healthy||status.last_verified_applied_index!=status.committed_index{return Ok(ConditionalWrite::NotReady);}
+            // Check and append under the same lock: no inbound operation can
+            // advance the predecessor between validation and acceptance.
+            let result=inner.node.propose_entry(cert,payload)?;inner.persist()?;result
+        };
+        // Lost vote, connection or native apply errors are ambiguous. Do not
+        // return a successful write without exact verified local commitment.
+        let result=self.replicate_artifact(election.unwrap(),&artifact,ack);
+        let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
+        match Self::conditional_status(&inner,expected,payload)?{
+            Some(status)=>Ok(status),
+            None=>{let _=result;Ok(ConditionalWrite::Pending)}
+        }
     }
     pub fn verified_election(&self,certificate:&[u8])->Result<Request>{e::verify_certificate(&self.peers.membership,certificate)}
     pub fn replicated_log_enabled(&self)->Result<bool>{let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;inner.state()?;inner.node.replicated_log_enabled()}
@@ -454,14 +522,14 @@ impl ElectionControl{
         let header=&artifact[..e::ENTRY_HEADER_BYTES];let h=EntryHeader::verify(&self.peers.membership,election,header)?;
         let mut acks=vec![local_ack];let mut accepted_peers=Vec::new();let mut unavailable=0;
         for peer in self.peers.endpoints.keys().copied().filter(|p|*p!=h.leader){
-            let state=self.state()?;if !Self::current(state,h){return Ok(ReplicationReport{position:h.position(),accepted:acks.len(),unavailable,local_committed:state.committed.index>=h.index,remote_committed:0,superseded:true});}
+            let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let state=inner.state()?;if !Self::current(state,h){return Ok(ReplicationReport{position:h.position(),accepted:acks.len(),unavailable,local_committed:Self::exact_committed(&inner,h.position())?,remote_committed:0,superseded:true});}drop(inner);
             match self.peers.append_entry(peer,election,artifact,self.timeout){Ok(ack)=>{acks.push(ack);accepted_peers.push(peer);},Err(_)=>unavailable+=1}
         }
         let proof={
             let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;let s=inner.state()?;
             let superseded=!Self::current(s,h);
             if superseded||acks.len()<self.peers.membership.quorum(){
-                return Ok(ReplicationReport{position:h.position(),accepted:acks.len(),unavailable,local_committed:s.committed.index>=h.index,remote_committed:0,superseded});
+                return Ok(ReplicationReport{position:h.position(),accepted:acks.len(),unavailable,local_committed:Self::exact_committed(&inner,h.position())?,remote_committed:0,superseded});
             }
             let proof=Zeroizing::new(CommitCertificate::build(&self.peers.membership,election,header,&acks)?);
             inner.node.commit_entry(&proof)?;inner.persist()?;let _=inner.apply_native();proof
@@ -683,6 +751,31 @@ mod tests{
         assert!(FloorSink::open(&floor,&n).is_err());
         fs::write(&lastpath,second.to_bytes()).unwrap();assert!(FloorSink::open(&floor,&n).is_ok());
         assert!(FloorSink::open(&state,&n).is_err());
+    }
+    #[test]
+    fn exact_conditional_resolution_never_confuses_position_or_payload(){
+        let d=tempfile::tempdir().unwrap();let p=d.path();let(m,a,b,_)=keys();
+        let state=p.join("state");let floor=p.join("floor");let peer=p.join("peer");
+        private(&state);private(&floor);private(&peer);
+        let mut n=ElectionNode::create(&state,&[9;32],m.clone(),[1;16],a,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        let mut b=ElectionNode::create(&peer,&[8;32],m.clone(),[2;16],b,LogPosition::GENESIS,LogPosition::GENESIS).unwrap();
+        n.enable_replicated_log().unwrap();b.enable_replicated_log().unwrap();
+        let (req,v)=n.start_election().unwrap();let vote=b.grant(&req).unwrap().unwrap();
+        let cert=e::certificate(&m,&req,&[v,vote]).unwrap();
+        let payload=b"exact logical body";let (artifact,ack)=n.propose_entry(&cert,payload).unwrap();
+        let h=EntryHeader::verify(&m,&cert,&artifact[..e::ENTRY_HEADER_BYTES]).unwrap();
+        let other=b.append_entry(&cert,&artifact).unwrap();
+        let proof=CommitCertificate::build(&m,&cert,&artifact[..e::ENTRY_HEADER_BYTES],&[ack,other]).unwrap();
+        n.commit_entry(&proof).unwrap();
+        let sink=FloorSink::open(&floor,&n).unwrap();
+        let inner=Inner{node:n,floor:sink,failed:false,native:None,native_failed:false,native_last_verified:0,last_heartbeat:None};
+        assert!(ElectionControl::exact_committed(&inner,h.position()).unwrap());
+        let mut different=h.position();different.digest[0]^=1;
+        assert!(!ElectionControl::exact_committed(&inner,different).unwrap());
+        assert_eq!(ElectionControl::conditional_status(&inner,LogPosition::GENESIS,payload).unwrap(),Some(ConditionalWrite::CommittedPendingApply(h.position())));
+        assert_eq!(ElectionControl::conditional_status(&inner,LogPosition::GENESIS,b"other body").unwrap(),Some(ConditionalWrite::Conflict));
+        assert_eq!(ElectionControl::conditional_status(&inner,different,payload).unwrap(),Some(ConditionalWrite::Conflict));
+        assert_eq!(ElectionControl::conditional_status(&inner,h.position(),payload).unwrap(),None);
     }
     #[test]
     fn incoming_higher_term_supersedes_campaign_while_peer_network_waits(){

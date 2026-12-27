@@ -3,6 +3,11 @@ use crate::{Error,Result,relational::Value,sql::Event};
 
 pub const SQL_COMMAND:u8=16;
 pub const SQL_BATCH_COMMAND:u8=17;
+pub const SNAPSHOT_BEGIN:u8=18;
+pub const SNAPSHOT_QUERY:u8=19;
+pub const SNAPSHOT_COMMIT:u8=20;
+pub const SNAPSHOT_ROLLBACK:u8=21;
+pub const SNAPSHOT_CONFLICT:u8=13;
 pub const EVENT_REPLY:u8=8;
 pub const LIMIT_REPLY:u8=9;
 pub const CLIENT_CANCELLED:u8=10;
@@ -12,7 +17,7 @@ const MAX_SQL:usize=1024*1024;
 const MAX_FRAME:usize=16*1024*1024;
 #[derive(Debug)]
 pub struct Query{
-    pub sql:String,pub params:Vec<Value>,pub rows:u32,pub bytes:u32,pub batch:bool,
+    pub sql:String,pub params:Vec<Value>,pub rows:u32,pub bytes:u32,pub batch:bool,pub command:u8,
 }
 #[derive(Debug,Clone,PartialEq)]
 pub struct RemoteEvent{
@@ -92,14 +97,14 @@ pub fn encode_batch(sql:&str,params:&[Value],rows:u32,bytes:u32)->Result<Vec<u8>
 }
 pub(crate) fn decode_query(mut b:&[u8],max_frame:usize)->Result<Query>{
     if b.len()>max_frame||b.len()>MAX_FRAME{return Err(Error::Invalid("remote SQL request shape"));}
-    let batch=match take(&mut b,1)?[0]{SQL_COMMAND=>false,SQL_BATCH_COMMAND=>true,_=>return Err(Error::Invalid("remote SQL request shape"))};
+    let command=take(&mut b,1)?[0];let batch=match command{SQL_COMMAND|SNAPSHOT_QUERY=>false,SQL_BATCH_COMMAND|SNAPSHOT_COMMIT=>true,_=>return Err(Error::Invalid("remote SQL request shape"))};
     let rows=u32v(&mut b)?;let bytes=u32v(&mut b)?;let sql_len=u32v(&mut b)?as usize;let count=u16v(&mut b)?as usize;
     if sql_len==0||sql_len>MAX_SQL||count>MAX_PARAMS||rows==0||bytes==0{return Err(Error::Invalid("remote SQL request bounds"));}
     let sql=std::str::from_utf8(take(&mut b,sql_len)?).map_err(|_|Error::Invalid("SQL input UTF8"))?.to_owned();
     let mut params=Vec::with_capacity(count);
     for _ in 0..count{params.push(value_decode(&mut b,max_frame)?);}
     if !b.is_empty(){return Err(Error::Invalid("remote SQL trailing bytes"));}
-    Ok(Query{sql,params,rows,bytes,batch})
+    Ok(Query{sql,params,rows,bytes,batch,command})
 }
 pub(crate) fn encode_event(event:&Event,max:usize)->Result<Option<Vec<u8>>>{
     let mut out=Vec::new();
@@ -149,7 +154,7 @@ mod tests{
             let b=mutate(&mut rng,q.clone(),true);
             if let Ok(v)=decode_query(&b,4096){
                 valid_q+=1;
-                let encoded=if v.batch{encode_batch(&v.sql,&v.params,v.rows,v.bytes)}else{encode_query(&v.sql,&v.params,v.rows,v.bytes)}.unwrap();
+                let mut encoded=encode_query(&v.sql,&v.params,v.rows,v.bytes).unwrap();encoded[0]=v.command;
                 assert_eq!(encoded,b);
             }
             let b=mutate(&mut rng,event.clone(),true);

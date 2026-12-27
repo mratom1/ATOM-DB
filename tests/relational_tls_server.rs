@@ -479,3 +479,43 @@ fn remote_unindexed_update_run_preserves_acl_events_and_work_rollback(){
     admin.quit().unwrap();writer.quit().unwrap();reader.quit().unwrap();drop(admin);drop(writer);drop(reader);
     f.db.check().unwrap();f.shutdown();
 }
+
+#[test]
+fn actual_remote_snapshot_multiple_requests_and_conflict_acl(){
+    let mut f=Fixture::new();
+    let mut writer=f.client("writer",WRITE);
+    assert_eq!(writer.begin_snapshot().unwrap(),server::OK);
+    let mut rows=vec![];
+    assert_eq!(writer.snapshot_query("SELECT word FROM public_data WHERE id=1",&[],100,8192,|e|{if e.kind==remote_sql::ROW{rows.push(e.values);}Ok(true)}).unwrap(),server::OK);
+    assert_eq!(rows,vec![vec![Value::Text("row1".into())]]);
+    // No lock over network think time; an unrelated table may commit.
+    f.db.sql("UPDATE private_data SET word='independent' WHERE id=1", |_|Ok(())).unwrap();
+    assert_eq!(writer.snapshot_commit("UPDATE public_data SET word=? WHERE id=1; SELECT word FROM public_data WHERE id=1",&[Value::Text("remote snapshot".into())],100,8192,|_|Ok(true)).unwrap(),server::OK);
+    assert_eq!(f.db.get("public_data",1).unwrap().unwrap().values[0],Value::Text("remote snapshot".into()));
+    assert_eq!(writer.begin_snapshot().unwrap(),server::OK);
+    f.db.sql("INSERT INTO public_data VALUES(999,'phantom',1,x'00')", |_|Ok(())).unwrap();
+    let mut rows=vec![];
+    assert_eq!(writer.snapshot_query("SELECT COUNT(*) FROM public_data WHERE n=1",&[],100,8192,|e|{if e.kind==remote_sql::ROW{rows.push(e.values);}Ok(true)}).unwrap(),server::OK);
+    assert_eq!(rows,vec![vec![Value::Unsigned(1)]]);
+    let mut seen=0;
+    assert_eq!(writer.snapshot_commit("UPDATE public_data SET word='stale' WHERE id=1",&[],100,8192,|_|{seen+=1;Ok(true)}).unwrap(),remote_sql::SNAPSHOT_CONFLICT);
+    assert_eq!(seen,0);assert_eq!(f.db.get("public_data",1).unwrap().unwrap().values[0],Value::Text("remote snapshot".into()));
+    assert_eq!(writer.begin_snapshot().unwrap(),server::OK);
+    assert!(writer.execute("DELETE FROM public_data WHERE id=1",&[],100,8192,|_|Ok(true)).is_err());
+    assert_eq!(writer.rollback_snapshot().unwrap(),server::OK);
+    assert_eq!(writer.begin_snapshot().unwrap(),server::OK);
+    let mut seen=0;
+    assert_eq!(writer.snapshot_query("SELECT public_data.word,private_data.word FROM public_data JOIN private_data ON public_data.id=private_data.id",&[],100,8192,|_|{seen+=1;Ok(true)}).unwrap(),server::DENIED);
+    assert_eq!(seen,0);
+    assert_eq!(writer.begin_snapshot().unwrap(),server::OK);
+    assert_eq!(writer.snapshot_commit("UPDATE private_data SET word='denied' WHERE id=1",&[],100,8192,|_|{seen+=1;Ok(true)}).unwrap(),server::DENIED);
+    assert_eq!(seen,0);
+    assert_eq!(writer.quit().unwrap().status,server::OK);drop(writer);
+    let mut reader=f.client("reader",READ);
+    assert_eq!(reader.begin_snapshot().unwrap(),server::OK);
+    assert_eq!(reader.snapshot_commit("DELETE FROM public_data WHERE id=1",&[],100,8192,|_|Ok(true)).unwrap(),server::DENIED);
+    assert!(f.db.get("public_data",1).unwrap().is_some());
+    assert_eq!(reader.begin_snapshot().unwrap(),server::OK);
+    drop(reader); // disconnect discards snapshot, no writer transaction outstanding.
+    f.shutdown();
+}

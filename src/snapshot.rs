@@ -5,7 +5,7 @@
 use crate::{Db,Error,Meta,Result,Stats,Tx,MAX_VALUE,VERSION};
 use crate::relational::{self,RelDb,RelTx,Row,TableInfo,Value};
 use crate::rollback_anchor::RollbackAnchor;
-use std::{cell::Cell,sync::{Arc,Mutex}};
+use std::{cell::Cell,collections::BTreeSet,sync::{Arc,Mutex}};
 
 const BATCH_ROWS:usize=256;
 const BATCH_BYTES:usize=MAX_VALUE;
@@ -138,7 +138,79 @@ impl RawSnapshot{
 pub struct SharedRelDb{owner:Arc<Mutex<RelDb>>,points:Arc<mvcc_points::PointAdmission>}
 #[derive(Clone)]
 pub struct RelSnapshot{owner:Arc<Mutex<RelDb>>,m:Meta,logical_count:u64}
+/// Conservative table-granularity optimistic SQL transaction. SELECTs and
+/// supported EXPLAIN/analytics/joins/sort read the same immutable committed
+/// snapshot. Every parsed table and FK dependency is automatically tracked.
+pub struct SqlSnapshotTx{snapshot:RelSnapshot,observed:BTreeSet<String>,failed:bool}
+const SQL_SNAPSHOT_TABLES:usize=256;
+fn track_sql_table(names:&mut BTreeSet<String>,name:&str)->Result<()>{
+    if !names.contains(name)&&names.len()>=SQL_SNAPSHOT_TABLES{return Err(Error::Invalid("SQL snapshot dependency table bound"));}
+    names.insert(name.to_owned());Ok(())
+}
+impl SqlSnapshotTx{
+    pub fn generation(&self)->u64{self.snapshot.generation()}
+    /// No DDL or DML allowed in a snapshot read. Forward-only callback;
+    /// result is complete only if this call succeeds.
+    pub fn query(&mut self,sql:&str,params:&[Value],control:&mut crate::sql::QueryControl,
+        visit:impl FnMut(crate::sql::Event)->Result<()>
+    )->Result<()>{
+        self.query_authorized(sql,params,control,|_,_,_|Ok(()),visit)
+    }
+    pub(crate) fn query_authorized(&mut self,sql:&str,params:&[Value],control:&mut crate::sql::QueryControl,
+        mut authorize:impl FnMut(&str,u64,bool)->Result<()>,visit:impl FnMut(crate::sql::Event)->Result<()>
+    )->Result<()>{
+        if self.failed{return Err(Error::Invalid("failed SQL snapshot transaction"));}
+        let snapshot=&self.snapshot;let names=&mut self.observed;
+        let result=locked(&snapshot.owner,|db|{
+            valid_snapshot(&db.db,snapshot.m)?;
+            let mut tx=db.snapshot_read_transaction(snapshot.m)?;
+            let result=crate::sql::snapshot_query(&mut tx,sql,params,control,|name,id,write|{authorize(name,id,write)?;track_sql_table(names,name)},visit);
+            tx.rollback();result
+        });
+        if result.is_err(){self.failed=true;}result
+    }
+    /// Commit one explicit prepared DML/read batch only if every observed
+    /// table's exact catalog descriptor (including row/index roots, IDs,
+    /// schema and constraints) still matches the captured snapshot.
+    /// Unrelated table writes can commit independently. False means conflict
+    /// with no events/changes; do not automatically replay application logic.
+    pub fn commit_batch(self,sql:&str,params:&[Value],control:&mut crate::sql::QueryControl,
+        visit:impl FnMut(crate::sql::Event)->Result<()>
+    )->Result<bool>{self.commit_batch_authorized(sql,params,control,|_,_,_|Ok(()),visit)}
+    pub(crate) fn commit_batch_authorized(mut self,sql:&str,params:&[Value],control:&mut crate::sql::QueryControl,
+        mut authorize:impl FnMut(&str,u64,bool)->Result<()>,visit:impl FnMut(crate::sql::Event)->Result<()>
+    )->Result<bool>{
+        if self.failed{return Err(Error::Invalid("failed SQL snapshot transaction"));}
+        let snapshot=&self.snapshot;let names=&mut self.observed;
+        locked(&snapshot.owner,|db|{
+            valid_snapshot(&db.db,snapshot.m)?;
+            {
+                let mut tx=db.snapshot_read_transaction(snapshot.m)?;
+                let result=crate::sql::snapshot_batch_dependencies(&mut tx,sql,params,control,|name,id,write|{authorize(name,id,write)?;track_sql_table(names,name)});
+                tx.rollback();result?;
+            }
+            // Descriptor comparisons happen before any event/write; actual
+            // COW roots are included, so predicates/phantoms cannot bypass it.
+            let current=db.db.m;
+            for name in names.iter(){
+                control.check()?;
+                let old=relational::lookup(&mut db.db,snapshot.m,name)?;
+                match relational::lookup(&mut db.db,current,name){
+                    Ok(now) if now==old=>(),
+                    Ok(_)|Err(Error::NotFound)=>return Ok(false),
+                    Err(e)=>return Err(e)
+                }
+            }
+            crate::sql::execute_remote_batch(db,sql,params,control,|name,id,write|{
+                if names.contains(name){authorize(name,id,write)}else{Err(Error::Corrupt("SQL snapshot untracked dependency"))}
+            },visit)?;
+            Ok(true)
+        })
+    }
+    pub fn rollback(self){}
+}
 impl SharedRelDb{
+    pub fn begin_sql_snapshot(&self)->Result<SqlSnapshotTx>{Ok(SqlSnapshotTx{snapshot:self.snapshot()?,observed:BTreeSet::new(),failed:false})}
     pub fn new(db:RelDb)->Result<Self>{Self::new_with_point_budget(db,PointOwnerLimits::default())}
     pub fn new_with_point_budget(db:RelDb,limits:PointOwnerLimits)->Result<Self>{healthy(&db.db)?;Ok(Self{owner:Arc::new(Mutex::new(db)),points:Arc::new(mvcc_points::PointAdmission::new(limits)?)})}
     /// Internal managed cutover is serialized with all readers/writers.

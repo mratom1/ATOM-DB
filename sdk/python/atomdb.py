@@ -220,6 +220,40 @@ class RemoteDatabase(_Handle):
     def each(self,sql,params,on_row,*,max_rows=1000,max_bytes=4*1024*1024):
         self._sql(sql,params,on_row,self.lib.atomdb_remote_query,(BASE_MASK,max_rows,max_bytes),remote=True)
 
+    def _snapshot_symbol(self,name,query=False):
+        try:
+            cap=self.lib.atomdb_remote_snapshot_capability
+            cap.restype=c.c_uint32
+            if cap()!=1:raise AtomError("native library lacks remote snapshot capability")
+            fn=getattr(self.lib,"atomdb_remote_snapshot_"+name)
+        except AttributeError as e:raise AtomError("native library lacks remote snapshot capability") from e
+        fn.argtypes=self.lib.atomdb_remote_sql.argtypes if query else [c.c_uint64]
+        fn.restype=c.c_int32
+        return fn
+    def _snapshot_control(self,name):
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            self._check(self._snapshot_symbol(name)(self.handle))
+        finally:self._mutex.release()
+    def begin_snapshot(self):
+        """Capture a connection-scoped read snapshot. No writer lock is retained."""
+        self._snapshot_control("begin")
+    def rollback_snapshot(self):
+        self._snapshot_control("rollback")
+    def snapshot_each(self,sql,params,on_row,*,max_rows=1000,max_bytes=4*1024*1024):
+        self._sql(sql,params,on_row,self._snapshot_symbol("query",True),(BASE_MASK,max_rows,max_bytes),remote=True)
+    def snapshot_commit(self,sql,params=(),on_row=None,*,max_rows=1000,max_bytes=4*1024*1024):
+        """Execute one final atomic batch if observed tables are unchanged.
+        Returns False ONLY for a definitive conflict, never for uncertain I/O."""
+        try:
+            self._sql(sql,params,on_row,self._snapshot_symbol("commit",True),(BASE_MASK,max_rows,max_bytes),remote=True)
+            return True
+        except AtomError as e:
+            if e.status==14:return False
+            raise
+
+
 def connect(path,*,library=None,**options):
     return Database(library,path,**options)
 def connect_remote(address,hostname,ca_file,username,password,*,library=None,**options):

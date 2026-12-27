@@ -57,13 +57,43 @@ mod platform{
             s.term,s.checkpoint.sequence,s.voted_for.map(|id|text_hex(&id)).unwrap_or_else(||"none".into()),s.last.term,s.last.index,s.committed.term,s.committed.index,n.replicated_log_enabled()?);Ok(())
     }
     #[cfg(feature="server-pq")]
+    fn client(a:&[String])->Result<()>{
+        use atomdb::server::{QuorumRawClient,ConditionalWrite};
+        let expected=match arg(a,1)?{"quorum-status"=>10,"quorum-get"=>12,"quorum-write"|"quorum-resolve"=>13,_=>return Err(invalid("unknown quorum client command"))};
+        if a.len()!=expected{return Err(invalid("quorum client ADDR HOST CA LEAF_PIN CLUSTER_ID USER PASSWORD_FILE PRIVATE_DER [KEY EXPECTED_FILE_OR_ABSENT | PREDECESSOR NONCE BATCH_FILE]"));}
+        let mut c=QuorumRawClient::connect(arg(a,2)?.parse().map_err(|_|invalid("invalid quorum client address"))?,arg(a,3)?,arg(a,4)?,hex(arg(a,5)?)?,hex(arg(a,6)?)?,arg(a,7)?,
+            &Zeroizing::new(read(arg(a,8)?,1024,true)?),&signer(arg(a,9)?)?,std::time::Duration::from_secs(30))?;
+        let fmt=|p:LogPosition|format!("{}:{}:{}",p.term,p.index,text_hex(&p.digest));
+        match a[1].as_str(){
+            "quorum-status"=>{let s=c.status()?;println!("quorum_status term={} node={} leader={} ready={} native_healthy={} committed={} native_applied={}",s.term,text_hex(&s.node),s.known_leader.map(|x|text_hex(&x)).unwrap_or_else(||"none".into()),s.ready,s.native_healthy,fmt(s.committed),s.native_applied_index);}
+            "quorum-get"=>{let r=c.get_local(number(arg(a,10)?)?)?;
+                let matches=if arg(a,11)?=="absent"{r.value.is_none()}else{r.value.as_ref().map(|v|v.as_slice())==Some(Zeroizing::new(read(arg(a,11)?,e::MAX_LOG_PAYLOAD,false)?).as_slice())};
+                if !matches{return Err(invalid("quorum local value differs from expectation"));}
+                println!("quorum_local_read=true committed={}",fmt(r.position));
+            }
+            "quorum-write"|"quorum-resolve"=>{
+                let pos=log(arg(a,10)?)?;let nonce=hex(arg(a,11)?)?;let body=Zeroizing::new(read(arg(a,12)?,e::MAX_LOG_PAYLOAD,false)?);
+                let r=if a[1]=="quorum-write"{c.write(pos,nonce,&body)?}else{c.resolve(pos,nonce,&body)?};
+                match r{
+                    ConditionalWrite::CommittedApplied(p)=>println!("quorum_write=committed_applied position={}",fmt(p)),
+                    ConditionalWrite::CommittedPendingApply(p)=>println!("quorum_write=committed_pending_apply position={}",fmt(p)),
+                    ConditionalWrite::Conflict=>println!("quorum_write=conflict"),
+                    ConditionalWrite::Pending=>println!("quorum_write=pending"),
+                    ConditionalWrite::NotReady=>println!("quorum_write=not_ready"),
+                }
+            }
+            _=>unreachable!()
+        }
+        c.quit()?;Ok(())
+    }
+    #[cfg(feature="server-pq")]
     fn peers(a:&[String],map_index:usize,pin_index:usize)->Result<atomdb::server::ElectionPeerMap>{
         atomdb::server::ElectionPeerMap::verify(membership(a)?,&read(arg(a,map_index)?,32768,false)?,hex(arg(a,pin_index)?)?)
     }
     #[cfg(feature="server-pq")]
     fn serve(a:&[String])->Result<()>{
         use std::{io::{BufRead,self},sync::{Arc,atomic::{AtomicBool,Ordering}},thread,time::Duration};
-        let raw=matches!(a[1].as_str(),"node-serve-raw"|"node-serve-raw-auto");let automatic=matches!(a[1].as_str(),"node-serve-auto"|"node-serve-raw-auto");let expected=if raw{22}else{19};
+        let client=a[1]=="node-serve-raw-auto-client";let raw=client||matches!(a[1].as_str(),"node-serve-raw"|"node-serve-raw-auto");let automatic=client||matches!(a[1].as_str(),"node-serve-auto"|"node-serve-raw-auto");let expected=if client{25}else if raw{22}else{19};
         if a.len()!=expected&&a.len()!=expected+1{return Err(invalid("node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS; node-serve-raw additionally DB PASSWORD_FILE KEY_FILE_OR_NONE; optional --allow-remote"));}
         let allow=a.get(expected).is_some_and(|v|v=="--allow-remote");
         if a.len()==expected+1&&!allow{return Err(invalid("unknown election listener option"));}
@@ -77,9 +107,16 @@ mod platform{
         let control=network.control();let addr=network.local_addr()?;
         let stop=Arc::new(AtomicBool::new(false));let flag=stop.clone();
         let auto=if automatic{Some(Arc::new(atomdb::server::AutoElection::new(control.clone(),atomdb::server::AutoConfig::default())?))}else{None};
+        let client_listener=if client{
+            let options=atomdb::server::Options{allow_remote:allow,require_owner_keys:true,max_value_bytes:e::MAX_LOG_PAYLOAD+128,io_timeout:Duration::from_secs(30),..Default::default()};
+            Some(atomdb::server::Server::bind_quorum_raw(arg(a,22)?.parse().map_err(|_|invalid("invalid quorum client listen address"))?,
+                auto.as_ref().unwrap().clone(),atomdb::server::Users::load(arg(a,23)?)?,arg(a,14)?,arg(a,15)?,arg(a,24)?,options)?)
+        }else{None};
+        let client_addr=client_listener.as_ref().map(|server|server.local_addr()).transpose()?;
+        let client_worker=client_listener.map(|server|{let flag=stop.clone();thread::spawn(move||server.serve(flag))});
         let auto_worker=auto.as_ref().map(|auto|{let auto=auto.clone();let flag=stop.clone();thread::spawn(move||auto.run(flag))});
         let worker=thread::spawn(move||network.serve(flag));
-        println!("election_listener_ready=true addr={addr}");io::stdout().flush()?;
+        println!("election_listener_ready=true addr={addr}");if let Some(addr)=client_addr{println!("quorum_client_ready=true addr={addr}");}io::stdout().flush()?;
         let result=(||->Result<()>{
             let mut stdin=io::stdin().lock();let mut line=Vec::new();
             loop{
@@ -88,7 +125,7 @@ mod platform{
                 if n>8192||line.last()!=Some(&b'\n'){return Err(invalid("bounded election control line"));}
                 line.pop();if line.last()==Some(&b'\r'){line.pop();}
                 let cmd=std::str::from_utf8(&line).map_err(|_|invalid("election control UTF8"))?;
-                if worker.is_finished()||auto_worker.as_ref().is_some_and(|w|w.is_finished()){return Err(invalid("election network/automatic worker stopped"));}
+                if worker.is_finished()||auto_worker.as_ref().is_some_and(|w|w.is_finished())||client_worker.as_ref().is_some_and(|w|w.is_finished()){return Err(invalid("election network/automatic worker stopped"));}
                 if cmd=="stop"{break;}
                 if cmd=="status"{
                     let (state,native)=control.state_with_native()?;
@@ -176,7 +213,8 @@ mod platform{
         })();
         stop.store(true,Ordering::Release);let joined=worker.join().map_err(|_|Error::Poisoned)?;
         let automatic=if let Some(w)=auto_worker{w.join().map_err(|_|Error::Poisoned)?}else{Ok(())};
-        result?;joined?;automatic
+        let client_result=if let Some(w)=client_worker{w.join().map_err(|_|Error::Poisoned)?}else{Ok(())};
+        result?;joined?;automatic?;client_result
     }
     pub fn run(a:&[String])->Result<()>{
         match arg(a,1)?{
@@ -266,7 +304,11 @@ mod platform{
                 write_out(&output[0],&n.state()?.checkpoint.to_bytes())?;report(&n)?;
             }
             #[cfg(feature="server-pq")]
-            "node-serve"|"node-serve-raw"|"node-serve-auto"|"node-serve-raw-auto"=>serve(a)?,
+            "node-serve"|"node-serve-raw"|"node-serve-auto"|"node-serve-raw-auto"|"node-serve-raw-auto-client"=>serve(a)?,
+            #[cfg(feature="server-pq")]
+            "quorum-client-identity"=>{if a.len()!=3{return Err(invalid("quorum-client-identity MEMBERSHIP_PIN"));}println!("{}",text_hex(&atomdb::server::cluster_identity(hex(arg(a,2)?)?)));},
+            #[cfg(feature="server-pq")]
+            "quorum-status"|"quorum-get"|"quorum-write"|"quorum-resolve"=>client(a)?,
             #[cfg(feature="server-pq")]
             "network-request"=>{
                 if a.len()!=13{return Err(invalid("network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS"));}
@@ -290,7 +332,7 @@ mod platform{
                 let m=membership(a)?;let r=e::verify_certificate(&m,&read(arg(a,7)?,e::MAX_CERTIFICATE_BYTES,false)?)?;
                 println!("historical_election_certificate=true term={} candidate={} request_digest={}",r.term,text_hex(&r.candidate),text_hex(&r.request_digest()));
             }
-            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\nnode-log-enable COMMON OLD_FLOOR NEW_FLOOR (empty genesis only; no native DB apply)\nnode-log-check COMMON OLD_FLOOR INDEX EXPECTED_FILE\nnode-raw-create COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE PAGE_SIZE\nnode-raw-apply COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE MAX_ENTRIES\nnode-raw-check COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE KEY EXPECTED_FILE_OR_ABSENT\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nserver-pq only: node-serve-raw same arguments plus DB PASSWORD_FILE KEY_FILE_OR_NONE before optional --allow-remote. Add -auto to opt into supervised automatic election/contact.\nTrusted stdin: status, auto-status, auto-replicate<TAB>PAYLOAD_FILE, native-check<TAB>KEY<TAB>EXPECTED_FILE_OR_ABSENT, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, replicate<TAB>CERT_FILE<TAB>PAYLOAD_FILE, replicate-resume<TAB>INDEX, resolve-inherited<TAB>CERT_FILE, heartbeat<TAB>CERT_FILE<TAB>SEQUENCE, heartbeat-status, catchup<TAB>PEER_HEX<TAB>START_INDEX<TAB>MAX_COUNT, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
+            "--help"|"help"=>println!("ATOM DB durable election control (Unix; no writable promotion).\nkey-public PRIVATE_DER NEW_PUBLIC\nmembership-sign OWNER_DER CLUSTER_HEX EPOCH NEW_MEMBERSHIP NODE_HEX NODE_PUBLIC ...\nCOMMON = MEMBERSHIP OWNER_PUBLIC CLUSTER_HEX EPOCH PIN_HEX NODE_HEX NODE_DER STATE_KEY STATE_DIR\nnode-init COMMON LAST_TERM:INDEX:DIGEST COMMITTED_TERM:INDEX:DIGEST NEW_FLOOR\nnode-start COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-resume COMMON OLD_FLOOR NEW_REQUEST NEW_VOTE NEW_FLOOR\nnode-vote COMMON OLD_FLOOR REQUEST NEW_VOTE NEW_FLOOR\nnode-inspect COMMON OLD_FLOOR NEW_FLOOR\nnode-log-enable COMMON OLD_FLOOR NEW_FLOOR (empty genesis only; no native DB apply)\nnode-log-check COMMON OLD_FLOOR INDEX EXPECTED_FILE\nnode-raw-create COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE PAGE_SIZE\nnode-raw-apply COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE MAX_ENTRIES\nnode-raw-check COMMON OLD_FLOOR DB PASSWORD_FILE KEY_FILE_OR_NONE KEY EXPECTED_FILE_OR_ABSENT\ncertificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN REQUEST NEW_CERTIFICATE VOTE ...\nverify-certificate MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN CERTIFICATE\nserver-pq only: node-serve COMMON OLD_FLOOR ENDPOINTS ENDPOINTS_PIN TLS_CERT TLS_KEY FLOOR_DIR TIMEOUT_MS MAX_CONNECTIONS [--allow-remote]\nserver-pq only: node-serve-raw same arguments plus DB PASSWORD_FILE KEY_FILE_OR_NONE before optional --allow-remote. Add -auto to opt into supervised automatic election/contact. node-serve-raw-auto-client adds CLIENT_ADDR AUTH3_USERS AUDIT_FILE before optional --allow-remote. Separate strict-PQ native quorum listener. quorum-client-identity MEMBERSHIP_PIN; quorum-status/quorum-get/quorum-write/quorum-resolve ADDR HOST CA LEAF_PIN CLUSTER_ID USER PASSWORD_FILE PRIVATE_DER [KEY EXPECTED_FILE_OR_ABSENT | PREDECESSOR NONCE BATCH_FILE]. Persist the exact predecessor, nonce, and raw batch before sending a write; resolve original token after uncertain outcome, never automatically rebase.\nTrusted stdin: status, auto-status, auto-replicate<TAB>PAYLOAD_FILE, native-check<TAB>KEY<TAB>EXPECTED_FILE_OR_ABSENT, campaign<TAB>NEW_CERTIFICATE, resume<TAB>NEW_CERTIFICATE, replicate<TAB>CERT_FILE<TAB>PAYLOAD_FILE, replicate-resume<TAB>INDEX, resolve-inherited<TAB>CERT_FILE, heartbeat<TAB>CERT_FILE<TAB>SEQUENCE, heartbeat-status, catchup<TAB>PEER_HEX<TAB>START_INDEX<TAB>MAX_COUNT, stop.\nserver-pq only: network-request MEMBERSHIP OWNER_PUBLIC CLUSTER EPOCH PIN ENDPOINTS ENDPOINTS_PIN NODE_HEX REQUEST NEW_VOTE TIMEOUT_MS\nRetain latest floor independently. Certificate is historical evidence, not write authorization."),
             _=>return Err(invalid("unknown election command"))
         }
         Ok(())

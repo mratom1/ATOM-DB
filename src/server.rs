@@ -427,7 +427,9 @@ impl Monitor{
     pub fn active(&self)->usize{self.active.load(Ordering::Acquire)}
     pub fn rejected(&self)->usize{self.rejected.load(Ordering::Acquire)}
 }
-enum Backend{Raw(SharedDb),Relational(SharedRelDb)}
+enum Backend{Raw(SharedDb),Relational(SharedRelDb),
+    #[cfg(all(unix,feature="server-pq"))] QuorumRaw(Arc<AutoElection>),
+}
 /// Auth snapshots are cheap Arc clones. Admission locks guard one complete
 /// operation (including durable commit and response); never hold them while
 /// waiting for a new network request or while computing an auth challenge.
@@ -553,7 +555,8 @@ impl Server{
         if users.users.is_empty(){return Err(Error::Invalid("no configured users"));}
         users.validate_key_store(options.require_owner_keys)?;
         if let Some(id)=users.db_identity{
-            let actual=match &db{Backend::Raw(db)=>db.capture_rollback_anchor()?.identity(),Backend::Relational(db)=>db.capture_rollback_anchor()?.identity()};
+            let actual=match &db{Backend::Raw(db)=>db.capture_rollback_anchor()?.identity(),Backend::Relational(db)=>db.capture_rollback_anchor()?.identity(),
+                #[cfg(all(unix,feature="server-pq"))] Backend::QuorumRaw(auto)=>auto.client_identity()};
             if id!=actual{return Err(Error::Invalid("auth store pinned to a different database"));}
         }
         let listener=TcpListener::bind(addr)?;listener.set_nonblocking(true)?;
@@ -729,6 +732,7 @@ impl State{
         drop(auth_permit);drop(auth_users);
         #[cfg(all(unix,feature="server-pq"))]
         let mut transfer=None;
+        let mut snapshot:Option<(crate::snapshot::SqlSnapshotTx,Instant)>=None;
         loop{
             if stop.load(Ordering::Acquire){break;}
             stream.sock.reset();
@@ -749,6 +753,7 @@ impl State{
                 #[cfg(all(unix,feature="server-pq"))]
                 {
                     if replica_pull::is_command(cmd){
+                        if snapshot.take().is_some(){stream.sock.reset();reply(&mut stream,INVALID,&[])?;continue;}
                         self.pull_command(db,&role,peer,&name,&b,&mut stream,&mut transfer)?;
                         continue;
                     }
@@ -758,10 +763,27 @@ impl State{
                 if cmd==QUIT&&b.len()==1{
                     self.audit.log(peer,&name,"quit","ok")?;stream.sock.reset();reply(&mut stream,OK,&[])?;break;
                 }
-                if !matches!(cmd,remote_sql::SQL_COMMAND|remote_sql::SQL_BATCH_COMMAND){
-                    self.audit.log(peer,&name,"sql","invalid_command")?;stream.sock.reset();reply(&mut stream,INVALID,&[])?;continue;
+                if cmd==remote_sql::SNAPSHOT_BEGIN&&b.len()==1{
+                    if snapshot.is_some(){snapshot=None;stream.sock.reset();reply(&mut stream,INVALID,&[])?;continue;}
+                    snapshot=Some((db.begin_sql_snapshot()?,Instant::now()+Duration::from_secs(60)));
+                    self.audit.log(peer,&name,"sql_snapshot_begin","ok")?;stream.sock.reset();reply(&mut stream,OK,&[])?;continue;
                 }
-                self.relational_query(db,&role,peer,&name,&b,&mut stream)?;
+                if cmd==remote_sql::SNAPSHOT_ROLLBACK&&b.len()==1{
+                    let active=snapshot.take().is_some();self.audit.log(peer,&name,"sql_snapshot_rollback",if active{"ok"}else{"invalid"})?;
+                    stream.sock.reset();reply(&mut stream,if active{OK}else{INVALID},&[])?;continue;
+                }
+                if !matches!(cmd,remote_sql::SQL_COMMAND|remote_sql::SQL_BATCH_COMMAND|remote_sql::SNAPSHOT_QUERY|remote_sql::SNAPSHOT_COMMIT){
+                    snapshot=None;self.audit.log(peer,&name,"sql","invalid_command")?;stream.sock.reset();reply(&mut stream,INVALID,&[])?;continue;
+                }
+                let snapshot_command=matches!(cmd,remote_sql::SNAPSHOT_QUERY|remote_sql::SNAPSHOT_COMMIT);
+                if snapshot_command!=snapshot.is_some(){snapshot=None;stream.sock.reset();reply(&mut stream,INVALID,&[])?;continue;}
+                self.relational_query(db,&role,peer,&name,&b,&mut stream,&mut snapshot)?;
+                continue;
+            }
+            #[cfg(all(unix,feature="server-pq"))]
+            if let Backend::QuorumRaw(auto)=&self.db{
+                if cmd==QUIT&&b.len()==1{self.audit.log(peer,&name,"quit","ok")?;stream.sock.reset();reply(&mut stream,OK,&[])?;break;}
+                self.quorum_command(auto,&role,peer,&name,&b,&mut stream)?;
                 continue;
             }
             let Backend::Raw(db)=&self.db else{unreachable!()};
@@ -795,13 +817,15 @@ impl State{
         }
         stream.conn.send_close_notify();let _=stream.flush();Ok(())
     }
-    fn relational_query(&self,db:&SharedRelDb,principal:&Principal,peer:IpAddr,name:&str,frame:&[u8],stream:&mut StreamOwned<ServerConnection,DeadlineSocket>)->Result<()>{
+    fn relational_query(&self,db:&SharedRelDb,principal:&Principal,peer:IpAddr,name:&str,frame:&[u8],stream:&mut StreamOwned<ServerConnection,DeadlineSocket>,snapshot:&mut Option<(crate::snapshot::SqlSnapshotTx,Instant)>)->Result<()>{
         let query=match remote_sql::decode_query(frame,self.options.max_value_bytes+9){
             Ok(q) if q.rows<=self.options.max_query_rows&&q.bytes<=self.options.max_query_bytes=>q,
-            _=>{self.audit.log(peer,name,"sql","invalid")?;stream.sock.reset();reply(stream,INVALID,&[])?;return Ok(());}
+            _=>{snapshot.take();self.audit.log(peer,name,"sql","invalid")?;stream.sock.reset();reply(stream,INVALID,&[])?;return Ok(());}
         };
-        let deadline=Instant::now()+self.options.query_timeout;
-        let mut control=crate::sql::QueryControl::new(Some(self.options.query_timeout),Some(self.options.max_query_work),None)?;
+        let now=Instant::now();
+        let deadline=if let Some((_,expiry))=snapshot.as_ref(){(now+self.options.query_timeout).min(*expiry)}else{now+self.options.query_timeout};
+        if deadline<=now{snapshot.take();self.audit.log(peer,name,"sql_snapshot","expired")?;stream.sock.reset();reply(stream,remote_sql::LIMIT_REPLY,&[])?;return Ok(());}
+        let mut control=crate::sql::QueryControl::new(Some(deadline.duration_since(now)),Some(self.options.max_query_work),None)?;
         let mut rows=0u32;let mut total=0u32;
         let authorize=|_:&str,id,write|{
             if principal.role!=Role::Admin&&(!principal.ids.contains(&id)||write&&principal.role!=Role::Writer){
@@ -825,16 +849,24 @@ impl State{
             stream.sock.reset();reply(stream,remote_sql::EVENT_REPLY,&body)?;
             Ok(())
         };
-        let result=if frame[0]==remote_sql::SQL_BATCH_COMMAND{db.batch_authorized(&query.sql,&query.params,&mut control,authorize,&mut visit)}else{db.prepared_authorized(&query.sql,&query.params,&mut control,authorize,&mut visit)};
+        let result=match frame[0]{
+            remote_sql::SQL_BATCH_COMMAND=>db.batch_authorized(&query.sql,&query.params,&mut control,authorize,&mut visit),
+            remote_sql::SNAPSHOT_QUERY=>snapshot.as_mut().ok_or(Error::Invalid("snapshot missing"))?.0.query_authorized(&query.sql,&query.params,&mut control,authorize,&mut visit),
+            remote_sql::SNAPSHOT_COMMIT=>snapshot.take().ok_or(Error::Invalid("snapshot missing"))?.0.commit_batch_authorized(&query.sql,&query.params,&mut control,authorize,&mut visit)
+                .and_then(|committed|if committed{Ok(())}else{Err(Error::Invalid("SQL snapshot conflict"))}),
+            _=>db.prepared_authorized(&query.sql,&query.params,&mut control,authorize,&mut visit)
+        };
+        if result.is_err(){snapshot.take();}
         let status=match result{
             Ok(())=>OK,
+            Err(Error::Invalid("SQL snapshot conflict"))=>remote_sql::SNAPSHOT_CONFLICT,
             Err(Error::Invalid("remote table access denied"|"remote SQL statement denied"))=>DENIED,
             Err(Error::Invalid("remote result budget exceeded"|"query work budget exceeded"|"query deadline exceeded"|"query cancelled"))=>remote_sql::LIMIT_REPLY,
             Err(Error::Invalid(_))=>INVALID,
             Err(Error::Io(e))=>{let _=self.audit.log(peer,name,"sql","connection_or_io_error");return Err(e.into());},
             Err(_)=>SERVER_ERROR,
         };
-        let label=match status{OK=>"ok",DENIED=>"denied",INVALID=>"invalid",remote_sql::LIMIT_REPLY=>"result_limit",_=>"error"};
+        let label=match status{OK=>"ok",DENIED=>"denied",INVALID=>"invalid",remote_sql::LIMIT_REPLY=>"result_limit",remote_sql::SNAPSHOT_CONFLICT=>"snapshot_conflict",_=>"error"};
         self.audit.log(peer,name,"sql",label)?;
         stream.sock.reset();reply(stream,status,&[])?;
         Ok(())
@@ -954,14 +986,14 @@ impl Client{
 
 /// Verified TLS relational client for bounded typed single-statement SQL.
 /// Prior emitted events provisional until final OK.
-pub struct RelClient{client:Client,closed:bool}
+pub struct RelClient{client:Client,closed:bool,snapshot_active:bool}
 impl RelClient{
     pub fn connect(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration)->Result<Self>{
-        Ok(Self{client:Client::connect_for(addr,hostname,ca.as_ref(),timeout,REL_ALPN,false)?,closed:false})
+        Ok(Self{client:Client::connect_for(addr,hostname,ca.as_ref(),timeout,REL_ALPN,false)?,closed:false,snapshot_active:false})
     }
     #[cfg(feature="server-pq")]
     pub fn connect_with_pq_cert(addr:SocketAddr,hostname:&str,ca:impl AsRef<Path>,timeout:Duration)->Result<Self>{
-        Ok(Self{client:Client::connect_for(addr,hostname,ca.as_ref(),timeout,REL_ALPN,true)?,closed:false})
+        Ok(Self{client:Client::connect_for(addr,hostname,ca.as_ref(),timeout,REL_ALPN,true)?,closed:false,snapshot_active:false})
     }
     pub fn authenticate(&mut self,name:&str,password:&[u8])->Result<Reply>{
         if self.closed{return Err(Error::Invalid("relational client closed"));}
@@ -976,16 +1008,37 @@ impl RelClient{
     /// For mutation transport cancellation cannot guarantee rollback if
     /// commit already happened; never blindly retry uncertain operations.
     pub fn execute(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
-        self.execute_impl(sql,params,rows,bytes,false,visit)
+        self.execute_impl(sql,params,rows,bytes,remote_sql::SQL_COMMAND,visit)
     }
     /// Execute a bounded batch as one atomic transaction. No cross-request
     /// locks. All callback events remain provisional until status OK.
     pub fn execute_batch(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
-        self.execute_impl(sql,params,rows,bytes,true,visit)
+        self.execute_impl(sql,params,rows,bytes,remote_sql::SQL_BATCH_COMMAND,visit)
     }
-    fn execute_impl(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,batch:bool,mut visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
+    /// Capture one connection-scoped server snapshot. No physical writer lock
+    /// is retained between calls. The server drops it on expiry or revoke.
+    pub fn begin_snapshot(&mut self)->Result<u8>{
+        if self.closed||self.snapshot_active{return Err(Error::Invalid("client unavailable or snapshot already active"));}
+        let r=match self.client.request(&[remote_sql::SNAPSHOT_BEGIN]){Ok(r)=>r,Err(e)=>{self.close_transport();return Err(e);}};
+        if !r.data.is_empty(){self.close_transport();return Err(Error::Invalid("snapshot begin response"));}
+        self.snapshot_active=r.status==OK;Ok(r.status)
+    }
+    pub fn snapshot_query(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
+        self.execute_impl(sql,params,rows,bytes,remote_sql::SNAPSHOT_QUERY,visit)
+    }
+    pub fn snapshot_commit(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
+        self.execute_impl(sql,params,rows,bytes,remote_sql::SNAPSHOT_COMMIT,visit)
+    }
+    pub fn rollback_snapshot(&mut self)->Result<u8>{
+        if self.closed||!self.snapshot_active{return Err(Error::Invalid("no active client snapshot"));}
+        let result=self.client.request(&[remote_sql::SNAPSHOT_ROLLBACK]);self.snapshot_active=false;
+        match result{Ok(r) if r.data.is_empty()=>Ok(r.status),Ok(_)=>{self.close_transport();Err(Error::Invalid("snapshot rollback response"))},Err(e)=>{self.close_transport();Err(e)}}
+    }
+    fn execute_impl(&mut self,sql:&str,params:&[Value],rows:u32,bytes:u32,command:u8,mut visit:impl FnMut(remote_sql::RemoteEvent)->Result<bool>)->Result<u8>{
         if self.closed{return Err(Error::Invalid("relational client closed"));}
-        let request=Zeroizing::new(if batch{remote_sql::encode_batch(sql,params,rows,bytes)?}else{remote_sql::encode_query(sql,params,rows,bytes)?});
+        let snapshot_command=matches!(command,remote_sql::SNAPSHOT_QUERY|remote_sql::SNAPSHOT_COMMIT);
+        if self.snapshot_active!=snapshot_command{return Err(Error::Invalid("SQL request does not match active snapshot state"));}
+        let mut request=Zeroizing::new(remote_sql::encode_query(sql,params,rows,bytes)?);request[0]=command;
         let result=(||{
             self.client.stream.sock.reset();write_frame(&mut self.client.stream,&request)?;
             let mut received_rows=0u32;let mut received_bytes=0u32;
@@ -995,7 +1048,7 @@ impl RelClient{
                 self.client.stream.sock.reset();
                 let response=read_frame(&mut self.client.stream,MAX_VALUE+1)?.ok_or(Error::Invalid("server disconnected before SQL resolution"))?;
                 if response[0]!=remote_sql::EVENT_REPLY{
-                    if response.len()!=1||!matches!(response[0],OK|NOT_FOUND|INVALID|AUTH_REQUIRED|DENIED|RATE_LIMITED|BUSY|SERVER_ERROR|remote_sql::LIMIT_REPLY){return Err(Error::Invalid("remote SQL status payload"));}
+                    if response.len()!=1||!matches!(response[0],OK|NOT_FOUND|INVALID|AUTH_REQUIRED|DENIED|RATE_LIMITED|BUSY|SERVER_ERROR|remote_sql::LIMIT_REPLY|remote_sql::SNAPSHOT_CONFLICT){return Err(Error::Invalid("remote SQL status payload"));}
                     return Ok(response[0]);
                 }
                 let n=u32::try_from(response.len()+4).map_err(|_|Error::Invalid("remote client result budget"))?;
@@ -1009,6 +1062,7 @@ impl RelClient{
                 if !visit(event)?{return Ok(remote_sql::CLIENT_CANCELLED);}
             }
         })();
+        if snapshot_command&&(command==remote_sql::SNAPSHOT_COMMIT||!matches!(result,Ok(OK))){self.snapshot_active=false;}
         if result.is_err()||matches!(result,Ok(remote_sql::CLIENT_CANCELLED)){self.close_transport();}
         result
     }
@@ -1058,9 +1112,14 @@ mod tests{
 #[path="election_transport.rs"]
 mod election_transport;
 #[cfg(all(unix,feature="server-pq"))]
-pub use election_transport::{ElectionPeerMap,ElectionNetwork,ElectionControl,CampaignReport,ReplicationReport,NativeApplyStatus,HeartbeatHint,HeartbeatReport,ELECTION_ALPN,REPLICATED_LOG_ALPN};
+pub use election_transport::{ElectionPeerMap,ElectionNetwork,ElectionControl,CampaignReport,ReplicationReport,ConditionalWrite,NativeApplyStatus,HeartbeatHint,HeartbeatReport,ELECTION_ALPN,REPLICATED_LOG_ALPN};
 #[cfg(all(unix,feature="server-pq"))]
 #[path="election_auto.rs"]
 mod election_auto;
 #[cfg(all(unix,feature="server-pq"))]
 pub use election_auto::{AutoElection,AutoConfig,AutoStatus};
+
+#[cfg(all(unix,feature="server-pq"))]
+#[path="quorum_raw.rs"] mod quorum_raw;
+#[cfg(all(unix,feature="server-pq"))]
+pub use quorum_raw::{QuorumRawClient,QuorumStatus,QuorumRead,QUORUM_RAW_ALPN,cluster_identity};

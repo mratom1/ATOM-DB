@@ -1,0 +1,135 @@
+   Compiling libc v0.2.192
+   Compiling version_check v0.9.5
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling generic-array v0.14.7
+   Compiling subtle v2.6.1
+   Compiling cpufeatures v0.2.17
+   Compiling semver v1.0.28
+   Compiling zeroize v1.8.1
+   Compiling rustc_version v0.4.1
+   Compiling rustix v1.1.7
+   Compiling getrandom v0.3.4
+   Compiling block-buffer v0.10.4
+   Compiling inout v0.1.4
+   Compiling crc32c v0.6.8
+   Compiling linux-raw-sys v0.12.1
+   Compiling getrandom v0.2.16
+   Compiling base64ct v1.8.3
+   Compiling rand_core v0.6.4
+   Compiling bitflags v2.13.2
+   Compiling opaque-debug v0.3.1
+   Compiling crypto-common v0.1.7
+   Compiling universal-hash v0.5.1
+   Compiling digest v0.10.7
+   Compiling cipher v0.4.4
+   Compiling blake2 v0.10.6
+   Compiling chacha20 v0.9.1
+   Compiling poly1305 v0.8.0
+   Compiling aead v0.5.2
+   Compiling password-hash v0.5.0
+   Compiling fastrand v2.5.0
+   Compiling once_cell v1.21.4
+   Compiling tempfile v3.20.0
+   Compiling argon2 v0.5.3
+   Compiling chacha20poly1305 v0.10.1
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/merged-candidate)
+warning: function `crc_table` is never used
+  --> src/lib.rs:82:10
+   |
+82 | const fn crc_table() -> [u32; 256] {
+   |          ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `CRC_TABLE` is never used
+   --> src/lib.rs:101:7
+    |
+101 | const CRC_TABLE: [u32; 256] = crc_table();
+    |       ^^^^^^^^^
+
+warning: function `slicing_tables` is never used
+   --> src/lib.rs:102:10
+    |
+102 | const fn slicing_tables() -> [[u32; 256]; 8] {
+    |          ^^^^^^^^^^^^^^
+
+warning: constant `CRC_SLICES` is never used
+   --> src/lib.rs:117:7
+    |
+117 | const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
+    |       ^^^^^^^^^^
+
+warning: function `crc_update_portable` is never used
+   --> src/lib.rs:119:4
+    |
+119 | fn crc_update_portable(mut c: u32, d: &[u8]) -> u32 {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `encode_page` is never used
+   --> src/lib.rs:347:4
+    |
+347 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:411:4
+    |
+411 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 7 warnings
+    Finished `release` profile [optimized] target(s) in 1m 36s
+     Running tests/dense_mutation.rs (../packed-cli-draft/target/release/deps/dense_mutation-2b96d75398108a3e)
+
+running 1 test
+test dense_atomic_overwrites_and_rollback_after_forced_flush ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s
+
+     Running tests/packed_raw.rs (../packed-cli-draft/target/release/deps/packed_raw-f23407959b9dc2ed)
+
+running 4 tests
+test encrypted_bulk_and_mode_isolation ... ok
+test sparse_and_zero_length_bulk_boundaries ... ok
+test variable_records_large_gaps_overflow_crud_and_rollback ... ok
+test verified_non_destructive_copy ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.64s
+
+     Running tests/resource_profiles.rs (../packed-cli-draft/target/release/deps/resource_profiles-2b9c0a61bc9b6801)
+
+running 2 tests
+test fixed_file_import_verified_atomic_and_never_overwrites ... ok
+test profiles_really_bound_cache_and_switch_without_data_changes ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.30s
+
+     Running tests/sql_snapshot.rs (../packed-cli-draft/target/release/deps/sql_snapshot-71b841d3d6a15542)
+
+running 4 tests
+test foreign_key_dependencies_and_read_only_guard ... ok
+test join_dependency_and_cancelled_snapshot_are_not_replayed ... ok
+test old_predicate_snapshot_and_phantom_conflict_prevents_output ... ok
+test rich_snapshot_queries_and_disjoint_table_commit ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.61s
+
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/merged-candidate)
+    Finished `release` profile [optimized] target(s) in 48.31s
+     Running unittests src/lib.rs (../packed-cli-draft/target/release/deps/atomdb-32da3f97568692b6)
+
+running 1 test
+test accelerated_crc_matches_legacy_and_streaming ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 73 filtered out; finished in 0.00s
+
+    Finished `release` profile [optimized] target(s) in 0.06s
+     Running unittests src/lib.rs (../packed-cli-draft/target/release/deps/atomdb-32da3f97568692b6)
+
+running 2 tests
+test packed_raw::point_validation::point_and_scan_validate_identically ... ok
+test packed_raw::tests::rejects_malformed_packed_data ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 72 filtered out; finished in 0.00s
+

@@ -28,6 +28,7 @@ pub const DENIED:i32=10;
 pub const AUTH_REQUIRED:i32=11;
 pub const RATE_LIMITED:i32=12;
 pub const LIMIT:i32=13;
+pub const CONFLICT:i32=14;
 
 pub const CREATE:u32=1;
 pub const RELATIONAL:u32=2;
@@ -498,6 +499,7 @@ fn remote_status(status:u8)->FResult<()>{
         s::NOT_FOUND=>Err(failure(NOT_FOUND,"remote record not found")),
         s::INVALID=>Err(failure(INVALID,"remote statement invalid or denied")),
         crate::remote_sql::LIMIT_REPLY=>Err(failure(LIMIT,"remote query budget exceeded")),
+        crate::remote_sql::SNAPSHOT_CONFLICT=>Err(failure(CONFLICT,"remote SQL snapshot conflict; no mutation committed")),
         crate::remote_sql::CLIENT_CANCELLED=>Err(failure(POISONED,"remote callback cancelled; connection closed, mutation outcome may be uncertain; do not retry blindly")),
         _=>Err(failure(IO,"remote server operation failed")),
     }
@@ -582,22 +584,22 @@ unsafe fn remote_open_impl(
 pub unsafe extern "C" fn atomdb_remote_sql(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
-)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false,false)}}
+)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false,false,0)}}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn atomdb_remote_query(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
-)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,true,false)}}
+)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,true,false,0)}}
 #[unsafe(no_mangle)]
 #[allow(unused_variables)]
 pub unsafe extern "C" fn atomdb_remote_batch(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
-)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false,true)}}
+)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false,true,0)}}
 #[allow(unused_variables)]
 unsafe fn remote_sql_impl(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
-    accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,read_only:bool,batch:bool
+    accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,read_only:bool,batch:bool,snapshot_mode:u8
 )->i32{
     boundary(||{
         #[cfg(not(feature="server"))]
@@ -621,9 +623,43 @@ unsafe fn remote_sql_impl(
                     }
                     Ok(true)
                 };
-                let status=if batch{client.execute_batch(sql,&values,max_rows,max_bytes,&mut visit)}else{client.execute(sql,&values,max_rows,max_bytes,&mut visit)}.map_err(|e|FfiError{code:POISONED,detail:format!("remote connection/query error; mutation outcome may be uncertain; do not retry blindly: {e}")})?;
+                let status=match snapshot_mode{1=>client.snapshot_query(sql,&values,max_rows,max_bytes,&mut visit),2=>client.snapshot_commit(sql,&values,max_rows,max_bytes,&mut visit),_ if batch=>client.execute_batch(sql,&values,max_rows,max_bytes,&mut visit),_=>client.execute(sql,&values,max_rows,max_bytes,&mut visit)}.map_err(|e|FfiError{code:POISONED,detail:format!("remote connection/query error; mutation outcome may be uncertain; do not retry blindly: {e}")})?;
                 remote_status(status)
             })
         }
     })
 }
+
+/// Optional snapshot transaction extension capability, distinct from TLS mode.
+#[unsafe(no_mangle)]
+pub extern "C" fn atomdb_remote_snapshot_capability()->u32{u32::from(cfg!(feature="server"))}
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub extern "C" fn atomdb_remote_snapshot_begin(handle:u64)->i32{
+    boundary(||{
+        #[cfg(feature="server")]
+        {with_db(handle,|d|{let Database::Remote(client)=d else{return Err(failure(INVALID,"remote database handle required"));};remote_status(client.begin_snapshot()?)})}
+        #[cfg(not(feature="server"))]
+        {Err(failure(INVALID,"remote snapshot SDK requires server feature"))}
+    })
+}
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub extern "C" fn atomdb_remote_snapshot_rollback(handle:u64)->i32{
+    boundary(||{
+        #[cfg(feature="server")]
+        {with_db(handle,|d|{let Database::Remote(client)=d else{return Err(failure(INVALID,"remote database handle required"));};remote_status(client.rollback_snapshot()?)})}
+        #[cfg(not(feature="server"))]
+        {Err(failure(INVALID,"remote snapshot SDK requires server feature"))}
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_remote_snapshot_query(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
+)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false,false,1)}}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_remote_snapshot_commit(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
+)->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false,true,2)}}

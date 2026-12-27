@@ -174,6 +174,11 @@ impl AccountReloadHandle{
                 candidate.resolve_tables(db)?;
             }
             Backend::Raw(_)=>(),
+            #[cfg(all(unix,feature="server-pq"))]
+            Backend::QuorumRaw(_) if candidate.users.values().any(|u|!u.tables.is_empty())=>
+                return Err(Error::Invalid("relational ACL store not valid for quorum raw server")),
+            #[cfg(all(unix,feature="server-pq"))]
+            Backend::QuorumRaw(_)=>(),
         }
         let old_keys=keys(&active.users)?;
         // Detect moved keys in the same transition. Retired keys cannot be

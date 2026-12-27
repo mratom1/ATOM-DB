@@ -844,6 +844,16 @@ impl RelDb {
             savepoints:Vec::new(),
         })
     }
+    /// Internal SQL snapshot reader. Even a mistaken write path may not
+    /// stage/append/commit on a retained older root.
+    pub(crate) fn snapshot_read_transaction(&mut self,m:Meta)->Result<RelTx<'_>>{
+        if m.version!=self.db.m.version||m.ps!=self.db.m.ps||m.generation>self.db.m.generation||m.pages>self.db.m.pages{
+            return Err(Error::Corrupt("SQL read snapshot outside retained committed state"));
+        }
+        let pending_history=read_history(&mut self.db,m)?.is_some();
+        let mut tx=self.db.transaction()?;tx.m=m;tx.snapshot_only=true;
+        Ok(RelTx{tx,failed:false,history_present:&mut self.history_present,pending_history,journal_path:None,savepoints:Vec::new()})
+    }
     pub fn check(&mut self) -> Result<(u64, u64)> {
         self.db.usable()?;
         let m = self.db.m;
@@ -928,7 +938,6 @@ impl RelTx<'_> {
         }
         r
     }
-    #[cfg(feature="server")]
     pub(crate) fn authorize_fk_dependencies(&mut self,t:&TableInfo,deleting:bool,mut authorize:impl FnMut(&str,u64,bool)->Result<()>)->Result<()>{
         let m=self.tx.m;let mut ids=t.foreign_keys.iter().map(|f|f.parent_table).collect::<BTreeSet<_>>();
         if deleting{ids.extend(foreign_keys::children(self.tx.db,m,t.id)?);}
@@ -1278,6 +1287,22 @@ impl RelTx<'_> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retained_snapshot_write_paths_cannot_modify_newer_file(){
+        let d=tempfile::tempdir().unwrap();let path=d.path().join("snapshot-guard.atomdb");
+        let mut db=RelDb::create_encrypted(&path,4096,b"snapshot guard fixture",None).unwrap();
+        crate::sql::execute_script(&mut db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,v TEXT); INSERT INTO t VALUES(1,'old')", |_|Ok(())).unwrap();
+        let old=db.db.m;
+        crate::sql::execute_script(&mut db,"UPDATE t SET v='new' WHERE id=1", |_|Ok(())).unwrap();
+        let before=std::fs::read(&path).unwrap();
+        let mut reader=db.snapshot_read_transaction(old).unwrap();
+        assert_eq!(reader.get("t",1).unwrap().unwrap().values,vec![Value::Text("old".into())]);
+        assert!(reader.insert("t",Row{id:2,values:vec![Value::Text("x".repeat(10000))]}).is_err());
+        assert!(reader.commit().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        assert_eq!(db.get("t",1).unwrap().unwrap().values,vec![Value::Text("new".into())]);
+        assert!(db.get("t",2).unwrap().is_none());
+    }
     #[test]
     fn auto_id_catalog_bounds_and_semantic_watermark_corruption(){
         let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("auto-corrupt.atomdb"),4096).unwrap();

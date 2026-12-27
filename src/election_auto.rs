@@ -46,6 +46,19 @@ impl AutoElection{
         // checked during every operation; no heartbeat permits a write alone.
         self.control.replicate(&certificate,payload)
     }
+    pub fn client_identity(&self)->[u8;16]{self.control.quorum_client_identity()}
+    pub(crate) fn local_leaf_pin(&self)->Result<[u8;64]>{self.control.local_leaf_pin()}
+    pub fn client_status(&self)->Result<(NodeState,crate::server::NativeApplyStatus,AutoStatus)>{
+        let (state,native)=self.control.state_with_native()?;let auto=self.status()?;Ok((state,native,auto))
+    }
+    pub fn client_get(&self,key:u64)->Result<(Option<zeroize::Zeroizing<Vec<u8>>>,crate::consensus_election::LogPosition)>{self.control.native_value_at(key)}
+    pub fn conditional_write(&self,expected:crate::consensus_election::LogPosition,payload:&[u8],resolve_only:bool)->Result<crate::server::ConditionalWrite>{
+        let certificate={let shared=self.shared.lock().map_err(|_|Error::Poisoned)?;
+            if !resolve_only&&shared.status.ready&&shared.status.contacting_majority&&shared.last_majority.is_some_and(|t|t.elapsed()<=self.config.election_max){
+                shared.certificate.clone()
+            }else{None}};
+        self.control.conditional_replicate(certificate.as_deref(),expected,payload)
+    }
     fn current(s:NodeState,r:Request)->bool{s.term==r.term&&s.checkpoint.node==r.candidate&&s.voted_for==Some(r.candidate)&&s.request_digest==r.request_digest()}
     fn publish(&self,term:u64,leader:Option<NodeId>,active:Option<&Leader>)->Result<()>{
         let mut shared=self.shared.lock().map_err(|_|Error::Poisoned)?;

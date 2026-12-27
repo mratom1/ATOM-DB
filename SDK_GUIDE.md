@@ -210,3 +210,15 @@ Remote client က TLS CA/hostname/pin၊ account proof ကို သက်ဆိ
 
 ### Offline application
 Embedded mode ကိုရွေးပါက user data အားလုံးကို device ပိုင်ရှင်၏ local .atomdb တွင် ထိန်းနိုင်သည်။ ATOM ပိုင် server သို့ account သွင်းရန်၊ data transfer လုပ်ရန် မလိုပါ။ Backup/export လုပ်လိုမှ အလိုအလျောက်မဟုတ်ဘဲ app/owner policy အတိုင်း ပြုလုပ်ပါ။ Data migration မတိုင်မီ original database backup၊ row count နှင့် type checks အရင်လုပ်ပါ။
+
+### Compact raw CLI / Rust developer example (development)
+```sh
+atomdb packed-create data.atomdb
+atomdb packed-put data.atomdb 42 "မြန်မာ"
+atomdb packed-get data.atomdb 42
+atomdb packed-check data.atomdb
+atomdb packed-copy old-native-raw.atomdb new-packed.atomdb
+atomdb --encrypted password.txt packed-copy existing-encrypted.atomdb new-encrypted-packed.atomdb
+```
+Rust: `atomdb::packed_raw::CompactRawDb::create`, `open`, `create_encrypted`, `open_encrypted`, `transaction`, `get`, `scan`, `verify_each`. Encryption is preserved on copy; existing target is refused and source is unchanged. Mode 5 supports raw KV only, not a drop-in replacement for relational SQL.
+မြန်မာ။ အသစ်ဖန်တီးရန် packed-create၊ CRUD အတွက် packed-put/get/delete/scan၊ အတည်ပြုစစ်ဆေးရန် packed-check၊ မူလ raw DB မှ အသစ်တစ်ဖိုင်သို့ ပြောင်းရန် packed-copy ကိုသုံးသည်။ မူလဖိုင် မဖျက်ပါ။

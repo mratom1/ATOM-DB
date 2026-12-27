@@ -12,7 +12,7 @@ extern "C" {
 enum atomdb_status { ATOMDB_OK=0, ATOMDB_NOT_FOUND=1, ATOMDB_INVALID=2,
  ATOMDB_IO=3, ATOMDB_CORRUPT=4, ATOMDB_EXISTS=5, ATOMDB_BUSY=6,
  ATOMDB_PANIC=7, ATOMDB_CANCELLED=8, ATOMDB_POISONED=9,
- ATOMDB_DENIED=10, ATOMDB_AUTH_REQUIRED=11, ATOMDB_RATE_LIMITED=12, ATOMDB_LIMIT=13 };
+ ATOMDB_DENIED=10, ATOMDB_AUTH_REQUIRED=11, ATOMDB_RATE_LIMITED=12, ATOMDB_LIMIT=13, ATOMDB_CONFLICT=14 };
 enum atomdb_open_flags { ATOMDB_CREATE=1, ATOMDB_RELATIONAL=2, ATOMDB_ENCRYPTED=4, ATOMDB_JOURNALED=8 };
 enum atomdb_tag { ATOMDB_NULL=0, ATOMDB_INTEGER=1, ATOMDB_UNSIGNED=2,
  ATOMDB_REAL=3, ATOMDB_BOOLEAN=4, ATOMDB_TEXT=5, ATOMDB_BLOB=6, ATOMDB_UUID=7, ATOMDB_DECIMAL=8, ATOMDB_DATE=9, ATOMDB_TIME=10, ATOMDB_TIMESTAMP=11, ATOMDB_JSON=12 };
@@ -130,6 +130,22 @@ int32_t atomdb_remote_batch(atomdb_handle handle,const uint8_t *sql_text,size_t 
 
 /* Native parsed read-only remote query; same server ACL applies. */
 int32_t atomdb_remote_query(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
+ const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,uint32_t max_rows,uint32_t max_bytes,
+ atomdb_sql_callback callback,void *user);
+
+/* Optional bounded multi-request read snapshot + atomic final batch.
+ * One per authenticated connection; no database writer lock between calls.
+ * Snapshot expires/aborts on errors, disconnect or account revocation.
+ * COMMIT conflict means no mutation committed; transport error is ambiguous.
+ * The final batch supports existing typed DML/read scope, not DDL or arbitrary
+ * writable statements across requests. Do not blindly retry. */
+uint32_t atomdb_remote_snapshot_capability(void);
+int32_t atomdb_remote_snapshot_begin(atomdb_handle handle);
+int32_t atomdb_remote_snapshot_rollback(atomdb_handle handle);
+int32_t atomdb_remote_snapshot_query(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
+ const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,uint32_t max_rows,uint32_t max_bytes,
+ atomdb_sql_callback callback,void *user);
+int32_t atomdb_remote_snapshot_commit(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
  const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,uint32_t max_rows,uint32_t max_bytes,
  atomdb_sql_callback callback,void *user);
 

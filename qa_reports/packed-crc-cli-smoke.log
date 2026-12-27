@@ -1,0 +1,17 @@
+committed
+committed
+97d81dca5d035184244e1ae4ace5547786333ce160d25dfe0dc9cd04cbbc5de3  /workspace/scratch/6b847ae3edc3/bench-temp/smoke.Bb6pfd/raw.atomdb
+records=2 source_bytes=16384 destination_bytes=12288
+97d81dca5d035184244e1ae4ace5547786333ce160d25dfe0dc9cd04cbbc5de3  /workspace/scratch/6b847ae3edc3/bench-temp/smoke.Bb6pfd/raw.atomdb
+4	74657374
+deleted=true
+8	6e65776572
+5000000000000	4d79616e6d6172
+records=2
+ATOM DB: invalid: backup/restore destination already exists
+ATOM DB: invalid: database mode mismatch; raw v1 vs relational v2
+committed
+records=1 source_bytes=16504 destination_bytes=16504
+1	656e63727970746564
+records=1
+CLI smoke passed

@@ -96,8 +96,13 @@ ATOM DB သည် SQLite သို့မဟုတ် အခြား engine ၏ 
 
 ## Dedicated encrypted native dense mode4
 
-Specialized immutable fixed-width contiguous-key snapshots. Native header version 4 and authenticated envelope mode 4 distinguish it from ordinary mode1/raw, mode2/relational and mode3/quorum. Older readers and ordinary raw/relational opens reject mode4.
+Specialized fixed-width contiguous-key snapshots with atomic existing-value overwrites; no arbitrary insertion/deletion. Native header version 4 and authenticated envelope mode 4 distinguish it from ordinary mode1/raw, mode2/relational and mode3/quorum. Older readers and ordinary raw/relational opens reject mode4.
 
 In dense leaf page type 4, after normal page CRC and type/reserved bytes, offset 8 contains u32 count, offset 12 contains u32 width, offset 16 contains u64 base key; packed values begin at offset 24, no per-row slot or redundant key. Key of row i is base+i with checked arithmetic. Width 1..512 bytes, count bounded by page size, canonical zero padding; standard B+ interior pages use full u64 separators. Empty and high-u64 datasets tested, no overflow. Native encrypted backing uses existing authenticated random-access frames and durable alternate root publication. Point lookup uses inner search and direct packed leaf offset; streaming verification checks exact key continuity and width across leaves. Arbitrary insert/update/delete/SQL not offered in this checkpoint. See `src/dense.rs` and `examples/dense_bench.rs`.
 
 မြန်မာလို — Record တစ်ခုချင်းစီ၏ key နှင့် slot metadata ကို မထပ်သိမ်းဘဲ base ID + row offset နဲ့ တွက်နိုင်သဖြင့် အရွယ်အစား 75% ခန့်သက်သာသည့် 8-byte synthetic workload ကို စမ်းခဲ့သည်။ Data value ကိုတော့ အပြည့်အဝ သိမ်းထားသည်။ Width တူညီမှု၊ ID အစဉ်နှင့် overflow ကို စစ်ဆေး၍ native encrypted page ထဲ pack လုပ်သည်။ Ordinary raw/relational SDK ဖြင့် ဖွင့်မရစေရန် mode ခွဲထားသည်။ စမ်းသပ်မှု သီးသန့် scope ကို BENCHMARKS.md တွင် ကြည့်ပါ။
+
+### Opt-in compact raw mode 5 (development)
+The file header identifies mode 5; mode 1/2/3/4 readers refuse it. Native kind-5 leaf uses canonical unsigned LEB128 deltas, 16-bit inline lengths (0–512), and the 0xffff overflow marker plus u64 earlier-page ID and u32 bounded length. Logical record keys remain u64. CRC32C and authenticated encrypted backing are unchanged. Leaf updates, insert/delete, overflow, durable COW, rollback and explicit verified new-file copy are supported and tested. This is not a relational/journal/PITR format upgrade; separate mode prevents silent older-reader writes. No in-place upgrade. Optional accelerated CRC reproduces the portable checksum; no crypto algorithm changed.
+
+**မြန်မာ။** Mode 5 တွင် key အကြားကွာဟချက်နှင့် record length ကို ချုံ့၍ metadata လျော့သိမ်းသည်။ Key သည် 64-bit အတိုင်း၊ data သည် မူလ bytes အတိုင်းဖြစ်သည်။ မူလ format မဖျက်ဘဲ အသစ်တစ်ဖိုင်သို့ စစ်ပြီးမှ copy ပြုလုပ်နိုင်သည်။ Mode 1/2/3/4 ကို မပြောင်းဘဲ ဆက်ဖတ်နိုင်သည်။ SQL relational အတွက် အလိုအလျောက် format မပြောင်းပါ။

@@ -312,15 +312,20 @@ fn managed_command(a:&[String],live:&Secrets)->atomdb::Result<()>{
 }
 
 fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
-    let open_raw=|file:&str| match live {Some(s)=>Db::open_encrypted(file,&s.password,s.key()),None=>Db::open(file)};
-    let create_raw=|file:&str,ps:u32| match live{Some(s)=>Db::create_encrypted(file,ps,&s.password,s.key()),None=>Db::create(file,ps)};
-    let open_rel=|file:&str| match live{Some(s)=>atomdb::relational::RelDb::open_encrypted(file,&s.password,s.key()),None=>atomdb::relational::RelDb::open(file)};
-    let create_rel=|file:&str,ps:u32| match live{Some(s)=>atomdb::relational::RelDb::create_encrypted(file,ps,&s.password,s.key()),None=>atomdb::relational::RelDb::create(file,ps)};
+    use atomdb::resource::ResourceProfile;
+    let profile=match env::var("ATOMDB_RESOURCE_PROFILE"){
+        Ok(value)=>Some(ResourceProfile::parse(&value)?),Err(env::VarError::NotPresent)=>None,Err(_)=>return Err(invalid("invalid resource profile environment"))
+    };
+    let open_raw=|file:&str|->atomdb::Result<Db>{let mut db=match live {Some(s)=>Db::open_encrypted(file,&s.password,s.key())?,None=>Db::open(file)?};if let Some(p)=profile{p.configure_raw(&mut db)?;}Ok(db)};
+    let create_raw=|file:&str,ps:u32|->atomdb::Result<Db>{let mut db=match live{Some(s)=>Db::create_encrypted(file,ps,&s.password,s.key())?,None=>Db::create(file,ps)?};if let Some(p)=profile{p.configure_raw(&mut db)?;}Ok(db)};
+    let open_rel=|file:&str|->atomdb::Result<atomdb::relational::RelDb>{let mut db=match live{Some(s)=>atomdb::relational::RelDb::open_encrypted(file,&s.password,s.key())?,None=>atomdb::relational::RelDb::open(file)?};if let Some(p)=profile{p.configure_relational(&mut db)?;}Ok(db)};
+    let create_rel=|file:&str,ps:u32|->atomdb::Result<atomdb::relational::RelDb>{let mut db=match live{Some(s)=>atomdb::relational::RelDb::create_encrypted(file,ps,&s.password,s.key())?,None=>atomdb::relational::RelDb::create(file,ps)?};if let Some(p)=profile{p.configure_relational(&mut db)?;}Ok(db)};
+
 
     let cmd = arg(a, 1)?;
     if cmd == "help" || cmd == "--help" {
         println!(
-            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\nUnix managed journaled DEK rotation: managed-key-generate NEW_KEY_FILE (no encrypted prefix); managed-rel-create DIR MANAGEMENT_KEY_FILE [PAGE_SIZE]; managed-rel-import SOURCE MANAGEMENT_KEY_FILE NEW_DIR NEW_PASSWORD_FILE [NEW_KEY_FILE]; managed-rel-status/check DIR MANAGEMENT_KEY_FILE; managed-rel-checkpoint DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; managed-rel-verify-checkpoint DIR MANAGEMENT_KEY_FILE TRUSTED_MINIMUM_FILE; managed-rel-sql DIR MANAGEMENT_KEY_FILE SQL; managed-rel-rekey DIR MANAGEMENT_KEY_FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]; managed-rel-inspect DIR MANAGEMENT_KEY_FILE; managed-rel-recover DIR MANAGEMENT_KEY_FILE IDENTITY EXPECTED_EPOCH INTENDED_GENERATION NEW_PASSWORD_FILE [NEW_KEY_FILE]\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrotatable-create FILE [PAGE_SIZE]\nrel-rotatable-create FILE [PAGE_SIZE]\ncredential-status FILE\nrel-credential-status FILE\nrotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrel-rotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-rotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncredential-inspect FILE\ncredential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-credential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\njournal-create FILE [PAGE_SIZE]\njournal-put FILE KEY UTF8_VALUE\njournal-delete FILE KEY\njournal-inspect FILE\njournal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-journal-create FILE [PAGE_SIZE]\nrel-journal-sql FILE SQL_SCRIPT\nrel-journal-sql-file FILE SCRIPT_PATH\nrel-journal-inspect FILE\nrel-journal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nanchor-capture FILE\nrel-anchor-capture FILE\nanchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\nrel-anchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nValues in get/scan are printed as hex."
+            "ATOM DB 0.4.0 (experimental)\nOptional prefix: --encrypted PASSWORD_FILE [--key-file KEY_FILE] COMMAND ...\nWith encrypted prefix: encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE; rel-encrypt-copy PLAIN_FILE NEW_ENCRYPTED_FILE\nUnix managed journaled DEK rotation: managed-key-generate NEW_KEY_FILE (no encrypted prefix); managed-rel-create DIR MANAGEMENT_KEY_FILE [PAGE_SIZE]; managed-rel-import SOURCE MANAGEMENT_KEY_FILE NEW_DIR NEW_PASSWORD_FILE [NEW_KEY_FILE]; managed-rel-status/check DIR MANAGEMENT_KEY_FILE; managed-rel-checkpoint DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; managed-rel-verify-checkpoint DIR MANAGEMENT_KEY_FILE TRUSTED_MINIMUM_FILE; managed-rel-sql DIR MANAGEMENT_KEY_FILE SQL; managed-rel-rekey DIR MANAGEMENT_KEY_FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]; managed-rel-inspect DIR MANAGEMENT_KEY_FILE; managed-rel-recover DIR MANAGEMENT_KEY_FILE IDENTITY EXPECTED_EPOCH INTENDED_GENERATION NEW_PASSWORD_FILE [NEW_KEY_FILE]\ncompact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-compact-encrypted FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrotatable-create FILE [PAGE_SIZE]\nrel-rotatable-create FILE [PAGE_SIZE]\ncredential-status FILE\nrel-credential-status FILE\nrotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrel-rotate-credentials FILE NEW_PASSWORD_FILE [NEW_KEY_FILE]\nrotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-rotatable-copy FILE NEW_FILE DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncredential-inspect FILE\ncredential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-credential-recover FILE NEW_FILE SLOT CREDENTIAL_GENERATION DATA_GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\njournal-create FILE [PAGE_SIZE]\njournal-put FILE KEY UTF8_VALUE\njournal-delete FILE KEY\njournal-inspect FILE\njournal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-journal-create FILE [PAGE_SIZE]\nrel-journal-sql FILE SQL_SCRIPT\nrel-journal-sql-file FILE SCRIPT_PATH\nrel-journal-inspect FILE\nrel-journal-recover FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nanchor-capture FILE\nrel-anchor-capture FILE\nanchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\nrel-anchor-verify FILE TRUSTED_ANCHOR_HEX_FILE\ninspect-recovery FILE\nrel-inspect-recovery FILE\nrecover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\nrel-recover-encrypted FILE NEW_FILE GENERATION DEST_PASSWORD_FILE [DEST_KEY_FILE]\ncreate FILE [PAGE_SIZE]\nrel-create FILE [PAGE_SIZE]\nrel-check FILE\nsql FILE SQL_SCRIPT\nsql-file FILE SCRIPT_PATH\nput FILE KEY UTF8_VALUE\nget FILE KEY\ndelete FILE KEY\nscan FILE START END [LIMIT]\ncheck FILE\nexport FILE NEW_STREAM\nimport NEW_FILE STREAM\ncompact FILE NEW_FILE\nbackup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrel-backup FILE NEW_ARCHIVE PASSWORD_FILE [KEY_FILE]\nrestore NEW_FILE ARCHIVE PASSWORD_FILE [KEY_FILE]\nverify-backup ARCHIVE PASSWORD_FILE [KEY_FILE]\nstats FILE\nbench NEW_FILE RECORDS BATCH QUERIES (BATCH=18446744073709551615 for sorted bulk)\nOptional environment ATOMDB_RESOURCE_PROFILE=mobile|desktop|server|high-performance|enterprise-cluster for local raw/relational/dense reads and ordinary SQL query budgets. Not an OS-wide memory quota. Dense mode4 (encrypted prefix required): dense-import-fixed NEW_FILE SOURCE WIDTH START_ID [PAGE_SIZE]; dense-check FILE; dense-get FILE KEY; dense-scan FILE START END [LIMIT]; dense-stats FILE. packed-create FILE [PAGE_SIZE]\npacked-copy RAW_SOURCE NEW_FILE\npacked-put FILE KEY UTF8_VALUE\npacked-get FILE KEY\npacked-delete FILE KEY\npacked-scan FILE START END [LIMIT]\npacked-check FILE\npacked-stats FILE\nValues in get/scan are printed as hex."
         );
         #[cfg(unix)] println!("{}\n",pitr_cli::HELP);
         return Ok(());
@@ -344,7 +349,57 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
     if cmd != "verify-backup" && Path::new(file).extension().and_then(|s| s.to_str()) != Some("atomdb") {
         return Err(invalid("expected .atomdb extension"));
     }
+    if cmd.starts_with("packed-"){
+        use atomdb::packed_raw::{CompactRawDb,copy_to_compact};
+        let open=|file:&str|match live{Some(s)=>CompactRawDb::open_encrypted(file,&s.password,s.key()),None=>CompactRawDb::open(file)};
+        if cmd=="packed-create"{
+            if !(3..=4).contains(&a.len()){return Err(invalid("packed-create FILE [PAGE_SIZE]"));}
+            let ps=u32::try_from(a.get(3).map_or(Ok(4096),|_|num(a.get(3)))?).map_err(|_|invalid("page size"))?;
+            let db=match live{Some(s)=>CompactRawDb::create_encrypted(file,ps,&s.password,s.key())?,None=>CompactRawDb::create(file,ps)?};
+            println!("{:#?}",db.stats()?);return Ok(())
+        }
+        if cmd=="packed-copy"{
+            if a.len()!=4{return Err(invalid("packed-copy RAW_SOURCE NEW_FILE"));}
+            let dest=arg(a,3)?;if Path::new(dest).extension().and_then(|s|s.to_str())!=Some("atomdb"){return Err(invalid("expected .atomdb extension"));}
+            let mut src=open_raw(file)?;let r=copy_to_compact(&mut src,dest,live.map(|s|(&s.password[..],s.key())))?;
+            println!("records={} source_bytes={} destination_bytes={}",r.records,r.source_bytes,r.destination_bytes);return Ok(())
+        }
+        let mut db=open(file)?;
+        match cmd{
+            "packed-put" if a.len()==5=>{let mut t=db.transaction()?;t.put(num(a.get(3))?,arg(a,4)?.as_bytes())?;t.commit()?;},
+            "packed-get" if a.len()==4=>{let k=num(a.get(3))?;match db.get(k)?{Some(v)=>output(k,&v)?,None=>return Err(Error::NotFound)}},
+            "packed-delete" if a.len()==4=>{let mut t=db.transaction()?;let found=t.delete(num(a.get(3))?)?;t.commit()?;println!("deleted={found}");},
+            "packed-scan" if (5..=6).contains(&a.len())=>{let mut left=a.get(5).map_or(Ok(1000),|_|num(a.get(5)))?;if left>0{db.scan(num(a.get(3))?,num(a.get(4))?,|k,v|{output(k,v)?;left-=1;Ok(left>0)})?;}},
+            "packed-check" if a.len()==3=>println!("records={}",db.check()?),
+            "packed-stats" if a.len()==3=>println!("{:#?}",db.stats()?),
+            _=>return Err(invalid("unknown packed command or argument count"))
+        }
+        return Ok(());
+    }
     match cmd {
+        "dense-import-fixed"=>{
+            let s=live.ok_or(invalid("encrypted prefix required for dense snapshot"))?;
+            if a.len()!=6&&a.len()!=7{return Err(invalid("dense-import-fixed NEW_FILE SOURCE WIDTH START_ID [PAGE_SIZE]"));}
+            let width=u32::try_from(num(a.get(4))?).map_err(|_|invalid("dense width bound"))?;
+            let ps=if a.len()==7{u32::try_from(num(a.get(6))?).map_err(|_|invalid("page size"))?}else{65536};
+            let stats=atomdb::dense::import_fixed_file(arg(a,3)?,file,ps,width,num(a.get(5))?,&s.password,s.key())?;
+            println!("verified_dense_records={} physical_bytes={} encrypted={}",stats.record_count,stats.physical_file_bytes,stats.encrypted);
+        }
+        "dense-check"|"dense-get"|"dense-scan"|"dense-stats"=>{
+            let s=live.ok_or(invalid("encrypted prefix required for dense snapshot"))?;
+            let mut db=atomdb::dense::DenseDb::open_encrypted(file,&s.password,s.key())?;
+            if let Some(p)=profile{p.configure_dense(&mut db)?;}
+            match cmd{
+                "dense-check" if a.len()==3=>println!("verified_dense_records={}",db.check()?),
+                "dense-stats" if a.len()==3=>println!("{:#?}",db.stats()?),
+                "dense-get" if a.len()==4=>{let k=num(a.get(3))?;output(k,&db.get(k)?.ok_or(Error::NotFound)?)?;},
+                "dense-scan" if a.len()==5||a.len()==6=>{
+                    let limit=if a.len()==6{num(a.get(5))?}else{100};
+                    let mut count=0;if limit>0{db.scan(num(a.get(3))?,num(a.get(4))?,|k,v|{output(k,v)?;count+=1;Ok(count<limit)})?;}
+                },
+                _=>return Err(invalid("invalid dense command shape"))
+            }
+        }
         "backup" | "rel-backup" | "restore" | "verify-backup" => {
             let verify = cmd == "verify-backup";
             let offset = if verify { 0 } else { 1 };
@@ -547,9 +602,10 @@ fn run_command(a: &[String],live:Option<&Secrets>) -> atomdb::Result<()> {
             };
             let stdout = io::stdout();
             let mut out = stdout.lock();
-            atomdb::sql::execute_script(&mut db, &script, |ev| {
-                render_sql_event(&mut out,ev)
-            })?;
+            if let Some(p)=profile{
+                p.configure_relational(&mut db)?;
+                atomdb::sql::execute_script_controlled(&mut db,&script,&mut p.query_control(None)?,|ev|render_sql_event(&mut out,ev))?;
+            }else{atomdb::sql::execute_script(&mut db,&script,|ev|render_sql_event(&mut out,ev))?;}
         }
         "create" => {
             let ps = a

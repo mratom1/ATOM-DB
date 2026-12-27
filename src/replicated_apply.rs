@@ -8,6 +8,20 @@ use std::{fs::File,path::Path};
 use zeroize::Zeroizing;
 
 const BATCH_MAGIC:&[u8;8]=b"ATDBRAW1";
+const REQUEST_MAGIC:&[u8;8]=b"ATDBREQ1";
+pub const REQUEST_OVERHEAD:usize=56;
+/// A remote logical operation identity, scoped to the authenticated principal.
+/// The operation envelope is retained in the exact authenticated log payload.
+pub fn encode_request(scope:[u8;32],nonce:[u8;16],batch:&[u8])->Result<Zeroizing<Vec<u8>>>{
+    if scope==[0;32]||nonce==[0;16]||!batch.starts_with(BATCH_MAGIC)||
+        batch.len().checked_add(REQUEST_OVERHEAD).is_none_or(|n|n>MAX_LOG_PAYLOAD){
+        return Err(invalid("replicated request envelope bounds"));
+    }
+    decode_batch(batch)?;
+    let mut out=Zeroizing::new(Vec::with_capacity(REQUEST_OVERHEAD+batch.len()));
+    out.extend_from_slice(REQUEST_MAGIC);out.extend_from_slice(&scope);out.extend_from_slice(&nonce);out.extend_from_slice(batch);
+    Ok(out)
+}
 pub(crate) const BARRIER_PAYLOAD:&[u8;8]=b"ATDBNOP1";
 const MARKER_MAGIC:&[u8;8]=b"ATDBAPL1";
 pub const MAX_BATCH_OPERATIONS:usize=4096;
@@ -43,6 +57,12 @@ fn take<'a>(bytes:&mut &'a[u8],n:usize)->Result<&'a[u8]>{
 }
 pub fn decode_batch(mut bytes:&[u8])->Result<Vec<Mutation<'_>>>{
     if bytes==BARRIER_PAYLOAD{return Ok(Vec::new());}
+    if bytes.starts_with(REQUEST_MAGIC){
+        if bytes.len()>MAX_LOG_PAYLOAD||bytes.len()<REQUEST_OVERHEAD+12||bytes[8..40]==[0;32]||bytes[40..56]==[0;16]||!bytes[REQUEST_OVERHEAD..].starts_with(BATCH_MAGIC){
+            return Err(invalid("replicated request envelope format"));
+        }
+        bytes=&bytes[REQUEST_OVERHEAD..];
+    }
     if bytes.len()>MAX_LOG_PAYLOAD||take(&mut bytes,8)?!=BATCH_MAGIC{return Err(invalid("replicated raw batch format/bound"));}
     let count=u32::from_be_bytes(take(&mut bytes,4)?.try_into().unwrap())as usize;
     if count==0||count>MAX_BATCH_OPERATIONS||count>bytes.len()/9{return Err(invalid("replicated batch operation count"));}
@@ -151,6 +171,11 @@ mod tests{
     fn strict_bounded_batch_roundtrip(){
         let ops=[Mutation::Put{key:1,value:b"hi"},Mutation::Delete{key:3}];
         let b=encode_batch(&ops).unwrap();assert_eq!(decode_batch(&b).unwrap(),ops);
+        let wrapped=encode_request([1;32],[2;16],&b).unwrap();assert_eq!(decode_batch(&wrapped).unwrap(),ops);
+        assert!(encode_request([0;32],[2;16],&b).is_err());assert!(encode_request([1;32],[0;16],&b).is_err());
+        assert!(encode_request([1;32],[2;16],BARRIER_PAYLOAD).is_err());
+        assert!(encode_request([1;32],[2;16],&wrapped).is_err());
+        for n in 0..wrapped.len(){assert!(decode_batch(&wrapped[..n]).is_err());}
         for n in 0..b.len(){assert!(decode_batch(&b[..n]).is_err());}
         let mut extra=b.to_vec();extra.push(0);assert!(decode_batch(&extra).is_err());
         assert!(encode_batch(&[Mutation::Delete{key:0}]).is_err());

@@ -1,0 +1,7 @@
+Linux d7129c17ad9b 6.18.64 #1 SMP Fri Nov 20 00:21:14 UTC 2026 x86_64 GNU/Linux
+model name	: AMD EPYC 7763 64-Core Processor
+MemTotal:       10206448 kB
+9
+Filesystem     Type 1K-blocks    Used Available Use% Mounted on
+/dev/vdb       ext4  20466256 2891108  16510188  15% /workspace/scratch/6b847ae3edc3
+Same VM; 1M sorted u64 keys with 64-byte values, LE key + zero pad; 10k seeded lookups; full exact scans; all engines durable settings described in output; host contention from full regression compilation; server loopback client overhead included; no DB encryption in this comparison; file size measurements differ by engine and exclude some global logs. MongoDB 8.0.12 binary failed CPU topology startup; tested actual 7.0.14. MariaDB rather than Oracle MySQL.
