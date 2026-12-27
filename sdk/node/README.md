@@ -1,17 +1,54 @@
-# ATOM DB Node / TypeScript SDK
-Local developer-preview npm package, no publication. Install the supplied
-atomdb-embedded-0.4.0.tgz with npm install --offline. Linux x64 Node-API
-addon and matching native library bundled; TypeScript declarations included.
-Database (embedded) and RemoteDatabase (strict hybrid TLS, key login) call
-the actual independent native engine. Execute supports typed binds, each
-streams native read-only rows, query returns bounded collected rows, check
-local integrity, close explicitly. Use BigInt unsigned keys, int64(BigInt)
-for signed 64-bit, Buffer for BLOB; safe Number for integer/finite real
-(whole-number floating parameters currently typed as integers). Remote
-write outcomes may be uncertain after failure/cancel. No public-front-end
-private keys. Synchronous; use workers/queues. Native binary is Linux x64
-only in this package; other OS require matching tested native addon/library.
+# ATOM DB Node / TypeScript SDK (developer preview)
 
-## မြန်မာလို အနှစ်ချုပ်
+Install the matching native `.tgz` for your operating system and architecture:
 
-Node.js/TypeScript တွင် local native addon သုံးပါ။ 64-bit ID အတွက် BigInt သုံးပြီး synchronous query များကို busy event loop မှ သီးခြား worker ထဲ run သင့်သည်။
+```sh
+npm install --offline /absolute/path/atomdb-embedded-0.4.0-linux-x64-COMMIT.tgz
+```
+
+The platform-specific npm package contains the independent Rust embedded engine
+and a Node-API addon, with TypeScript declarations. No account, license key,
+server, network service, or another database engine is required for embedded
+operations. It has no npm runtime dependencies and no install-time build hooks.
+Each platform artifact is produced only after a real, isolated offline npm
+installation and consumer CRUD test pass. Use the artifact for the exact host
+OS (Linux, macOS, Windows) and CPU (x64 or ARM64); do not infer availability
+from the CI configuration alone. Windows may require the matching Microsoft Visual C++ runtime. The universal tarball is assembled only after all six native packages pass and itself passes an isolated npm install and native consumer test on the assembler host. It contains all six architecture-specific native libraries. This preview is not published to npm.
+
+```js
+const { Database } = require('@atomdb/embedded');
+const password = Buffer.from(process.env.MY_DB_PASSWORD || 'local-demo-password');
+const db = new Database('example.atomdb', { create: true, password, journaled: true });
+try {
+  db.execute('CREATE TABLE words(id UNSIGNED PRIMARY KEY, word TEXT)');
+  db.execute('INSERT INTO words VALUES(?,?)', [1n, 'မြန်မာ']);
+  console.log(db.query('SELECT word FROM words WHERE id=?', [1n]));
+  console.log(db.check());
+} finally { db.close(); }
+```
+
+The demo password is for an expendable fixture only. Production code should
+obtain a strong password securely; never hardcode credentials in app bundles.
+Use BigInt for unsigned 64-bit keys, `int64(BigInt)` for signed values, and
+Buffer for binary data or encryption keys. `each()` streams bounded read-only
+rows; `query()` collects bounded rows; `execute()` runs SQL and typed binds;
+`check()` checks local integrity. Close handles explicitly. Calls are
+synchronous, so run large work in workers rather than blocking the main event
+loop. Newer extended types (UUID, DECIMAL, temporal, JSON) are not claimed by
+this base-type Node adapter. The packaged embedded engine deliberately does not
+support remote access; the source-tree `RemoteDatabase` export is retained for
+compatibility, but the packaged constructor rejects attempts before network
+access. The development-only override `ATOMDB_NODE_ADDON` is ignored by
+packaged distributions.
+
+## မြန်မာလို အသုံးပြုနည်း
+
+ကိုယ်သုံးမည့် OS နှင့် CPU architecture တူညီသည့် npm `.tgz` ဖိုင်ကို ရွေးပြီး
+`npm install --offline` ဖြင့် ထည့်သွင်းနိုင်သည်။ အင်တာနက်၊ အကောင့်၊ license
+key သို့မဟုတ် server မလိုအပ်ဘဲ ကိုယ့်စက်အတွင်း database ဖန်တီးပြီး SQL ဖြင့်
+ဖတ်ခြင်း၊ ရေးခြင်း၊ ပြင်ခြင်းနှင့် ဖျက်ခြင်းများ လုပ်နိုင်သည်။ Password နှင့်
+လိုအပ်ပါက 32-byte key ထည့်သုံးနိုင်သည်။ မူရင်း data ကို မပျက်စေဘဲ ဖိုင်ပိတ်ပြီး
+ပြန်ဖွင့်နိုင်သည်။ 64-bit ID အတွက် BigInt၊ binary data အတွက် Buffer သုံးပါ။
+ကြီးမားသည့် synchronous query များကို worker ထဲ run သင့်သည်။ Embedded package
+သာဖြစ်သောကြောင့် remote server connection မပါသေးပါ။ CI အောင်မြင်ပြီး
+ထွက်ရှိလာသည့် သက်ဆိုင်ရာ OS/CPU artifact ကိုသာ အတည်ပြုထားသည်ဟု မှတ်ယူပါ။

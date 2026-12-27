@@ -1,6 +1,9 @@
 'use strict';
 const path = require('path');
-const native = require(process.env.ATOMDB_NODE_ADDON || path.join(__dirname, 'native', `${process.platform}-${process.arch}`, 'atomdb.node'));
+const manifest = require('./package.json');
+const packaged = Array.isArray(manifest.os) && Array.isArray(manifest.cpu);
+if (packaged && (!manifest.os.includes(process.platform) || !manifest.cpu.includes(process.arch))) throw new Error(`ATOM DB SDK package does not support ${process.platform}-${process.arch}`);
+const native = require((!packaged && process.env.ATOMDB_NODE_ADDON) || path.join(__dirname, 'native', `${process.platform}-${process.arch}`, 'atomdb.node'));
 function bounds(rows,bytes){
   if(!Number.isInteger(rows)||rows<1||rows>10000||!Number.isInteger(bytes)||bytes<128||bytes>16*1024*1024)throw new RangeError('row/byte budget outside bounds');
 }
@@ -36,6 +39,7 @@ class Database extends Handle {
 }
 class RemoteDatabase extends Handle {
   constructor(options){
+    if(packaged)throw new Error('This distribution is embedded-only; remote connections are not enabled');
     const {address,hostname,caFile,username,password,dbIdentity=null,privateKeyDER=null,timeoutMS=10000,allowClassicalTLS=false}=options;
     if(!Buffer.isBuffer(password)||!password.length)throw new TypeError('password Buffer required');
     if(typeof dbIdentity==='string'&&!/^[0-9a-fA-F]{32}$/.test(dbIdentity))throw new TypeError('expected 32 hex identity digits');

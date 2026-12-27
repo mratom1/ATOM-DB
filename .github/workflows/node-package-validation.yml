@@ -1,0 +1,119 @@
+name: ATOM DB Node native package validation
+on:
+  workflow_dispatch:
+    inputs:
+      publishable:
+        description: Prepare public npm metadata only (does not publish)
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'LICENSE'
+      - 'NOTICE'
+      - 'src/**'
+      - 'include/**'
+      - 'sdk/node/**'
+      - 'tools/package_node_sdk.py'
+      - 'tools/assemble_node_sdk.py'
+      - 'tools/package_embedded_sdk.py'
+      - '.github/workflows/node-package-validation.yml'
+permissions:
+  contents: read
+jobs:
+  node-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: arm64
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            arch: x64
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: 1.90.0-${{ matrix.target }}
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.arch }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+          architecture: ${{ matrix.arch }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Verify native Node and Rust targets
+        run: |
+          node -e "if(process.arch !== '${{ matrix.arch }}') process.exit(1); console.log(process.version, process.platform, process.arch)"
+          rustup toolchain install 1.90.0-${{ matrix.target }} --profile minimal
+          rustc -vV
+      - name: Build native Rust embedded SDK (no server features)
+        run: cargo build --lib --release --locked
+      - name: Build Node API addon and test offline consumer installation
+        run: python tools/package_node_sdk.py --target-dir target/release --output node-artifacts --commit ${{ github.sha }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atomdb-node-${{ matrix.runner }}-${{ github.sha }}
+          path: |
+            node-artifacts/*.tgz
+            node-artifacts/*.sha256
+            node-artifacts/PACKAGED_NODE_TEST_RESULT.txt
+          if-no-files-found: error
+          retention-days: 14
+  universal:
+    needs: node-package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: atomdb-node-*-${{ github.sha }}
+          path: verified-native-artifacts
+      - name: Validate all six packages and install assembled tarball offline
+        env:
+          PREPARE_PUBLIC_METADATA: ${{ inputs.publishable }}
+        run: |
+          args=()
+          if [[ "$PREPARE_PUBLIC_METADATA" == true ]]; then args+=(--publishable); fi
+          python tools/assemble_node_sdk.py --artifacts verified-native-artifacts --output universal-artifact --commit "$GITHUB_SHA" "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atomdb-node-universal-${{ github.sha }}
+          path: |
+            universal-artifact/*.tgz
+            universal-artifact/*.sha256
+            universal-artifact/PACKAGED_NODE_TEST_RESULT.txt
+          if-no-files-found: error
+          retention-days: 14

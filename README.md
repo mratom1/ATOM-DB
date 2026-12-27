@@ -100,3 +100,9 @@ Planned **optional** commercial offerings: supported deployments and migration a
 
 - [Windows ARM64](https://github.com/mratom1/ATOM-DB/actions/runs/52127138316/artifacts/17983411590), [Linux ARM64](https://github.com/mratom1/ATOM-DB/actions/runs/52127138316/artifacts/17983835954), [macOS Intel](https://github.com/mratom1/ATOM-DB/actions/runs/52127138404/artifacts/17983752464): native test and archive checksums verified.
 - [Licensed Android AAR (ARM64-v8a/x86_64)](https://github.com/mratom1/ATOM-DB/actions/runs/52131615195/artifacts/17985095975): [actual API36 x86_64 runtime logs](https://github.com/mratom1/ATOM-DB/actions/runs/52131615195/artifacts/17984288556). [Licensed iOS XCFramework](https://github.com/mratom1/ATOM-DB/actions/runs/52130776453/artifacts/17985066477): actual ARM64 iPhone simulator C ABI PASS. Physical Android ARM64 and iOS devices remain unverified. The release manifest identifies exact contributing source commits and SHA-256 values.
+
+## Developer installation
+
+[Download native SDK by OS/CPU](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) or [use source from GitHub](DEVELOPER_QUICKSTART.md#direct-source--github-native-sdk-no-public-registry-required). Python native wheel and npm Node-API consumer validation workflows are being run across Linux, Windows and macOS x64/ARM64. Public registry publication requires the maintainer's verified registry accounts and successful package tests; it is not yet a public pip/npm install. See [developer guide](DEVELOPER_QUICKSTART.md) · [မြန်မာ](DEVELOPER_QUICKSTART_MM.md).
+
+မြန်မာ။ Package manager သို့မဟုတ် GitHub source/native SDK ဖြင့် ခေါ်သုံးရန် နည်းလမ်းနှစ်မျိုးရှိမည်။ လက်ရှိ OS အလိုက် native SDK release ကို ရယူ၍ တိုက်ရိုက် code တွင် အသုံးပြုနိုင်သည်။ pip/npm public package အတွက် စစ်ဆေးမှုနှင့် registry publication ဆက်လုပ်နေသည်။

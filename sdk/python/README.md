@@ -23,7 +23,7 @@ with Database("target/release/libatomdb.so", "inventory.atomdb",
 
 The callback streams rows; do not accumulate unbounded results. Synchronous API, do not re-enter the same handle from a callback; use worker threads/queues appropriate to your app. Write errors propagate; nonzero callback interruption is handled by native engine. Supports NULL/int/unsigned/finite float/bool/text/blob base types. Explicit local typed methods also support UUID, exact Decimal, DATE, TIME, UTC TIMESTAMP and lossless JSON text. The legacy base methods retain their base type mask. Remote typed API, async and additional platform packages still need verification/implementation. Private credentials should be kept in a trusted OS key store; Python process memory is not guaranteed erased. Never embed a server-owner private key in a distributable client or web browser.
 
-The Developer SDK wheel bundles the verified Linux x64 shared library. Install
+A verified platform Developer SDK wheel bundles its matching native library. Install
 local wheel with pip --no-index; from atomdb import connect, connect_remote,
 Unsigned. connect auto-locates native binary or ATOMDB_NATIVE_LIBRARY.
 Remote supports strict hybrid TLS by default and optional owner/reader key
@@ -73,3 +73,45 @@ missing = db.get("items", 999)  # None
 `Database.bulk_insert_sorted(table, rows, typed=True)` streams strictly increasing unique unsigned IDs into an empty unindexed table and explicitly negotiates UUID, Decimal, DateDays, TimeMicros, TimestampMicros and JsonText. Default mode is unchanged for base types and explicit TimestampMicros; other extended types require opt-in. Malformed values, cancellation or ordering failure roll back the entire bulk operation. All validation, row bounds and transaction guarantees are enforced by the native engine.
 
 မြန်မာ။ `typed=True` သုံးပြီး UUID၊ Decimal၊ Date/Time၊ Timestamp၊ JSON တို့ကို အများအပြား streaming ဖြင့် ထည့်နိုင်သည်။ ID တက်စဉ်၊ empty unindexed table လိုအပ်ပြီး မှားယွင်းလျှင် အကုန် rollback လုပ်သည်။
+
+## Platform wheel (registry candidate, native embedded preview)
+
+Install a wheel produced and runtime-verified for your operating system and
+processor. No Rust compiler, network access, or separate native library path
+is required at application runtime:
+
+```sh
+python -m pip install --no-index --no-deps /path/to/atomdb_sdk-0.4.0-py3-none-PLATFORM.whl
+```
+
+```python
+from atomdb import connect, Unsigned
+with connect("inventory.atomdb", create=True, password=b"replace-with-secure-password") as db:
+    db.execute("CREATE TABLE items(id UNSIGNED PRIMARY KEY, name TEXT)")
+    db.execute("INSERT INTO items VALUES (?,?)", (Unsigned(1), "မြန်မာစာ"))
+    print(db.get("items", 1))
+```
+
+Use a securely prompted password in production; do not hardcode credentials.
+`tools/package_python_sdk.py --build-native --output wheelhouse --commit FULL_SHA`
+builds the native library from the existing source with Rust 1.90, packages
+it with its dependency license inventory, and emits a local-host wheel.
+Linux wheels are emitted with a generic Linux tag; a registry-compatible
+manylinux wheel must be built in the pinned-baseline container, repaired and
+checked by auditwheel (see the manual Python package CI workflow). Windows
+and macOS wheels are built on the actual matching host architecture; macOS
+wheel deployment tags are derived from the actual Mach-O minimum, not a guess.
+CI installs the final wheels with pip into a new venv and verifies encrypted
+CRUD, reopen, Myanmar/emoji, native library auto-discovery, wrong-password
+and wrong-key rejection. A packaged preview does not constitute production
+certification. Only platform jobs with successful execution establish
+runtime coverage. Publication to PyPI is separate and not enabled here.
+
+မြန်မာ။ ကိုယ့် OS နှင့် CPU ကိုက်ညီပြီး CI စစ်ဆေးပြီးသော wheel ကို
+pip ဖြင့် အင်တာနက်မလိုဘဲ install လုပ်နိုင်သည်။ Native Rust engine ပါဝင်ပြီး
+ကိုယ်တိုင် library လမ်းကြောင်း သတ်မှတ်စရာမလိုပါ။ Database ကို offline
+ဖန်တီး၊ ဖတ်၊ ပြင်၊ ဖျက်၊ ပြန်ဖွင့်နိုင်ပြီး password မှား၊ key မှားလျှင်
+ဖိုင်မပြောင်းဘဲ error ပြန်ပေးကြောင်း consumer test တွင် စစ်ဆေးသည်။
+Linux manylinux အဖြစ် သတ်မှတ်ရာတွင် auditwheel စစ်ဆေးမှု အောင်ရမည်။
+CI runtime အောင်သည့် OS များကိုသာ အတည်ပြုနိုင်သည်။ PyPI သို့
+အလိုအလျောက် မတင်ထားပါ။

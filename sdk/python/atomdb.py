@@ -49,7 +49,7 @@ def locate_library(library=None):
     name={"windows":"atomdb.dll","linux":"libatomdb.so","darwin":"libatomdb.dylib"}.get(system)
     if name:
         here=Path(__file__).resolve().parent
-        for base in (here/"native",here.parent.parent/"native"):
+        for base in (here/"atomdb_native",here/"native",here.parent.parent/"native"):
             p=base/f"{system}-{arch}"/name
             if p.is_file():return p
     raise AtomError("native ATOM DB library not found; use the matching Developer SDK or set ATOMDB_NATIVE_LIBRARY")

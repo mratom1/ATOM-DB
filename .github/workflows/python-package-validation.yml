@@ -1,0 +1,106 @@
+name: Native Python wheel validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/python-package-validation.yml", "tools/package_python_sdk.py", "sdk/python/**", "src/**", "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE"]
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and repair inside matching manylinux baseline
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p python-wheels
+          docker run --rm -e COMMIT="$GITHUB_SHA" -e WHEEL_ARCH="${{ matrix.arch }}" -v "$PWD":/io -w /io quay.io/pypa/manylinux_2_28_${{ matrix.arch }} bash -euxo pipefail -c '
+            test "$(uname -m)" = "$WHEEL_ARCH"
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.90.0
+            export PATH="$HOME/.cargo/bin:$PATH"
+            py=/opt/python/cp312-cp312/bin/python
+            "$py" tools/package_python_sdk.py --build-native --output /tmp/native-wheel --commit "$COMMIT"
+            auditwheel show /tmp/native-wheel/*.whl
+            auditwheel repair --plat "manylinux_2_28_$WHEEL_ARCH" --wheel-dir /io/python-wheels /tmp/native-wheel/*.whl
+            auditwheel show /io/python-wheels/*.whl
+            "$py" -m venv /tmp/atom-consumer
+            unset ATOMDB_NATIVE_LIBRARY PYTHONPATH
+            /tmp/atom-consumer/bin/python -m pip install --no-index --no-deps /io/python-wheels/*.whl
+            cd /tmp
+            /tmp/atom-consumer/bin/python -I /io/sdk/python/test_installed_wheel.py | tee /io/python-wheels/runtime.txt
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-manylinux-${{ matrix.arch }}
+          path: python-wheels/*
+          if-no-files-found: error
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: x64
+            machine: AMD64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            machine: ARM64
+            target: aarch64-pc-windows-msvc
+          - runner: macos-15
+            arch: arm64
+            machine: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x64
+            machine: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.arch }}
+      - run: rustup toolchain install 1.90.0-${{ matrix.target }} --profile minimal
+      - name: Build actual host library and wheel
+        env:
+          RUSTUP_TOOLCHAIN: 1.90.0-${{ matrix.target }}
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        run: |
+          python -c "import platform, os; assert platform.machine().lower() == os.environ['EXPECTED_MACHINE'].lower(), platform.machine()"
+          python tools/package_python_sdk.py --build-native --output python-wheels --commit ${{ github.sha }}
+      - name: Install offline into new venv, run consumer from outside repository
+        shell: bash
+        run: |
+          set -euxo pipefail
+          source_dir="$PWD"
+          dir="$(mktemp -d)"
+          python -m venv "$dir/venv"
+          if [[ "${RUNNER_OS}" == Windows ]]; then
+            py="$dir/venv/Scripts/python.exe"
+          else
+            py="$dir/venv/bin/python"
+          fi
+          unset ATOMDB_NATIVE_LIBRARY PYTHONPATH
+          "$py" -m pip install --no-index --no-deps "$source_dir"/python-wheels/*.whl
+          cd "$dir"
+          "$py" -I "$source_dir/sdk/python/test_installed_wheel.py" | tee "$source_dir/python-wheels/runtime.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-native-${{ matrix.runner }}
+          path: python-wheels/*
+          if-no-files-found: error

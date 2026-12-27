@@ -1,6 +1,6 @@
 # ATOM DB Developer SDK 0.4.0 — development preview
 
-Choose embedded for offline mobile/desktop/server-local storage, or remote for an application backend connecting to ATOM DB server. Both use the independent Rust engine and .atomdb files. The packaged binary target in this checkpoint is Linux x86-64. Windows/Android/macOS/iOS need matching target-native binaries; do not use the Linux binary there. The SDK is not published to public registries or production-certified.
+Choose embedded for offline mobile/desktop/server-local storage, or remote for an application backend connecting to ATOM DB server. Both use the independent Rust engine and .atomdb files. The current [licensed native SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) has Windows, Linux and macOS x64/ARM64, Android AAR, and iOS XCFramework packages. The following older integrated Linux bundle examples remain scoped to that historical format. Public registries are not yet published; native Python wheel and Node tarball consumer CI is being validated separately. No full production certification.
 
 ## Start here — Linux x86-64 developer bundle
 
@@ -114,7 +114,7 @@ examples/developer/python/backend.py is a real loopback-only HTTP API with beare
 
 ## Deliberate limits
 
-Remote statements/resource budgets enforced. Rows provisional until success; transport failure/cancellation may leave write outcome uncertain, never blindly retry. Embedded atomic scripts and local nested savepoints available. Full multi-writer MVCC, key lifecycle, PostgreSQL/MySQL/MongoDB direct migration, distributed clusters, Windows/Android/Apple packages and full platform runtime validation remain incomplete. See TEST_REPORT_SDK.md and CURRENT_FEATURE_MATRIX.md.
+Remote statements/resource budgets enforced. Rows provisional until success; transport failure/cancellation may leave write outcome uncertain, never blindly retry. Embedded atomic scripts and local nested savepoints available. General multi-writer transaction semantics, complete operational key lifecycle, broader SQL/cluster features, production signing and full platform runtime remain incomplete. Native Windows/Android/Apple packages and tested SQLite/PostgreSQL/MySQL/MariaDB/MongoDB migrations now exist; see the current matrix for exact scope and caveats. See TEST_REPORT_SDK.md and CURRENT_FEATURE_MATRIX.md.
 
 ## Atomic batches and verified record interchange
 
@@ -129,3 +129,44 @@ Use Python RemoteDatabase.execute_batch(sql, params, on_row) with explicit batch
 ATOM DB core is [Apache-2.0](LICENSE) for commercial and personal projects. Keep the license and applicable notices when redistributing. Choose a tested artifact for your OS and architecture from the [current OS evidence](CURRENT_FEATURE_MATRIX.md#platform-evidence--do-not-conflate-earlier-os-tests-with-latest-source). No mandatory ATOM account, license key or relay is needed for local embedded or self-hosted use. Use test data until the applicable production gates pass.
 
 မြန်မာ။ ကိုယ်ပိုင် App တွင်လည်း စီးပွားဖြစ် App တွင်လည်း Apache 2.0 စည်းကမ်းအတိုင်း အသုံးပြုနိုင်သည်။ လိုအပ်သော license/notice များကို distribution ထဲထားပါ။ သင့် OS နှင့် architecture စမ်းသပ်အောင်မြင်ထားသော package ကိုသာ ရွေးပါ။
+
+## Direct source / GitHub native SDK (no public registry required)
+
+Download the matching OS/CPU package from [Releases](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227), verify its SHA-256 against SHA256SUMS, extract it, and run from the package root. A native binary is not interchangeable across OS or CPU.
+
+Linux/macOS, source Python wrapper:
+```sh
+export PYTHONPATH="$PWD/sdk/python"
+python /path/to/your/app.py
+```
+Windows PowerShell, source Python wrapper:
+```powershell
+$env:PYTHONPATH = Join-Path (Get-Location) "sdk/python"
+python C:\path\to\your\app.py
+```
+The wrapper finds the matching bundled native library automatically. An actual independently downloaded Linux x64 release archive was verified, imported from a separate consumer directory, and encrypted CRUD/reopen succeeded.
+
+```python
+from getpass import getpass
+from atomdb import connect, Unsigned
+password = getpass("Database owner password: ").encode("utf-8")
+with connect("new.atomdb", create=True, password=password) as db:
+    db.execute("CREATE TABLE items (id UNSIGNED PRIMARY KEY, name TEXT NOT NULL)")
+    db.execute("INSERT INTO items VALUES (?, ?)", (Unsigned(1), "မြန်မာ"))
+    print(db.query("SELECT name FROM items WHERE id=?", (Unsigned(1),)))
+```
+
+For source builds (Rust 1.90), clone the public source and build the independent engine:
+```sh
+git clone https://github.com/mratom1/ATOM-DB.git
+cd ATOM-DB
+cargo build --release --locked --lib
+```
+The source examples are in `examples/developer/` and `examples/sdk_quickstart.rs`. A Rust application may reference the Git source as a dependency (pin a verified tag):
+```toml
+[dependencies]
+atomdb = { git = "https://github.com/mratom1/ATOM-DB.git", tag = "sdk-0.4.0-licensed-20261227" }
+```
+The release includes the native C ABI header and library; Android uses the verified AAR and Java/Kotlin wrapper; iOS uses the XCFramework. For public Python and npm registry installs, the intended package names are `atomdb-sdk` and `@atomdb/embedded` (final npm scope depends on owner account). They are not published yet. Six desktop OS/CPU wheel and npm native-consumer CI gates are in progress; verified build artifacts can be installed locally before registry publishing. No mandatory ATOM service or internet is needed for embedded use once installed.
+
+မြန်မာ။ GitHub Release မှ OS/CPU ကိုက်ညီသည့် native SDK ရယူပါ။ Python wrapper ကို PYTHONPATH ထည့်၍ app ထဲမှာ တိုက်ရိုက် import လုပ်နိုင်သည်။ Linux x64 released SDK ကို download၊ SHA စစ်၊ သီးခြား consumer directory မှ native encrypted CRUD/reopen အမှန်တကယ် စမ်းအောင်ပြီးဖြစ်သည်။ Source code ကိုလည်း clone လုပ်၍ Rust build သို့မဟုတ် Git dependency အဖြစ် ခေါ်နိုင်သည်။ Python wheel/npm artifact များကို platform အလိုက် install runtime စစ်နေသည်။ Public registry ပေါ် မတင်ရသေးသရွေ့ public install command အောင်ပြီးဟု မဆိုလိုပါ။
