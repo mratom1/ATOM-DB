@@ -67,3 +67,10 @@ The benchmark generates a synthetic fixture, performs encrypted import and nativ
 ## မြန်မာလို အနှစ်ချုပ်
 
 မူရင်း database ကို overwrite မလုပ်ဘဲ ဖိုင်အသစ်ထဲ ပြောင်းရွှေ့ပါ။ Record count/value/constraint များ ပြန်စစ်ပါ။
+
+
+## Automatic database detection and PostgreSQL connector
+
+`migrate.py` uses the SQLite magic header or PostgreSQL connection syntax, provides `--plan`, and dispatches to a verified native importer. PostgreSQL 15+ requires optional psycopg 3 and a trusted read-only source connection; use `--source-env ATOMDB_POSTGRES_DSN` to avoid logging credentials. Add `--profile-values` for the row-size/JSON preflight. See [the migration guide](../../MIGRATION_GUIDE.md) for the strict/explicit mapped contract. MySQL/MariaDB and MongoDB URI recognition is not a working connector yet. Tests: `ATOMDB_POSTGRES_TEST_DSN=<disposable source connection> ATOMDB_NATIVE_LIBRARY=... python tools/migration/test_postgres_migration.py -v`; never point the integration fixture tests at production. `test_auto_migrate.py` also tests header detection and actual SQLite dispatch. Reports are schema metadata and should stay private.
+
+မြန်မာ။ `migrate.py` ဖြင့် source database အမျိုးအစား အရင် detect လုပ်ပြီး plan ထုတ်ပါ။ မူလ database မှာ data မပြင်ဘဲ supported schema/indices ကို native ဖိုင်ထဲ တည်ဆောက်သည်။ မကိုက်ညီသော semantic များကို report ပြပြီး explicit mapped mode သာ သုံးနိုင်သည်။ Test DSN ကို production database မသုံးရ။

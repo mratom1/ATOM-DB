@@ -66,3 +66,10 @@ missing = db.get("items", 999)  # None
 `get` returns the full row, primary ID first, or `None` for a missing row. An unknown/invalid table, invalid ID, unnegotiated type, closed handle, or corrupt database raises `AtomError`. It reads a local relational handle only (including supported local managed handles). For remote use the existing parameterized, authorized SQL API. Older native libraries keep their existing SQL API; the new method explicitly reports a missing native symbol. For large repeated read workloads, the existing `db.configure_buffers(32*1024**2, 8*1024**2)` explicitly selects a 32 MiB logical read-cache budget and 8 MiB staging budget; it is not a total process RAM guarantee. Measure the workload before increasing these budgets.
 
 မြန်မာ။ Local relational DB မှ ID ဖြင့် row တစ်ခု အမြန်ဖတ်ရန် `db.get("items", 1)` အသုံးပြုနိုင်သည်။ ID ပါဝင်သော tuple ပြန်ရပြီး row မရှိလျှင် None ဖြစ်သည်။ Table မရှိခြင်း၊ type မကိုက်ခြင်း၊ handle ပိတ်ထားခြင်းတို့ကို error ပြန်ပေးသည်။ Extended type များအတွက် typed=True သုံးပါ။ Remote တွင် ရှိပြီးသား permission စစ်သော SQL API သုံးရမည်။ Cache ကို လိုအပ်မှသာ explicit configure လုပ်ပါ။
+
+
+### Extended typed sorted bulk
+
+`Database.bulk_insert_sorted(table, rows, typed=True)` streams strictly increasing unique unsigned IDs into an empty unindexed table and explicitly negotiates UUID, Decimal, DateDays, TimeMicros, TimestampMicros and JsonText. Default mode is unchanged for base types and explicit TimestampMicros; other extended types require opt-in. Malformed values, cancellation or ordering failure roll back the entire bulk operation. All validation, row bounds and transaction guarantees are enforced by the native engine.
+
+မြန်မာ။ `typed=True` သုံးပြီး UUID၊ Decimal၊ Date/Time၊ Timestamp၊ JSON တို့ကို အများအပြား streaming ဖြင့် ထည့်နိုင်သည်။ ID တက်စဉ်၊ empty unindexed table လိုအပ်ပြီး မှားယွင်းလျှင် အကုန် rollback လုပ်သည်။

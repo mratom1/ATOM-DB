@@ -20,6 +20,12 @@ Independent, Rust-native database engine for embedded applications and experimen
 
 The individual feature specifications and test reports are evidence/reference documents, not competing status trackers. Use the implementation status and feature matrix for current progress.
 
+## Download embedded developer previews
+
+Successful **main** core [GitHub Actions runs](https://github.com/mratom1/ATOM-DB/actions/workflows/ci.yml) can provide platform-specific embedded SDK archives under Artifacts: native CLI, dynamic/static C ABI library, C header, Python SDK, dependency license inventory, checksums and packaged runtime smoke results. These are development previews, not production installers or server/cluster distributions. Use an archive from a successful run for your own OS/architecture; the short Git SHA is included in its name. Artifact retention is limited.
+
+မြန်မာ။ GitHub Actions အောင်ထားသော main run မှ Artifacts အောက်တွင် OS အလိုက် embedded SDK preview ကို ရယူနိုင်သည်။ CLI၊ native C library၊ Python SDK၊ checksum နှင့် အစစ်အမှန် packaged smoke test ရလဒ် ပါသည်။ Production installer သို့မဟုတ် distributed server release မဟုတ်ပါ။
+
 ## Build and test
 
 Rust 1.90.0, locked dependencies:

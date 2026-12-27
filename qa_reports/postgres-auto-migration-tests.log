@@ -1,0 +1,36 @@
+Native engine source: 67b40fba049ac2b219e7bce96050bc3d09264e4e
+PostgreSQL test server: 17.12, disposable cloud fixture; Python psycopg 3.3.11
+test_destination_no_clobber (__main__.Migration.test_destination_no_clobber) ... ok
+test_detect_projection_view_and_special_indexes (__main__.Migration.test_detect_projection_view_and_special_indexes) ... ok
+test_native_typed_stream (__main__.Migration.test_native_typed_stream) ... ok
+test_oversized_source_preflight_refuses_publication (__main__.Migration.test_oversized_source_preflight_refuses_publication) ... ok
+test_read_only_strict_fk_default_check (__main__.Migration.test_read_only_strict_fk_default_check) ... ok
+test_source_negative_pk_and_nonfinite_failure (__main__.Migration.test_source_negative_pk_and_nonfinite_failure) ... ok
+test_typed_bulk_rollback (__main__.Migration.test_typed_bulk_rollback) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 6.407s
+
+OK
+test_all_native_extended_types_exact_and_reopen (__main__.TypedSDK.test_all_native_extended_types_exact_and_reopen) ... ok
+test_direct_managed_lookup_survives_data_key_rotation (__main__.TypedSDK.test_direct_managed_lookup_survives_data_key_rotation) ... ok
+test_extended_sorted_bulk_exact_and_atomic (__main__.TypedSDK.test_extended_sorted_bulk_exact_and_atomic) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 3.337s
+
+OK
+test_exact_and_rollback (__main__.SortedBulk.test_exact_and_rollback) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 1.024s
+
+OK
+test_real_infinity_rowid_and_no_clobber (__main__.Mapped.test_real_infinity_rowid_and_no_clobber) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.880s
+
+OK
+
+Automatic source detector: test_detect_header_and_native_strict, test_detect_unimplemented_without_connect, test_reject_unknown_file (3 passed, actual run)

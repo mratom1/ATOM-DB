@@ -281,10 +281,11 @@ class Database(_Handle):
             out.append(row)
         self.each_typed(sql,params,collect)
         return out
-    def bulk_insert_sorted(self,table,rows):
+    def bulk_insert_sorted(self,table,rows,*,typed=False):
         """Stream (unsigned_id, *column_values) in strictly ascending ID order.
         Only empty unindexed tables. Iterator error/cancellation rolls back.
         TimestampMicros is an explicit native timestamp, not an integer field.
+        Pass typed=True for UUID, Decimal, DateDays, TimeMicros and JsonText.
         """
         self._enter()
         try:
@@ -309,6 +310,21 @@ class Database(_Handle):
                         elif isinstance(x,TimestampMicros):
                             if not -(2**63)<=x<2**63:raise AtomError("timestamp overflow")
                             v.tag=11;v.integer=x
+                        elif isinstance(x,(DateDays,TimeMicros,uuid.UUID,decimal.Decimal,JsonText)):
+                            if not typed:raise AtomError("extended bulk value requires typed=True")
+                            if isinstance(x,DateDays):
+                                if not -719162<=x<=2932896:raise AtomError("date out of range")
+                                v.tag=9;v.integer=x
+                            elif isinstance(x,TimeMicros):
+                                if not 0<=x<86400000000:raise AtomError("time out of range")
+                                v.tag=10;v.unsigned_value=x
+                            else:
+                                if isinstance(x,uuid.UUID):v.tag=7;b=x.bytes
+                                elif isinstance(x,decimal.Decimal):v.tag=8;b=_decimal_bytes(x)
+                                else:v.tag=12;b=x.encode("utf-8")
+                                total+=len(b)
+                                if total>16*1024*1024:raise AtomError("bulk row byte bound")
+                                buf=c.create_string_buffer(b);keep.append(buf);v.bytes=c.cast(buf,c.c_void_p).value;v.len=len(b)
                         elif isinstance(x,Unsigned):
                             if not 0<=x<2**64:raise AtomError("unsigned overflow")
                             v.tag=2;v.unsigned_value=x
@@ -328,7 +344,7 @@ class Database(_Handle):
                     return 0
                 except BaseException as e:errors.append(e);return -1
             callback=callback_type(next_row);n=c.c_uint64();name=table.encode("utf-8")
-            status=fn(self.handle,name,len(name),BASE_MASK|(1<<11),callback,None,c.byref(n))
+            status=fn(self.handle,name,len(name),FULL_MASK if typed else BASE_MASK|(1<<11),callback,None,c.byref(n))
             if errors:raise errors[0]
             self._check(status);return n.value
         finally:self._mutex.release()

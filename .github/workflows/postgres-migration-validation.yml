@@ -1,0 +1,58 @@
+name: ATOM DB PostgreSQL migration
+on:
+  push:
+    paths:
+      - 'tools/migration/**'
+      - 'sdk/python/**'
+      - 'src/**'
+      - 'Cargo.*'
+      - '.github/workflows/postgres-migration-validation.yml'
+  pull_request:
+    paths:
+      - 'tools/migration/**'
+      - 'sdk/python/**'
+      - 'src/**'
+      - 'Cargo.*'
+      - '.github/workflows/postgres-migration-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: atomqa
+          POSTGRES_PASSWORD: fixture-only-not-production
+          POSTGRES_DB: atomqa
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U atomqa -d atomqa"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'psycopg[binary]==3.3.11'
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo +1.90.0 build --release --locked --lib
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
+      - name: PostgreSQL source migration and native SDK validation
+        env:
+          ATOMDB_POSTGRES_TEST_DSN: postgresql://atomqa:fixture-only-not-production@127.0.0.1:5432/atomqa
+          ATOMDB_NATIVE_LIBRARY: ${{ github.workspace }}/target/release/libatomdb.so
+        run: |
+          python tools/migration/test_postgres_migration.py -v
+          python tools/migration/test_auto_migrate.py -v
+          python sdk/python/test_typed_sdk.py -v
+          python tools/migration/test_sorted_bulk.py -v
+          python tools/migration/test_sqlite_mapped_import.py -v

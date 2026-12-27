@@ -35,6 +35,20 @@ class TypedSDK(unittest.TestCase):
                 self.assertEqual(db.get("b",2**64-1)[1],"new")
                 db.execute("DELETE FROM b WHERE id=18446744073709551615")
                 self.assertIsNone(db.get("b",2**64-1))
+    def test_extended_sorted_bulk_exact_and_atomic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"bulk.atomdb"
+            row=(Unsigned(1),uuid.UUID("00000000-1234-4567-89ab-abcdef012345"),decimal.Decimal("-123.00001"),DateDays(-719162),TimeMicros(86399999999),TimestampMicros(-1),JsonText('{"n":1.000,"m":"မြန်မာ","n":1e0}'))
+            with Database(None,p,create=True,password=b"fixture") as db:
+                db.execute("CREATE TABLE t(id UNSIGNED PRIMARY KEY,u UUID,d DECIMAL,day DATE,clock TIME,ts TIMESTAMP,j JSON)")
+                with self.assertRaises(AtomError):db.bulk_insert_sorted("t",[row])
+                self.assertEqual(db.check(),(1,0))
+                for bad in (row[:6]+(JsonText("{"),),row[:3]+(DateDays(-719163),)+row[4:],row[:2]+(decimal.Decimal("NaN"),)+row[3:]):
+                    with self.assertRaises(AtomError):db.bulk_insert_sorted("t",[row,(Unsigned(2),)+bad[1:]],typed=True)
+                    self.assertEqual(db.check(),(1,0))
+                self.assertEqual(db.bulk_insert_sorted("t",[row],typed=True),1)
+            with Database(None,p,password=b"fixture") as db:
+                actual=db.get("t",1,typed=True);self.assertEqual(actual,row);self.assertEqual(tuple(map(type,actual)),tuple(map(type,row)))
     @unittest.skipUnless(os.name=="posix","managed local database requires Unix")
     def test_direct_managed_lookup_survives_data_key_rotation(self):
         with tempfile.TemporaryDirectory() as tmp:
