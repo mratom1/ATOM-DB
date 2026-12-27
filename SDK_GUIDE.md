@@ -331,3 +331,8 @@ All eight explicitly scoped embedded SDK packages completed actual CI and were i
 All six OS/CPU wheels passed real pip install and encrypted CRUD/reopen in isolated consumer virtual environments at [52134547913](https://github.com/mratom1/ATOM-DB/actions/runs/52134547913). Linux x86_64/aarch64 are source-built manylinux_2_28 wheels with auditwheel validation; macOS 13.0 x86_64/arm64 and Windows amd64/arm64 native wheels have honest platform tags. Independent download validated SHA-256 and every wheel RECORD member, actual runtime evidence and Apache-2.0 notices. Package name atomdb-sdk, 0.4.0; registry publication requires the owner’s trusted publisher. npm package scope is @mratom/atomdb; six-platform universal gate still running.
 
 မြန်မာ။ Python wheel ၆ မျိုးလုံး platform native CI တွင် pip install နှင့် encrypted CRUD/reopen အောင်မြင်ပြီး SHA-256/RECORD/Apache license အားလုံးကို ထပ်စစ်ထားသည်။ Linux manylinux ABI အစစ် စစ်ထားသည်။ npm ကို @mratom/atomdb အမည်ဖြင့် ဆက်လက်စမ်းနေသည်။
+
+
+**PyPI live — Python:** `python -m pip install atomdb-sdk`. [0.4.0 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
+
+မြန်မာ။ PyPI တွင် Python embedded SDK ကို တင်ပြီးဖြစ်သည်။ pip က ကိုယ့် OS/CPU အတွက် wheel တစ်ခုသာ ရွေးမည်။

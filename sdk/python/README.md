@@ -115,3 +115,8 @@ pip ဖြင့် အင်တာနက်မလိုဘဲ install လုပ
 Linux manylinux အဖြစ် သတ်မှတ်ရာတွင် auditwheel စစ်ဆေးမှု အောင်ရမည်။
 CI runtime အောင်သည့် OS များကိုသာ အတည်ပြုနိုင်သည်။ PyPI သို့
 အလိုအလျောက် မတင်ထားပါ။
+
+
+**PyPI live — Python:** `python -m pip install atomdb-sdk`. [0.4.0 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
+
+မြန်မာ။ PyPI တွင် Python embedded SDK ကို တင်ပြီးဖြစ်သည်။ pip က ကိုယ့် OS/CPU အတွက် wheel တစ်ခုသာ ရွေးမည်။

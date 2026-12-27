@@ -37,6 +37,7 @@ def verify_tarball(tgz,dest,commit):
     for path,digest in expected.items():
         if sha(contents[path])!=digest: raise ValueError(f'package file checksum mismatch: {path}')
     meta=json.loads((pkg/'PACKAGE.json').read_text()); node=json.loads((pkg/'package.json').read_text())
+    if (pkg/'package.json').read_bytes()!=(pkg/'PACKAGED-MANIFEST.json').read_bytes(): raise ValueError('canonical npm manifest differs from original')
     if node.get('name')!='@mratom/atomdb' or node.get('version')!='0.4.0' or node.get('license')!='Apache-2.0' or node.get('private') is not True or node.get('scripts')!={} or node.get('dependencies') or node.get('optionalDependencies') or node.get('devDependencies'):
         raise ValueError('unexpected native package metadata')
     os_,cpu=meta.get('os'),meta.get('arch')
@@ -44,7 +45,7 @@ def verify_tarball(tgz,dest,commit):
         raise ValueError('platform/source/API mismatch')
     native={f for f in contents if f.startswith('native/')}
     if native!={f'native/{os_}-{cpu}/atomdb.node',f'native/{os_}-{cpu}/{LIB[os_]}'}: raise ValueError('unexpected native binary layout')
-    if set(contents)-set(SHARED)-{'package.json','PACKAGE.json','CHECKSUMS.sha256'}-native-{f for f in contents if f.startswith('third-party-licenses/')}:
+    if set(contents)-set(SHARED)-{'package.json','PACKAGE.json','PACKAGED-MANIFEST.json','CHECKSUMS.sha256'}-native-{f for f in contents if f.startswith('third-party-licenses/')}:
         raise ValueError('unexpected non-native package file')
     qa=tgz.parent/'PACKAGED_NODE_TEST_RESULT.txt'; report=qa.read_text()
     for marker in ('NODE SDK: real encrypted create','NODE SDK: offline npm consumer import and embedded-only remote gate passed'):
@@ -59,7 +60,7 @@ def assemble(packages,stage,commit,publishable):
             if platform in seen: raise ValueError(f'duplicate platform {platform}')
             seen[platform]=True; nodes.append(node); artifact_hashes['-'.join(platform)]=sha(tgz)
             for rel,f in files(pkg).items():
-                if rel in ('package.json','PACKAGE.json','CHECKSUMS.sha256'): continue
+                if rel in ('package.json','PACKAGE.json','PACKAGED-MANIFEST.json','CHECKSUMS.sha256'): continue
                 if rel=='third-party-licenses/DEPENDENCY-LICENSES.txt': inventory.update(f.read_text().splitlines()); continue
                 dest=stage/rel; dest.parent.mkdir(parents=True,exist_ok=True)
                 if dest.exists():
@@ -75,6 +76,7 @@ def assemble(packages,stage,commit,publishable):
     if publishable: manifest['publishConfig']={'access':'public'}
     else: manifest.pop('publishConfig',None)
     (stage/'package.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8',newline='\n')
+    shutil.copyfile(stage/'package.json',stage/'PACKAGED-MANIFEST.json')
     (stage/'PACKAGE.json').write_text(json.dumps({'commit':commit,'version':'0.4.0','node':'v24.24.0','napi':8,'platforms':['-'.join(x) for x in sorted(EXPECTED)],'scope':'embedded only; no remote capability','source_tarball_sha256':artifact_hashes,'publication_metadata_enabled':publishable},indent=2)+'\n',encoding='utf-8',newline='\n')
     (stage/'third-party-licenses/DEPENDENCY-LICENSES.txt').write_text('\n'.join(sorted(inventory))+'\n',encoding='utf-8',newline='\n')
     (stage/'CHECKSUMS.sha256').write_text(''.join(f'{sha(f)}  {rel}\n' for rel,f in sorted(files(stage).items())),encoding='utf-8',newline='\n')

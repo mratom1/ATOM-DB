@@ -70,3 +70,8 @@ ATOM DB core ကို [Apache 2.0](LICENSE) အောက်တွင် persona
 [Native SDK Release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) တွင် Windows/Linux/macOS x64/ARM64၊ Android AAR၊ iOS XCFramework ပါသည်။ ကိုက်ညီသော native archive ကို ဖြည်၊ SHA256SUMS စစ်ပြီး Python wrapper ကို Windows PowerShell တွင် `$env:PYTHONPATH = Join-Path (Get-Location) "sdk/python"`၊ Linux/macOS တွင် `export PYTHONPATH="$PWD/sdk/python"` ထည့်သုံးနိုင်သည်။ `from atomdb import connect` ဟု ခေါ်ပြီး encrypted CRUD လုပ်နိုင်သည်။ Linux x64 released bundle ကို သီးခြား consumer directory တွင် အစစ်အမှန် import/CRUD/reopen စမ်းအောင်ထားသည်။ [English guide အပြည့်အစုံ](DEVELOPER_QUICKSTART.md#direct-source--github-native-sdk-no-public-registry-required) နှင့် source examples ကို ကြည့်ပါ။
 
 `git clone https://github.com/mratom1/ATOM-DB.git` လုပ်၍ `cargo build --release --locked --lib` နဲ့ native library ကို ကိုယ်တိုင် build လုပ်နိုင်သည်။ Python pip နှင့် Node npm package များအတွက် platform CI ပြင်ဆင်စမ်းသပ်နေပြီး public registry ပေါ် မတင်ရသေးပါ။
+
+
+**PyPI live — Python:** `python -m pip install atomdb-sdk`. [0.4.0 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
+
+မြန်မာ။ PyPI တွင် Python embedded SDK ကို တင်ပြီးဖြစ်သည်။ pip က ကိုယ့် OS/CPU အတွက် wheel တစ်ခုသာ ရွေးမည်။

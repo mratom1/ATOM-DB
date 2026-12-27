@@ -103,7 +103,7 @@ jobs:
           path: verified-native-artifacts
       - name: Validate all six packages and install assembled tarball offline
         env:
-          PREPARE_PUBLIC_METADATA: ${{ inputs.publishable }}
+          PREPARE_PUBLIC_METADATA: ${{ github.event_name == 'push' || inputs.publishable }}
         run: |
           args=()
           if [[ "$PREPARE_PUBLIC_METADATA" == true ]]; then args+=(--publishable); fi

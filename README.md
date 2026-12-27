@@ -8,6 +8,80 @@ Independent, Rust-native database engine for embedded applications and experimen
 
 မြန်မာ။ 0.4.0 သည် Apache-2.0 အောက်ရှိ အများသုံး developer preview ဖြစ်သည်။ Desktop OS/architecture ၆ မျိုး၊ Android AAR နှင့် iOS XCFramework စုစုပေါင်း native SDK package ၈ မျိုးအတွက် CI အောင်ပြီး download ပြန်လုပ်၍ checksum အကုန်စစ်ထားသည်။ iOS iPhone simulator နှင့် Android x86_64 emulator အစစ်တွင် run စမ်းပြီးဖြစ်သည်။ ဖုန်းအစစ်၊ browser offline runtime၊ server/Studio နှင့် production security gate များကို [current matrix](CURRENT_FEATURE_MATRIX.md) တွင် အမှန်အတိုင်း ဖော်ပြထားသည်။
 
+## Start using ATOM DB — choose your language / အသုံးပြုမည့် နည်းလမ်း
+
+**Python is now published on [PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/).** One install command chooses the native wheel for your OS and CPU automatically. No need to download all six files. The PyPI distribution is an **embedded** database SDK, not the server executable. Package installation requires internet initially; local database operation works offline without any ATOM account or license key.
+
+မြန်မာ။ Python ကို PyPI တွင် တင်ပြီးဖြစ်သည်။ `pip install atomdb-sdk` လုပ်လျှင် ကိုယ့် OS နှင့် CPU အတွက် wheel တစ်ခုကိုသာ အလိုအလျောက် download/install လုပ်ပါမည်။ OS အားလုံးကို တစ်ခါတည်း download မလုပ်ပါ။ Embedded SDK ဖြစ်၍ ကိုယ်ပိုင် database ဖိုင်ကို local/offline တွင် ဖွင့်သုံးနိုင်ပြီး ATOM ပိုင် server သို့ မဖြစ်မနေ ချိတ်ရန် မလိုပါ။
+
+| Language / အသုံးပြုမည့် နေရာ | Install / အသုံးပြုနည်း | Current verified scope / လက်ရှိအခြေအနေ |
+|---|---|---|
+| Python — local backend, desktop, scripts | `pip install atomdb-sdk` · `from atomdb import connect` | **Published:** Windows/Linux/macOS x64 & ARM64; six native runtime-tested wheels |
+| Node.js / TypeScript — backend/desktop | `npm install @mratom/atomdb` · `require('@mratom/atomdb')` | **Pending npm publication:** native package CI running; this command is not live yet |
+| Rust — apps or native backend | Git dependency pinned to verified tag (example below) | Native Rust engine source; not published to crates.io |
+| C / C++ | [Native SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227), `include/atomdb.h` + matching shared/static library | Desktop x64/ARM64 C ABI packages verified |
+| Android Java / Kotlin | [AAR](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-android.aar) · `implementation(files("libs/atomdb-android.aar"))` | ARM64-v8a/x86_64 native libs; API36 x86_64 emulator runtime passed |
+| iOS Swift / Objective-C | [XCFramework](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-0.4.0-preview-ios-xcframework-1b16c42.tar.gz), add in Xcode, `import AtomDB` | Device ARM64 slice + universal simulator; actual ARM64 simulator C ABI runtime passed |
+| Flutter / Dart | Source package `sdk/dart` as path dependency + corresponding native library | Scoped Dart FFI runtime verified; pub.dev and all OS Flutter bindings pending |
+| Go | Local source module `sdk/go`, cgo + matching native library | Earlier Linux embedded/TLS tests verified; see examples/guide for linker setup |
+| C# / .NET | Source `sdk/dotnet`, matching native shared library | Earlier Linux local package verified; public NuGet and full target matrix pending |
+| Website/browser | Call your own backend over HTTPS, backend uses ATOM DB SDK/remote server | Browser-native offline WASM storage not released |
+
+မြန်မာ။ Developer သုံးမည့် language နှင့်ကိုက်ညီသည့် SDK ကို အထက်ပါ ဇယားမှ ရွေးပါ။ Python ကို pip မှ တန်းယူနိုင်သည်။ npm သည် မကြာမီ ပေါင်းထည့်မည့် package ဖြစ်ပြီး public registry တင်ပြီးမှ command အလုပ်လုပ်မည်။ Rust၊ C/C++၊ Flutter၊ Go၊ C# အတွက် GitHub source/native SDK နှင့် သက်ဆိုင်ရာ integration guide ကို လက်ရှိ အသုံးပြုနိုင်သည်။ Android နှင့် iOS တို့အတွက် AAR/XCFramework သည် app ထဲထည့်သုံးမည့် native library ဖြစ်ပြီး app installer မဟုတ်ပါ။ Browser JavaScript က database password/private key ကို တိုက်ရိုက် မကိုင်သင့်ပါ၊ မိမိ backend API မှ ခေါ်သုံးပါ။
+
+### Python quick start (Windows, Linux, macOS)
+
+```sh
+python -m pip install atomdb-sdk
+```
+
+```python
+from getpass import getpass
+from atomdb import connect, Unsigned
+
+password = getpass("Database password: ").encode("utf-8")
+with connect("my-new-db.atomdb", create=True, password=password) as db:
+    db.execute("CREATE TABLE items (id UNSIGNED PRIMARY KEY, name TEXT NOT NULL)")
+    db.execute("INSERT INTO items VALUES (?, ?)", (Unsigned(1), "မြန်မာ"))
+    print(db.query("SELECT name FROM items WHERE id=?", (Unsigned(1),)))
+```
+
+Use a new database filename for creation. Python >=3.10, Linux glibc >=2.28, macOS >=13, supported Windows x64/ARM64. Public PyPI wheel install in a fresh Linux environment and encrypted CRUD/reopen were actually verified; six platform wheel installs passed CI. See the [complete developer guide](DEVELOPER_QUICKSTART.md) for existing database opening, streaming, typed parameters, and server credentials.
+
+### Manual download / source code
+
+[Download SDK by OS and CPU from GitHub Releases](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227). Keep the license and notice, verify the SHA-256 manifest, and use the correct platform's native binary. Python may also install a compatible GitHub wheel automatically, without PyPI:
+
+```sh
+python -m pip install --no-deps --require-hashes -r https://raw.githubusercontent.com/mratom1/ATOM-DB/main/release/python-requirements.txt
+```
+
+Build the independent engine yourself:
+
+```sh
+git clone https://github.com/mratom1/ATOM-DB.git
+cd ATOM-DB
+cargo build --release --locked --lib
+```
+
+Use as a Git dependency in Rust (Cargo):
+
+```toml
+[dependencies]
+atomdb = { git = "https://github.com/mratom1/ATOM-DB.git", tag = "sdk-0.4.0-licensed-20261227" }
+```
+
+မြန်မာ။ Source code တိုက်ရိုက်လိုချင်သူ GitHub clone လုပ်ပြီး Rust 1.90 ဖြင့် build နိုင်သည်။ Binary သီးသန့်လိုသူသည် Releases မှ OS/CPU ကိုက်ညီတာကို ရယူပါ။ PyPI မသုံးလိုသူအတွက် GitHub မှ wheel ကို hash စစ်၍ auto-select install လုပ်မည့် command လည်း အထက်တွင် ပါသည်။
+
+### Which mode? ဘယ်အတွက် သုံးမလဲ
+
+- **Embedded/offline:** Put the database engine inside your mobile/desktop app or local backend; it reads/writes your own `.atomdb` files. No database server, mandatory internet, owner-operated relay or license key. This is the scope of the published PyPI/native embedded packages.
+- **Self-hosted server:** Build the separate native `atomdb-server` with the appropriate server/PQ features and use a compatible remote SDK from your backend. Your server stores your data. The embedded-only PyPI/native package does not automatically supply the server or enable remote TLS; see [security and server integration](DEVELOPER_QUICKSTART.md#backend--website).
+- **Distributed:** Tested fixed-membership raw replication/routing exists as a scoped development feature, not fully production-certified general distributed SQL.
+- **Web:** Put database connections/credentials on your own backend, never in browser frontend JS. Browser-native offline WASM remains unverified.
+
+မြန်မာ။ Embedded သည် ကိုယ့် device/app ဒေတာကို local ဖိုင်အဖြစ် သိမ်းဆည်းသုံးစွဲမည်။ Server သည် ကိုယ့် backend/server ပေါ်တွင် database တည်ဆောက်ပြီး မှန်ကန်သော credential/TLS ဖြင့် client များ ချိတ်မည်။ Distributed သည် server node အများအပြားအသုံးပြုရန် ဖြစ်သော်လည်း full production distributed SQL စစ်ဆေးမှု မပြီးသေးပါ။ Web app တွင် backend က database ခေါ်သုံးရမည်။ Developer များ၏ data သည် ATOM DB ပိုင်ရှင်၏ VPS မှ မဖြစ်မနေဖြတ်သန်းခြင်းမရှိပါ။
+
 ## Start here
 
 - [Implementation status — what works and what is left](IMPLEMENTATION_STATUS.md)
@@ -103,9 +177,9 @@ Planned **optional** commercial offerings: supported deployments and migration a
 
 ## Developer installation
 
-[Download native SDK by OS/CPU](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) or [use source from GitHub](DEVELOPER_QUICKSTART.md#direct-source--github-native-sdk-no-public-registry-required). All six [Python wheel CI jobs](https://github.com/mratom1/ATOM-DB/actions/runs/52134547913) have passed actual offline installation and encrypted CRUD/reopen on Linux, Windows and macOS x64/ARM64. Linux wheels are auditwheel-repaired manylinux_2_28 builds. Node-API universal package checks continue across those six targets. Public registry publication requires the maintainer's verified registry accounts and successful package tests; it is not yet a public pip/npm install. See [developer guide](DEVELOPER_QUICKSTART.md) · [မြန်မာ](DEVELOPER_QUICKSTART_MM.md).
+[Download native SDK by OS/CPU](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) or [use source from GitHub](DEVELOPER_QUICKSTART.md#direct-source--github-native-sdk-no-public-registry-required). All six [Python wheel CI jobs](https://github.com/mratom1/ATOM-DB/actions/runs/52134547913) have passed actual offline installation and encrypted CRUD/reopen on Linux, Windows and macOS x64/ARM64. Linux wheels are auditwheel-repaired manylinux_2_28 builds. Node-API universal package checks continue across those six targets. Python is live on PyPI; npm publication is pending the six-target native package gate. See [developer guide](DEVELOPER_QUICKSTART.md) · [မြန်မာ](DEVELOPER_QUICKSTART_MM.md).
 
-မြန်မာ။ Package manager သို့မဟုတ် GitHub source/native SDK ဖြင့် ခေါ်သုံးရန် နည်းလမ်းနှစ်မျိုးရှိမည်။ လက်ရှိ OS အလိုက် native SDK release ကို ရယူ၍ တိုက်ရိုက် code တွင် အသုံးပြုနိုင်သည်။ pip/npm public package အတွက် စစ်ဆေးမှုနှင့် registry publication ဆက်လုပ်နေသည်။
+မြန်မာ။ Package manager သို့မဟုတ် GitHub source/native SDK ဖြင့် ခေါ်သုံးရန် နည်းလမ်းနှစ်မျိုးရှိမည်။ လက်ရှိ OS အလိုက် native SDK release ကို ရယူ၍ တိုက်ရိုက် code တွင် အသုံးပြုနိုင်သည်။ Python သည် PyPI တွင် အသုံးပြုနိုင်ပြီ။ npm public package ကို စစ်ဆေးပြီးမှ တင်မည်။
 
 
 **GitHub Python install (auto-select OS/CPU, hash-verified):**

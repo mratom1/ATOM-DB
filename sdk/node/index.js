@@ -1,8 +1,24 @@
 'use strict';
 const path = require('path');
+const fs = require('fs');
 const manifest = require('./package.json');
-const packaged = Array.isArray(manifest.os) && Array.isArray(manifest.cpu);
-if (packaged && (!manifest.os.includes(process.platform) || !manifest.cpu.includes(process.arch))) throw new Error(`ATOM DB SDK package does not support ${process.platform}-${process.arch}`);
+// npm may normalize its own installed metadata (e.g. omit cpu). The
+// engine's packaged platform/scope are determined by the bundled manifest,
+// NOT mutable npm metadata, and the packaged loader can never use a source override.
+const metadataPath = path.join(__dirname,'PACKAGE.json');
+const canonicalPath = path.join(__dirname,'PACKAGED-MANIFEST.json');
+const packaged = fs.existsSync(metadataPath);
+if (!packaged && (Object.hasOwn(manifest,'os') || Object.hasOwn(manifest,'cpu') || fs.existsSync(canonicalPath))) throw new Error('ATOM DB SDK package manifest missing');
+if (packaged) {
+  const metadata=JSON.parse(fs.readFileSync(metadataPath,'utf8'));
+  const canonical=JSON.parse(fs.readFileSync(canonicalPath,'utf8'));
+  const allowed=new Set(['linux-x64','linux-arm64','darwin-x64','darwin-arm64','win32-x64','win32-arm64']);
+  const platforms=Array.isArray(metadata.platforms)?metadata.platforms:[`${metadata.os}-${metadata.arch}`];
+  if (metadata.version!=='0.4.0'||metadata.napi!==8||typeof metadata.scope!=='string'||!metadata.scope.startsWith('embedded only;')||canonical.name!=='@mratom/atomdb'||canonical.version!==metadata.version||canonical.license!=='Apache-2.0'||!platforms.length||new Set(platforms).size!==platforms.length||platforms.some(v=>!allowed.has(v))||!Array.isArray(canonical.os)||!Array.isArray(canonical.cpu)) throw new Error('ATOM DB SDK package manifest invalid');
+  const canonicalPlatforms=canonical.os.flatMap(os=>canonical.cpu.map(cpu=>`${os}-${cpu}`));
+  if (new Set(canonicalPlatforms).size!==canonicalPlatforms.length||canonicalPlatforms.length!==platforms.length||canonicalPlatforms.some(v=>!platforms.includes(v))) throw new Error('ATOM DB SDK package platform manifests disagree');
+  if (!platforms.includes(`${process.platform}-${process.arch}`)) throw new Error(`ATOM DB SDK package does not support ${process.platform}-${process.arch}`);
+}
 const native = require((!packaged && process.env.ATOMDB_NODE_ADDON) || path.join(__dirname, 'native', `${process.platform}-${process.arch}`, 'atomdb.node'));
 function bounds(rows,bytes){
   if(!Number.isInteger(rows)||rows<1||rows>10000||!Number.isInteger(bytes)||bytes<128||bytes>16*1024*1024)throw new RangeError('row/byte budget outside bounds');

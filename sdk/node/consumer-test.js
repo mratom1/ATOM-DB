@@ -1,20 +1,50 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {Database,int64}=require('@mratom/atomdb');
 const crypto=require('node:crypto');
+const {isDeepStrictEqual}=require('node:util');
 const pkgRoot=path.dirname(require.resolve('@mratom/atomdb/package.json'));
-const metadata=JSON.parse(fs.readFileSync(path.join(pkgRoot,'package.json'),'utf8'));
-assert.ok(metadata.os.includes(process.platform));
-assert.ok(metadata.cpu.includes(process.arch));
-assert.ok(metadata.os.length===1 || metadata.os.length===3);
-assert.ok(metadata.cpu.length===1 || metadata.cpu.length===2);
-assert.equal(metadata.license,'Apache-2.0');
-assert.equal(metadata.name,'@mratom/atomdb');
+const installedBytes=fs.readFileSync(path.join(pkgRoot,'package.json'));
+const canonicalBytes=fs.readFileSync(path.join(pkgRoot,'PACKAGED-MANIFEST.json'));
+const metadata=JSON.parse(installedBytes);
+const canonical=JSON.parse(canonicalBytes);
+const bundled=JSON.parse(fs.readFileSync(path.join(pkgRoot,'PACKAGE.json'),'utf8'));
+assert.equal(canonical.name,'@mratom/atomdb');
+assert.equal(canonical.version,'0.4.0');
+assert.equal(canonical.license,'Apache-2.0');
+assert.ok(canonical.os.includes(process.platform));
+assert.ok(canonical.cpu.includes(process.arch));
+const platforms=Array.isArray(bundled.platforms)?bundled.platforms:[`${bundled.os}-${bundled.arch}`];
+assert.ok(platforms.includes(`${process.platform}-${process.arch}`));
+assert.ok(bundled.scope.startsWith('embedded only;'));
+const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
+const entries=new Map();
 for(const line of fs.readFileSync(path.join(pkgRoot,'CHECKSUMS.sha256'),'utf8').trim().split(/\r?\n/)) {
   const match=/^([a-f0-9]{64})  (.+)$/.exec(line);
   assert.ok(match,'checksum manifest row');
-  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(pkgRoot,match[2]))).digest('hex'),match[1],match[2]);
+  const rel=match[2];
+  assert.ok(!path.isAbsolute(rel)&&!rel.includes('\\')&&!rel.split('/').includes('..')&&!entries.has(rel),'safe unique checksum path');
+  entries.set(rel,match[1]);
+  if(rel==='package.json') {
+    // npm's package.json may be normalized. The original bytes must still
+    // match the separately checksummed canonical package manifest; only
+    // semantically equivalent JSON or the observed omission of cpu is accepted.
+    assert.equal(sha(canonicalBytes),match[1],'original packaged package.json');
+    if(sha(installedBytes)!==match[1]) {
+      const equivalent=isDeepStrictEqual(metadata,canonical);
+      const missingCpu=!Object.hasOwn(metadata,'cpu')&&isDeepStrictEqual({...metadata,cpu:canonical.cpu},canonical);
+      if(!equivalent&&!missingCpu) {
+        const keys=[...new Set([...Object.keys(metadata),...Object.keys(canonical)])].sort();
+        console.error('Unexpected npm metadata keys:',Object.keys(metadata).sort().join(','));
+        console.error('Differing metadata fields:',keys.filter(k=>!isDeepStrictEqual(metadata[k],canonical[k])).join(','));
+        assert.fail('npm changed non-permitted package metadata');
+      }
+      console.log(`Verified npm package.json normalization: ${missingCpu?'omitted cpu only':'semantic equivalence'}`);
+    }
+  } else assert.equal(sha(fs.readFileSync(path.join(pkgRoot,rel))),match[1],rel);
 }
+for(const rel of ['package.json','PACKAGED-MANIFEST.json','PACKAGE.json',`native/${process.platform}-${process.arch}/atomdb.node`]) assert.ok(entries.has(rel),`missing checksum: ${rel}`);
+assert.equal(entries.get('package.json'),entries.get('PACKAGED-MANIFEST.json'),'canonical manifest bytes');
+const {Database,int64}=require('@mratom/atomdb');
 
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'atomdb-node-test-'));
 const file=path.join(tmp,'data.atomdb'), password=Buffer.from('fixture test password');

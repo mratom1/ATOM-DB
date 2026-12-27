@@ -217,3 +217,9 @@ All eight explicitly scoped embedded SDK packages completed actual CI and were i
 Six platform wheel jobs [52134547913](https://github.com/mratom1/ATOM-DB/actions/runs/52134547913) passed real isolated installation and encrypted CRUD/reopen plus incorrect password/key. Both manylinux_2_28 wheels built in appropriate native containers and auditwheel-repaired. Downloaded all six archives, validated complete RECORD, exact source 3c181c4, license and pinned artifact hashes. Node Windows/macOS native compile succeeded but npm pack failed; deterministic npm-compatible tarball repair, consumer install retained. Public npm scope @mratom/atomdb. No registry publication until verified account trust.
 
 မြန်မာ။ Python wheel ၆ မျိုးလုံး runtime အစစ်အောင်၊ Node package archive ထုတ်ခြင်းအဆင့်အမှားကို ပြင်ပြီး ပြန်စမ်းနေသည်။
+
+
+### Public PyPI publication — 2026-12-27
+User configured pending OIDC publisher; [52137442120](https://github.com/mratom1/ATOM-DB/actions/runs/52137442120) prepare and publish succeeded. Public PyPI API returned six wheels, all pinned SHA-256 identical to independently verified CI and GitHub release assets. Fresh venv installed atomdb-sdk==0.4.0 directly from pypi.org and actual encrypted CRUD/reopen PASS. Source uses Apache-2.0, native embedded scope. npm registry pending.
+
+မြန်မာ။ PyPI public registry တွင် wheel ၆ မျိုး တင်အောင်မြင်ပြီး pip တိုက်ရိုက် install နှင့် encrypted CRUD/reopen စစ်အောင်ထားသည်။
