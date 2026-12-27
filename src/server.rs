@@ -828,7 +828,7 @@ impl State{
         let mut control=crate::sql::QueryControl::new(Some(deadline.duration_since(now)),Some(self.options.max_query_work),None)?;
         let mut rows=0u32;let mut total=0u32;
         let authorize=|_:&str,id,write|{
-            if principal.role!=Role::Admin&&(!principal.ids.contains(&id)||write&&principal.role!=Role::Writer){
+            if principal.role!=Role::Admin&&(id==0||!principal.ids.contains(&id)||write&&principal.role!=Role::Writer){
                 return Err(Error::Invalid("remote table access denied"));
             }
             if write{self.audit.log(peer,name,"sql_write","intent")?;}

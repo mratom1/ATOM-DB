@@ -309,3 +309,9 @@ All eight explicitly scoped embedded SDK packages completed actual CI and were i
 All six Node-API platform consumers and universal package passed [CI](https://github.com/mratom1/ATOM-DB/actions/runs/52139323293); fresh Linux consumer installed the published 0.4.0 from npm and verified encrypted CRUD, UINT64 max, Myanmar Unicode/emoji, blobs, savepoints, wrong password, reopen, and embedded-only remote rejection. Published universal tarball SHA-256: `b3c9f4de2bb8363c31d4be47c601463ed2ec1ea15f45e153e1534f4371627f4a`.
 
 မြန်မာ။ npm public registry မှ တိုက်ရိုက် install လုပ်ပြီး real native engine ဖြင့် စမ်းအောင်သည်။
+
+### Strict-PQ remote metadata and direct CRUD — 2026-12-28 MMT
+
+Linux x64 Rust 1.90.0 server-pq debug build with only Argon2/blake2 dependencies optimized; unchanged security settings. Executed `python3 tools/qa/studio_remote_catalog_e2e.py --bin-dir target/debug`: PASS (real loopback strict ML-DSA-65 TLS, owner/scoped reader/writer, ACL-filtered pagination, private metadata/global status/DDL denied, parameterized Myanmar CRUD and unchanged original records). `cargo test --locked --features server-pq --config 'profile.dev.package.argon2.opt-level=3' --config 'profile.dev.package.blake2.opt-level=3' --test studio_metadata --test ffi -- --test-threads=1`: 16 passed, 0 failed. Actual matching native remote Dart consumer validated strict credential/certificate failures, visible authorized table and all CRUD operations. No remote DDL or production release assertion. Existing PyPI/npm 0.4.0 embedded packages unchanged.
+
+မြန်မာ။ Cloud Linux QA မှာ server အစစ်နှင့် TLS၊ permission၊ လိုအပ်သော metadata/CRUD ကို စစ်ပြီး အောင်မြင်သည်။ Local native regression ၁၆ ခု အောင်သည်။ Embedded package version မပြောင်းထားပါ။ Production installer သို့မဟုတ် အခြား OS runtime အောင်မြင်မှုဟု မဆိုပါ။

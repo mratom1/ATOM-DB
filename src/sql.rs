@@ -1527,7 +1527,7 @@ impl PreparedStatement {
     #[cfg(feature="server")]
     pub(crate) fn validate_remote_read_only(&self,parameters:&[Value])->Result<()>{
         match self.bound_statement(parameters)?{
-            Stmt::Select{..}=>Ok(()),
+            Stmt::Select{..}|Stmt::ShowTables(..)|Stmt::Describe(_)|Stmt::ShowIndexes(_)|Stmt::ShowChecks(_)|Stmt::ShowStatus=>Ok(()),
             Stmt::Explain(inner) if matches!(*inner,Stmt::Select{..})=>Ok(()),
             _=>Err(Error::Invalid("remote read-only query required")),
         }
@@ -1559,8 +1559,42 @@ impl PreparedStatement {
     )->Result<()>{
         let stmt=self.bound_statement(parameters)?;
         let mut tx=db.transaction()?;
-        authorize_remote_statement(&mut tx,&stmt,&mut authorize,false)?;
-        execute(&mut tx,stmt,control,&mut out)?;
+        match stmt {
+            Stmt::ShowTables(limit,mut skip)=>{
+                // Catalog pages are formed *after* ACL filtering; never expose
+                // unauthorized table names, IDs, counts, offsets or high-water.
+                metadata_columns(&mut out,&["table_id","table_name","rows","auto_increment","high_water"])?;
+                if limit!=Some(0) {
+                    let mut emitted=0u64;
+                    tx.list_tables(|t|{
+                        control.charge()?;
+                        match authorize(&t.name,t.id,false){
+                            Ok(())=>{},
+                            Err(Error::Invalid("remote table access denied"))=>return Ok(true),
+                            Err(e)=>return Err(e),
+                        }
+                        if skip>0{skip-=1;return Ok(true);}
+                        out(Event::Row(vec![Value::Unsigned(t.id),Value::Text(t.name.clone()),Value::Unsigned(t.rows),Value::Boolean(t.auto_high_water.is_some()),t.auto_high_water.map_or(Value::Null,Value::Unsigned)]))?;
+                        emitted=emitted.checked_add(1).ok_or(Error::Invalid("metadata row count overflow"))?;
+                        Ok(limit.is_none_or(|l|emitted<l))
+                    })?;
+                }
+            }
+            Stmt::Describe(ref name)|Stmt::ShowIndexes(ref name)|Stmt::ShowChecks(ref name)=>{
+                authorize_table(&mut tx,name,false,&mut authorize)?;
+                execute(&mut tx,stmt,control,&mut out)?;
+            }
+            Stmt::ShowStatus=>{
+                // ID 0 is a reserved authorization sentinel. Server accepts
+                // it only for an administrator; never returns global metadata to scoped accounts.
+                authorize("",0,false)?;
+                execute(&mut tx,stmt,control,&mut out)?;
+            }
+            _=>{
+                authorize_remote_statement(&mut tx,&stmt,&mut authorize,false)?;
+                execute(&mut tx,stmt,control,&mut out)?;
+            }
+        }
         control.check()?;
         tx.commit()?;
         // Final outcome cannot retroactively cancel committed mutation.

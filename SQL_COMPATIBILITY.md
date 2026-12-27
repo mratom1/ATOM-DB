@@ -135,3 +135,9 @@ See [JSON path details](SQL_DETAILS.md#doc-json-type).
 မြန်မာ။ JSON_VALUE/JSON_EXTRACT ဖြင့် JSON column အတွင်း value ကို ထုတ်ယူပြီး
 WHERE ဖြင့် ရှာနိုင်သည်။ မူရင်း JSON စာသား မပြောင်းပါ။ Path index မရှိသေးသောကြောင့်
 သက်ဆိုင်ရာ ordinary index မပါလျှင် table scan ဖြစ်မည်။
+
+### Direct remote catalog for administration clients
+
+The single-statement remote SQL surface now supports ACL-filtered `SHOW TABLES [LIMIT n OFFSET m]` and table-authorized `DESCRIBE table`, `SHOW INDEXES FROM table`, and `SHOW CHECKS FROM table`. Pagination is applied after authorization, and no table name, identifier or row count is returned for an unauthorized table. `SHOW STATUS` is administrator-only. The read-only native remote query entry point accepts these bounded metadata reads. Foreign-key metadata and remote DDL remain intentionally denied; a scoped writer can perform established parameterized INSERT/UPDATE/DELETE and SELECT on authorized tables only. Old server builds do not implement the new catalog capability; rebuild the self-hosted server from the matching source before using an explorer.
+
+မြန်မာ။ ကိုယ်ပိုင် ATOM DB server နှင့် တိုက်ရိုက်ချိတ်သုံးရာတွင် မိမိခွင့်ပြုထားသော table များကိုသာ မြင်နိုင်ပြီး pagination ကို permission စစ်ပြီးမှ ဆောင်ရွက်သည်။ Table schema/index/check များကိုလည်း သက်ဆိုင်ရာ permission ဖြင့်ဖတ်နိုင်သည်။ Global status ကို admin သာ မြင်နိုင်သည်။ Remote CRUD က ရပြီး DDL/foreign-key metadata ကို မဖွင့်သေးပါ။ Server အဟောင်းက catalog အသစ်မပါသေးလျှင် source အသစ်မှ ပြန် build လုပ်ရန်လိုသည်။

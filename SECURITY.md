@@ -195,3 +195,9 @@ The additive point function uses the existing native local handle lock, checked 
 Apache-2.0 is a software copyright license, not a security certificate. It does not weaken encryption, offline database ownership or the fail-closed file locks. The [current feature matrix](CURRENT_FEATURE_MATRIX.md) records exact OS/runtime scope and the [limitations](KNOWN_LIMITATIONS.md) remain applicable. No security certification, full-device QA or production release is implied by the license.
 
 မြန်မာ။ Apache 2.0 သည် software အသုံးပြု/ဖြန့်ချိခွင့်ဖြစ်ပြီး security certification မဟုတ်ပါ။ Encrypt/lock/access control များကို မလျှော့ထားပါ။
+
+### Remote administration metadata (server-side ACL)
+
+Remote table discovery filters by persistent authorized table ID *before* pagination and output; scoped users never receive unauthorized names, identifiers or counts. DESCRIBE, index and check metadata require authorization for the actual parsed table. Global database file/resource status is admin-only. Remote DDL and foreign-key metadata remain denied rather than leaking dependencies or changing schema identity. All operations retain TLS, account/key proof, role authorization and resource budgets. Verified using two strict ML-DSA-65 TLS test fixtures; no customer database touched.
+
+မြန်မာ။ Remote explorer မှာ user permission မရှိသည့် table နာမည်၊ ID၊ record count တို့ကို မဖော်ပြဘဲ permission စစ်ပြီးမှ page ထုတ်သည်။ Global status ကို admin သာ ကြည့်နိုင်သည်။ TLS၊ account key proof နှင့် ACL များ ဆက်လက်အသုံးပြုသည်။
