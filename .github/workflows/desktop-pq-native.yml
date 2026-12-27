@@ -1,0 +1,68 @@
+name: Native post-quantum desktop runtime
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'include/**'
+      - '.github/workflows/desktop-pq-native.yml'
+permissions:
+  contents: read
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, platform: windows, arch: x64, library: atomdb.dll}
+          - {os: ubuntu-latest, platform: linux, arch: x64, library: libatomdb.so}
+          - {os: macos-15, platform: macos, arch: arm64, library: libatomdb.dylib}
+          - {os: macos-15-intel, platform: macos, arch: x64, library: libatomdb.dylib}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo +1.90.0 fetch --locked
+      - name: Build native server and FFI with strict PQ capability
+        run: cargo +1.90.0 build --release --locked --offline --features server-pq --lib --bin atomdb-server --bin atomdb
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
+          CARGO_BUILD_JOBS: "2"
+      - name: Native capability and staged binary checksums
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          LIBRARY: ${{ matrix.library }}
+        run: |
+          python - <<'PY'
+          import ctypes, hashlib, os, pathlib, platform, shutil
+          root=pathlib.Path('target/release').resolve()
+          lib=ctypes.CDLL(str(root/os.environ['LIBRARY']))
+          for symbol, expected in [('atomdb_abi_version',1),('atomdb_remote_capability',2)]:
+              f=getattr(lib,symbol); f.restype=ctypes.c_uint32
+              value=f(); assert value==expected,(symbol,value); print(symbol,value)
+          getattr(lib,'atomdb_remote_open_pq_cert')
+          out=pathlib.Path('desktop-native');out.mkdir()
+          suffix='.exe' if os.environ['PLATFORM']=='windows' else ''
+          for name in [os.environ['LIBRARY'],'atomdb'+suffix,'atomdb-server'+suffix]:
+              shutil.copy2(root/name,out/name)
+          for name in ['LICENSE','NOTICE']:shutil.copy2(name,out/name)
+          (out/'BUILD.txt').write_text(f"commit={os.environ['GITHUB_SHA']}\nplatform={os.environ['PLATFORM']}\narch={os.environ['ARCH']}\nfeatures=server-pq\nverified=ffi_abi_and_pq_capability\n")
+          (out/'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in sorted(out.iterdir())))
+          print('Native PQ artifact verified; does not imply full platform application runtime.')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atomdb-desktop-pq-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}
+          path: desktop-native/
+          if-no-files-found: error
+          retention-days: 14
