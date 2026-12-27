@@ -2,7 +2,11 @@
 
 Independent, Rust-native database engine for embedded applications and experimental TLS servers. No SQLite, PostgreSQL, MySQL, MongoDB or other database engine is used as storage. Embedded operation stores data locally without an account, internet connection or central ATOM service. Self-hosted server/distributed operation uses the developer's own configured endpoints; no mandatory relay through the ATOM project owner's server, and no owner-server access to user data is needed. An optional separately chosen hosting service is not part of the core data path.
 
-**Unreleased 0.4.0 · 352 Linux release tests passed across unit, integration and serial TLS suites, zero failed (18 intentional subprocess helpers ignored). Not production-ready.**
+[![Core CI](https://github.com/mratom1/ATOM-DB/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mratom1/ATOM-DB/actions/workflows/ci.yml)
+
+**Unreleased 0.4.0. Not production-ready.** Verified public cross-platform checkpoint [34d0f97](https://github.com/mratom1/ATOM-DB/actions/runs/52108177828): Linux 317, Windows 283, macOS 316 test passes, zero failures. Counts are executions across platforms, not 916 distinct tests. Feature-gated server/PQ and platform-specific tests are documented separately. The live CI badge tracks subsequent pushes.
+
+မြန်မာ။ 0.4.0 ကို မဖြန့်ချိသေးပါ။ အထက်ပါ checkpoint တွင် Linux၊ Windows၊ macOS စစ်ဆေးမှုအားလုံး အောင်သည်။ Platform အားလုံးတွင် ပြန်စစ်ထားသည့် tests စုစုပေါင်း 916 ကြိမ် အောင်မြင်ခြင်းဖြစ်ပြီး test အမျိုးအစား 916 ခုဟု မဆိုလိုပါ။ Production-ready အဖြစ် မသတ်မှတ်သေးပါ။
 
 ## Start here
 

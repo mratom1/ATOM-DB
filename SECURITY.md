@@ -183,3 +183,9 @@ Authenticated encryption၊ password နှင့် optional key file၊ encryp
 The adaptive single-column COUNT(*) grouping path reuses the authenticated ephemeral encrypted sorter; partial group keys/counts are never staged plaintext on disk. It uses the existing random per-query key, sequence/run-bound authenticated frames, bounded disk allocation and scoped temporary directory cleanup. A query error, malformed spill or cancellation fails explicitly; streamed outputs are provisional until successful query completion. No database storage format or credential policy changes.
 
 မြန်မာ။ GROUP BY COUNT(*) spill တွင် မူရင်း key နှင့် partial count ကို plaintext ဖိုင် မရေးပါ။ ယခင် authenticated temporary sorter၊ query တစ်ခုစီအတွက် random key၊ frame integrity စစ်ဆေးမှုနှင့် bounded disk usage ကို ဆက်သုံးသည်။ Error သို့မဟုတ် cancellation ဖြစ်လျှင် အောင်မြင်သည်ဟု မဆိုပါ။ Database storage format နှင့် credential policy မပြောင်းပါ။
+
+### Direct relational local point ABI
+
+The additive point function uses the existing native local handle lock, checked schema/row decoder and accepted type mask. It refuses remote/raw/closed handles and invalid table names, returns no row on missing/invalid/type failure, and does not write, skip encryption authentication, or relax remote SQL ACLs. Callback reentry remains BUSY; native callback pointers are borrowed only during delivery. No database format, key lifecycle, crypto algorithm or trust policy changes.
+
+မြန်မာ။ Direct row lookup သည် local handle lock၊ schema/row check နှင့် type mask ကို မပြောင်းဘဲ အသုံးပြုသည်။ Remote/raw/closed handle တွင် ငြင်းပယ်ပြီး encryption/ACL ကို မကျော်လွှားပါ။ Callback ပြန်ခေါ်နေစဉ် handle တစ်ခုတည်း ထပ်သုံးလျှင် BUSY ဖြစ်သည်။

@@ -54,3 +54,15 @@ with Database(None, "example.atomdb", create=True, password=b"replace-in-product
 Use `each_typed(sql, params, callback)` to stream read-only results. UUID uses Python UUID objects; Decimal is exactly represented without floating point; DateDays and TimeMicros are explicit units. JsonText preserves original text bytes, not a reserialized dictionary. Typed methods negotiate the extended mask with the matching native library; old base methods reject unsupported types. Cache budgets are exclusive local only, bounded to 64 MiB each, and are not process RSS limits.
 
 မြန်မာ။ Extended native type များကို `execute_typed`၊ `query_typed`၊ `each_typed` ဖြင့် ခေါ်နိုင်သည်။ ငွေကြေး Decimal ကို floating-point မပြောင်းဘဲ တိကျစွာ ထိန်းထားသည်။ UUID၊ နေ့စွဲ၊ အချိန်၊ UTC timestamp၊ မူရင်း JSON စာသားတို့ကို round-trip လုပ်နိုင်သည်။ Cache ကို အသုံးပြုမည့် local workload အလိုက် 64MiB အတွင်း သတ်မှတ်နိုင်သည်။ 
+
+## Direct local primary-key lookup
+
+```python
+row = db.get("items", 1)        # (Unsigned(1), "မြန်မာစာ", 9)
+missing = db.get("items", 999)  # None
+# Extended typed columns: db.get("typed_table", 1, typed=True)
+```
+
+`get` returns the full row, primary ID first, or `None` for a missing row. An unknown/invalid table, invalid ID, unnegotiated type, closed handle, or corrupt database raises `AtomError`. It reads a local relational handle only (including supported local managed handles). For remote use the existing parameterized, authorized SQL API. Older native libraries keep their existing SQL API; the new method explicitly reports a missing native symbol. For large repeated read workloads, the existing `db.configure_buffers(32*1024**2, 8*1024**2)` explicitly selects a 32 MiB logical read-cache budget and 8 MiB staging budget; it is not a total process RAM guarantee. Measure the workload before increasing these budgets.
+
+မြန်မာ။ Local relational DB မှ ID ဖြင့် row တစ်ခု အမြန်ဖတ်ရန် `db.get("items", 1)` အသုံးပြုနိုင်သည်။ ID ပါဝင်သော tuple ပြန်ရပြီး row မရှိလျှင် None ဖြစ်သည်။ Table မရှိခြင်း၊ type မကိုက်ခြင်း၊ handle ပိတ်ထားခြင်းတို့ကို error ပြန်ပေးသည်။ Extended type များအတွက် typed=True သုံးပါ။ Remote တွင် ရှိပြီးသား permission စစ်သော SQL API သုံးရမည်။ Cache ကို လိုအပ်မှသာ explicit configure လုပ်ပါ။

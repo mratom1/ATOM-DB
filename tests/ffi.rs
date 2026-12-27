@@ -275,3 +275,29 @@ fn relational_reuse_abi_opt_in_bounds_and_mode_fences(){
  assert_eq!(unsafe{atomdb_relational_reuse_stats(h,ptr::null_mut())},INVALID);assert_eq!(atomdb_close(h),OK);assert_eq!(atomdb_enable_relational_reuse(h,8*1024*1024,32768,1),INVALID);
  let (rc,h)=open(d.path().join("raw").to_str().unwrap(),CREATE,b"",b"");assert_eq!(rc,OK);assert_eq!(atomdb_enable_relational_reuse(h,8*1024*1024,32768,1),INVALID);assert_eq!(atomdb_close(h),OK);
 }
+
+
+#[test]
+fn direct_relational_point_get_exact_types_missing_cancel_and_no_mutation(){
+ let dir=tempfile::tempdir().unwrap();let path=dir.path().join("point.atomdb");let p=path.to_str().unwrap();
+ let (rc,h)=open(p,CREATE|RELATIONAL|ENCRYPTED,b"fixture",b"");assert_eq!(rc,OK);
+ assert_eq!(sql(h,"CREATE TABLE t(id UNSIGNED PRIMARY KEY, n TEXT, b BLOB, u UNSIGNED); INSERT INTO t VALUES(18446744073709551615,'မြန်မာ',X'00ff',42)",&[],None,ptr::null_mut()),OK);
+ let mut d=SqlData::default();let user=(&mut d as *mut SqlData).cast::<c_void>();
+ let get=|table:&str,id,mask,cb|unsafe{atomdb_relational_get(h,table.as_ptr(),table.len(),id,mask,cb,user)};
+ assert_eq!(get("t",u64::MAX,BASE_TYPES,Some(events)),OK);assert_eq!(d.rows.len(),1);assert_eq!(d.rows[0][0],(UNSIGNED,u64::MAX.to_string()));assert_eq!(d.rows[0][1],(TEXT,"မြန်မာ".into()));assert_eq!(d.commits,0);
+ assert_eq!(get("t",0,BASE_TYPES,Some(events)),NOT_FOUND);assert_eq!(get("missing",0,BASE_TYPES,Some(events)),INVALID);assert_eq!(get("t",u64::MAX,0,Some(events)),INVALID);assert_eq!(get("t",u64::MAX,BASE_TYPES,None),INVALID);
+ unsafe extern "C" fn cancel_row(_: *mut c_void,e:*const AtomEvent)->i32{assert_eq!(unsafe{&*e}.kind,ROW);1}
+ assert_eq!(get("t",u64::MAX,BASE_TYPES,Some(cancel_row)),CANCELLED);
+ struct Reentry{handle:u64,status:i32}
+ unsafe extern "C" fn try_mutation(user:*mut c_void,_:*const AtomEvent)->i32{
+  let r=unsafe{&mut *(user as *mut Reentry)};
+  r.status=sql(r.handle,"DELETE FROM t",&[],None,ptr::null_mut());0
+ }
+ let mut reentry=Reentry{handle:h,status:-1};
+ assert_eq!(unsafe{atomdb_relational_get(h,b"t".as_ptr(),1,u64::MAX,BASE_TYPES,Some(try_mutation),(&mut reentry as *mut Reentry).cast())},OK);
+ assert_eq!(reentry.status,BUSY);
+ let(mut tables,mut rows)=(0,0);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut rows)},OK);assert_eq!((tables,rows),(1,1));
+ assert_eq!(atomdb_close(h),OK);assert_eq!(get("t",u64::MAX,BASE_TYPES,Some(events)),INVALID);
+ let (rc,raw)=open(dir.path().join("raw.atomdb").to_str().unwrap(),CREATE,b"",b"");assert_eq!(rc,OK);
+ assert_eq!(unsafe{atomdb_relational_get(raw,b"t".as_ptr(),1,0,BASE_TYPES,Some(events),user)},INVALID);assert_eq!(atomdb_close(raw),OK);
+}

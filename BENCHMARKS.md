@@ -633,3 +633,20 @@ The same complete projected input tables and exact SQLite results were used: MoM
 Other cold-open controls were mixed, including fluctuating Lahman stint results. A 15-pair randomized warm-handle control (same source and all outcomes checked against SQLite) measured MoMA artist_id 0.05747→0.05510 s, Lahman teamid 0.06350→0.05759 s, Lahman stint 0.04034→0.04742 s, NYC payment_type 0.0000332→0.0000340 s, and NYC fare_amount 1.60229→1.51918 s. A separate isolated nine-pair, ten-query-per-batch Lahman stint test (90 exact queries for each native build) yielded median 0.51297→0.47601 s, CPU paired ratio 0.939; therefore the earlier small-query timing regression was not stable across controls. This is workload-specific, not a universal speed claim. Reproduce with benchmarks/real_world/group_count_spill_controls.py and the documented flags; raw observed measurements are retained in qa_reports/group-count-spill-public.json.
 
 မြန်မာ။ MoMA artwork_id အုပ်စု 159,823 ခုသည် အရင် version တွင် သုံးကြိမ်လုံး memory budget ကြောင့် မရခဲ့သော်လည်း ယခု candidate တွင် အုပ်စုအားလုံး SQLite နှင့် တိကျစွာ တူညီသည်။ Native encrypted 1.7263s နှင့် plaintext SQLite 0.2298s ဖြစ်၍ လုံခြုံရေးတန်းတူ benchmark မဟုတ်ပါ။ Low-cardinality query များတွင် warm/cold timing ကွာခြားမှု ရှိပြီး Lahman stint အတွက် တစ်ကြိမ်ချင်း control တချို့နှေးသော်လည်း query 90 စီ စမ်းသော batch control တွင် 0.513s မှ 0.476s သို့ တိုးတက်သည်။ Source bytes မပြောင်းလဲပါ။ Database အားလုံးထက် မြန်သည်ဟု မဆိုပါ။
+
+### Local SDK primary-key lookup: exact warm randomized controls
+
+Real public full-selected-table projections MoMA 176,922 rows, Lahman 112,184, NYC 3,475,226. The baseline native SQL and new additive C ABI/Python point function were tested with the same 5,000 deterministic IDs, two identical bounded cache budgets (8 and 32 MiB), three randomized same-process pairs and exact SQLite reference rows. All source/copy bytes were unchanged. The direct API avoids SQL parse/binding and extra result events; it is not a claim that arbitrary SQL became faster. Median of three P95 wall observations in ms:
+
+| Dataset / cache | Existing prepared | New direct |
+|---|---:|---:|
+| MoMA 8 MiB | 0.065322 | 0.026219 |
+| MoMA 32 MiB | 0.038532 | 0.022613 |
+| Lahman 8 MiB | 0.081161 | 0.036899 |
+| Lahman 32 MiB | 0.075812 | 0.042259 |
+| NYC 8 MiB | 0.161732 | 0.109294 |
+| NYC 32 MiB | 0.096741 | 0.065243 |
+
+Existing prepared SQL timing varied between runs; P50 on the new library remained close to the prior library across these controls. Raw measurements, including candidate prepared results, are retained in qa_reports/sdk-point-public.json. Existing Rust and resource-profiling controls show an 8 MiB NYC warm sample had 4,793/15,000 page cache misses vs zero at 32 MiB, with Rust direct P95 0.019827→0.003617 ms. MoMA and Lahman had zero misses at both budgets. Existing cache profiles are opt-in, not larger defaults or hard total RSS ceilings. Instrumented miss phase diagnostics showed authenticated encryption and I/O dominate, allocation minor; no changes to encryption or storage format were made. These are workload-specific observed results, not equivalent-security SQLite timing or a fastest-engine guarantee.
+
+မြန်မာ။ Public projected dataset သုံးမျိုးတွင် ID 5,000 စီ တိတိကျကျ SQL ရလဒ်တူညီအောင် စစ်ပြီး cache 8/32 MiB ဖြင့် စမ်းသည်။ လက်ရှိ SQL prepared နှင့် အသစ် direct row API ကို သုံးကြိမ်စီ ညှိ၍စမ်းသပ်ရာ အထက်ပါ P95 အတိုင်း ရသည်။ Arbitrary SQL အားလုံး မြန်သွားသည်ဟု မဆိုပါ။ NYC တွင် cache 32 MiB သတ်မှတ်ပါက ဤ warm repeated sample အတွက် page miss လျော့သည်။ MoMA နှင့် Lahman အတွက် 8 MiB လုံလောက်သည်။ Default RAM budget နှင့် encryption စနစ် မပြောင်းထားပါ။

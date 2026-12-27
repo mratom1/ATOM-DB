@@ -59,6 +59,11 @@ int main(int argc,char **argv){
  ok(atomdb_sql(h,B("INSERT INTO words VALUES (?, ?)"),v,2,NULL,NULL));
  ok(atomdb_sql(h,B("SELECT * FROM words WHERE id = ?"),v,1,sql_cb,NULL));
  assert(rows==1 && commits==1);
+ ok(atomdb_relational_get(h,B("words"),UINT64_MAX,ATOMDB_BASE_TYPES,sql_cb,NULL));
+ assert(rows==2 && commits==1);
+ assert(atomdb_relational_get(h,B("words"),0,ATOMDB_BASE_TYPES,sql_cb,NULL)==ATOMDB_NOT_FOUND);
+ assert(atomdb_relational_get(h,B("missing"),0,ATOMDB_BASE_TYPES,sql_cb,NULL)==ATOMDB_INVALID);
+ assert(rows==2 && commits==1);
  assert(atomdb_sql(h,B("DELETE FROM words WHERE id = ?"),v,1,cancel,NULL)==ATOMDB_CANCELLED);
  ok(atomdb_sql_v2(h,B("ALTER TABLE words ADD COLUMN uid UUID"),NULL,0,NULL,NULL));
  atomdb_value uv={.tag=ATOMDB_UUID,.bytes=uuid_fixture,.len=16};

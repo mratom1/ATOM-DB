@@ -35,3 +35,9 @@ Use `hash_group_profile.py SOURCE.sqlite` to count non-null grouping sizes in pu
 After the above projection preparation, set ATOMDB_PYTHON_SDK to the SDK directory and run `python group_count_spill_controls.py moma DATA_DIR BASE_NATIVE_LIBRARY CANDIDATE_NATIVE_LIBRARY`, then repeat for lahman and nyc. The script checks all ordered counts against SQLite; the MoMA artwork index is removed only from disposable native copies. It records three cold-open pairs and a separately labelled plaintext SQLite reference. Add `--warm-controls` for fifteen randomized paired warm-handle measurements, or `--batch-stint` with lahman for nine paired ten-query batches. Source hashes are verified.
 
 မြန်မာ။ Public projection data တူညီသော copy များတွင် baseline နှင့် candidate ကို စမ်းပြီး group count အားလုံး SQLite reference နှင့် တိုက်စစ်သည်။ Warm control နှင့် batch control ရှိသည်။ MoMA index ကို test copy ထဲတွင်သာ ဖယ်သည်၊ မူရင်းဖိုင် မပြောင်းပါ။
+
+### Direct primary key SDK lookup
+
+Use the same projections prepared above. Set ATOMDB_PYTHON_SDK to the candidate SDK's Python directory, then `python sdk_point_benchmark.py moma DATA_DIR BASE_NATIVE_LIB CANDIDATE_NATIVE_LIB`. Repeat for lahman and nyc; optional fifth argument provides an exact ID list. The script otherwise selects the same deterministic 5,000 IDs, compares both prepared legacy/current and direct lookup rows to the SQLite reference, verifies source/copy hashes, and tests 8/32 MiB logical read-cache budgets. Repeat with ATOMDB_POINT_RUN_SEED=4329 and 4330 to vary paired run order. SQLite here supplies exact rows, not an equivalent-security latency comparison.
+
+မြန်မာ။ တူညီသော DB copy၊ ID 5,000 နှင့် cache budget များကို သုံး၍ သုံးကြိမ်စီ စမ်းနိုင်သည်။ SQLite မှ row တန်ဖိုးနှိုင်းပြီး source hash စစ်သည်။ Benchmark script က engine နှစ်ခုကို လုံခြုံရေးတန်းတူကြောင်း မဆိုပါ။

@@ -39,6 +39,12 @@ typedef int32_t (*atomdb_sql_callback)(void *,const atomdb_event *);
    Sorted unique IDs, empty unindexed relational table, atomic commit. */
 typedef int32_t (*atomdb_bulk_row_callback)(void *,uint64_t *,atomdb_value *,size_t);
 int32_t atomdb_bulk_insert_sorted(atomdb_handle,const uint8_t *,size_t,uint64_t,atomdb_bulk_row_callback,void *,uint64_t *);
+/* Local relational primary-key lookup, no SQL parser. ROW callback exactly
+ * once on success, with the unsigned ID first and schema columns after it.
+ * Missing row -> NOT_FOUND, unknown table -> INVALID, no callback.
+ * Type mask must include all base types. No remote handle accepted. */
+int32_t atomdb_relational_get(atomdb_handle handle,const uint8_t *table,size_t table_len,
+ uint64_t id,uint64_t accepted_type_mask,atomdb_sql_callback callback,void *user);
 
 uint32_t atomdb_abi_version(void);
 /* Thread-local diagnostic; required length includes NUL. Null/0 queries size. */

@@ -539,3 +539,19 @@ fn aliased_multitable_join_authorizes_every_table_before_output(){
     assert_eq!(seen,0);
     reader.quit().unwrap();writer.quit().unwrap();f.shutdown();
 }
+
+#[test]
+fn local_point_abi_rejects_actual_authenticated_remote_handle(){
+    use atomdb::ffi::*;
+    use std::{ffi::c_void,ptr};
+    let mut f=Fixture::new();let addr=f.addr.to_string();let ca=f.ca.to_str().unwrap();let mut h=0;
+    let rc=unsafe{atomdb_remote_open(addr.as_ptr(),addr.len(),b"localhost".as_ptr(),9,ca.as_ptr(),ca.len(),b"reader".as_ptr(),6,READ.as_ptr(),READ.len(),ptr::null(),0,ptr::null(),0,10_000,&mut h)};
+    assert_eq!(rc,OK);assert_ne!(h,0);
+    unsafe extern "C" fn no_row(user:*mut c_void,_:*const AtomEvent)->i32{unsafe{*(user as *mut usize)+=1};0}
+    let mut called=0usize;let u=(&mut called as *mut usize).cast::<c_void>();
+    assert_eq!(unsafe{atomdb_relational_get(h,b"private_data".as_ptr(),12,1,BASE_TYPES,Some(no_row),u)},INVALID);
+    assert_eq!(unsafe{atomdb_relational_get(h,b"public_data".as_ptr(),11,0,BASE_TYPES,Some(no_row),u)},INVALID);
+    assert_eq!(called,0);assert_eq!(atomdb_close(h),OK);
+    // Real authorized API remains functional, and private table is still denied.
+    let mut reader=f.client("reader",READ);assert_eq!(execute(&mut reader,"SELECT id FROM public_data WHERE id=0",&[]).0,server::OK);denied(&mut reader,"SELECT * FROM private_data",&[]);drop(reader);f.shutdown();
+}

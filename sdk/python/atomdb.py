@@ -54,6 +54,35 @@ def locate_library(library=None):
             if p.is_file():return p
     raise AtomError("native ATOM DB library not found; use the matching Developer SDK or set ATOMDB_NATIVE_LIBRARY")
 
+def _decode_row(e,typed):
+    if e.count>1024:raise AtomError("native row field bound")
+    row=[]
+    for j in range(e.count):
+        v=e.values[j]
+        if v.tag==0:x=None
+        elif v.tag==1:x=v.integer
+        elif v.tag==2:x=Unsigned(v.unsigned_value)
+        elif v.tag==3:x=v.real
+        elif v.tag==4:x=bool(v.unsigned_value)
+        elif v.tag in (5,6):
+            if v.len>16*1024*1024:raise AtomError("native field byte bound")
+            x=c.string_at(v.bytes,v.len) if v.len else b""
+            if v.tag==5:x=x.decode("utf-8")
+        elif typed and v.tag==9:x=DateDays(v.integer)
+        elif typed and v.tag==10:x=TimeMicros(v.unsigned_value)
+        elif typed and v.tag==11:x=TimestampMicros(v.integer)
+        elif typed and v.tag in (7,8,12):
+            if v.len>16*1024*1024:raise AtomError("native field byte bound")
+            b=c.string_at(v.bytes,v.len) if v.len else b""
+            if v.tag==7:
+                if len(b)!=16:raise AtomError("native UUID payload")
+                x=uuid.UUID(bytes=b)
+            elif v.tag==8:x=_decimal_value(b)
+            else:x=JsonText(b.decode("utf-8"))
+        else:raise AtomError(f"unsupported result tag {v.tag}")
+        row.append(x)
+    return tuple(row)
+
 class _Handle:
     def _init(self,library):
         self.lib=c.CDLL(str(locate_library(library)));self.handle=c.c_uint64();self._mutex=threading.Lock()
@@ -124,33 +153,7 @@ class _Handle:
                 try:
                     e=event.contents
                     if e.kind==2 and on_row is not None:
-                        if e.count>1024:raise AtomError("native row field bound")
-                        row=[]
-                        for j in range(e.count):
-                            v=e.values[j]
-                            if v.tag==0:x=None
-                            elif v.tag==1:x=v.integer
-                            elif v.tag==2:x=Unsigned(v.unsigned_value)
-                            elif v.tag==3:x=v.real
-                            elif v.tag==4:x=bool(v.unsigned_value)
-                            elif v.tag in (5,6):
-                                if v.len>16*1024*1024:raise AtomError("native field byte bound")
-                                x=c.string_at(v.bytes,v.len) if v.len else b""
-                                if v.tag==5:x=x.decode("utf-8")
-                            elif typed and v.tag==9:x=DateDays(v.integer)
-                            elif typed and v.tag==10:x=TimeMicros(v.unsigned_value)
-                            elif typed and v.tag==11:x=TimestampMicros(v.integer)
-                            elif typed and v.tag in (7,8,12):
-                                if v.len>16*1024*1024:raise AtomError("native field byte bound")
-                                b=c.string_at(v.bytes,v.len) if v.len else b""
-                                if v.tag==7:
-                                    if len(b)!=16:raise AtomError("native UUID payload")
-                                    x=uuid.UUID(bytes=b)
-                                elif v.tag==8:x=_decimal_value(b)
-                                else:x=JsonText(b.decode("utf-8"))
-                            else:raise AtomError(f"unsupported result tag {v.tag}")
-                            row.append(x)
-                        if on_row(tuple(row)) is False:return 1
+                        if on_row(_decode_row(e,typed)) is False:return 1
                     return 0
                 except BaseException as e:errors.append(e);return 1
             cb=Callback(receive)
@@ -189,11 +192,40 @@ class Database(_Handle):
         L.atomdb_check.argtypes=[c.c_uint64,c.POINTER(c.c_uint64),c.POINTER(c.c_uint64)];L.atomdb_check.restype=c.c_int32
         L.atomdb_sql.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,Callback,c.c_void_p];L.atomdb_sql.restype=c.c_int32
         L.atomdb_sql_read_only.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,c.c_uint64,Callback,c.c_void_p];L.atomdb_sql_read_only.restype=c.c_int32
+        if hasattr(L,"atomdb_relational_get"):
+            L.atomdb_relational_get.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.c_uint64,c.c_uint64,Callback,c.c_void_p];L.atomdb_relational_get.restype=c.c_int32
     def check(self):
         self._enter()
         try:
             if not self.handle.value:raise AtomError("closed handle")
             a,b=c.c_uint64(),c.c_uint64();self._check(self.lib.atomdb_check(self.handle,c.byref(a),c.byref(b)));return a.value,b.value
+        finally:self._mutex.release()
+    def get(self,table,id,*,typed=False):
+        """Read one local row by primary key; missing row returns None."""
+        if not isinstance(table,str):raise AtomError("invalid table name")
+        t=table.encode("utf-8")
+        if not 0<len(t)<=63:raise AtomError("invalid table name")
+        if isinstance(id,bool) or not isinstance(id,int) or not 0<=id<2**64:
+            raise AtomError("primary key out of range")
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            try:fn=self.lib.atomdb_relational_get
+            except AttributeError:raise AtomError("native SDK lacks direct relational lookup; update native library")
+            result=[];errors=[]
+            def receive(_user,event):
+                try:
+                    e=event.contents
+                    if e.kind!=2 or result:raise AtomError("invalid point lookup event")
+                    result.append(_decode_row(e,typed));return 0
+                except BaseException as e:errors.append(e);return 1
+            cb=Callback(receive)
+            status=fn(self.handle,t,len(t),id,FULL_MASK if typed else BASE_MASK,cb,None)
+            if errors:raise errors[0]
+            if status==1:return None
+            self._check(status)
+            if len(result)!=1:raise AtomError("missing native point lookup row")
+            return result[0]
         finally:self._mutex.release()
     def configure_buffers(self,read_bytes,dirty_bytes):
         """Local exclusive DB cache/staging budgets in bytes, at most 64 MiB each."""

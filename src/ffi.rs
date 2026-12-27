@@ -509,6 +509,32 @@ fn deliver_sql(callback:SqlCallback,user:*mut c_void,event:Event,cancelled:&mut 
         *cancelled=true;Err(Error::Invalid("SQL callback cancelled"))
     }else{Ok(())}
 }
+/// Read one local relational row by primary key, with one ROW callback.
+/// No SQL parsing, transaction event or remote authorization bypass.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_relational_get(
+    handle:u64,table:*const u8,table_len:usize,id:u64,mask:u64,
+    callback:SqlCallback,user:*mut c_void
+)->i32{
+    boundary(||{
+        let table=unsafe{read_utf8(table,table_len,63)?};
+        if table.is_empty()||mask&BASE_TYPES!=BASE_TYPES||mask&!SUPPORTED_TYPES!=0||callback.is_none(){
+            return Err(failure(INVALID,"invalid point lookup table, type mask or callback"));
+        }
+        with_rel(handle,|db|{
+            let row=db.get(table,id).map_err(|e|match e{
+                Error::NotFound=>failure(INVALID,"unknown relational table"),
+                other=>other.into(),
+            })?.ok_or_else(||failure(NOT_FOUND,"relational row not found"))?;
+            let mut values=Vec::with_capacity(row.values.len()+1);
+            values.push(Value::Unsigned(row.id));values.extend(row.values);
+            let mut cancelled=false;
+            let result=deliver_sql(callback,user,Event::Row(values),&mut cancelled,mask);
+            if cancelled{return Err(failure(CANCELLED,"point lookup callback cancelled"));}
+            result?;Ok(())
+        })
+    })
+}
 /// If binding count is zero, execute one atomic script. Otherwise execute one
 /// typed prepared statement. The event callback streams provisional results.
 #[unsafe(no_mangle)]
