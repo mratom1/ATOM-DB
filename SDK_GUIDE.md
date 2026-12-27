@@ -9,7 +9,7 @@ tx.insert(42, "မင်္ဂလာပါ".as_bytes())?;
 tx.commit()?;
 assert_eq!(db.get(42)?.unwrap(), "မင်္ဂလာပါ".as_bytes());
 db.scan(0, u64::MAX, |id, value| { println!("{id}: {}", value.len()); Ok(true) })?;
-# Ok::<(), atomdb::Error>(())
+Ok::<(), atomdb::Error>(())
 ```
 `Db::open` existing database, `Db::create` refuses overwrite. `Tx::rollback` or dropping a transaction discards unpublished updates. `bulk_load_sorted` takes an iterator of `Result<(u64, V)>`, strictly ascending keys, empty store, no bulk collection; one commit publishes all records. `scan` callback false stops traversal. Values are bytes; CLI output uses hex. Inspect `stats().header_degraded` before mutations. Errors implement std Error. A failed commit has uncertain outcome; reopen and query/check before retrying. C ABI, Dart FFI, JNI, Python, JS/TS, C#, Go sources and verified Linux native packaging are available; see DEVELOPER_QUICKSTART.md and current test reports.
 
@@ -243,3 +243,22 @@ atomdb --encrypted password.txt compressed-compact old-compressed.atomdb new-com
 Rust: `CompactRawDb::compact_copy(destination, credentials)`, with optional destination credentials only for an encrypted source. It creates a separate same-format database, verifies all live keys/values and publishes without clobbering; old file is unchanged and the new database has an independent identity/generation history. This reclaims physical size in a replacement *copy*, not automatic in-place page reuse. Applications must close the old file and deliberately adopt the verified new file; preserve the original and any relevant backups, snapshots and references until the owner approves cutover. No automatic deletion.
 
 မြန်မာ။ packed-compact/compressed-compact ဖြင့် မလိုအပ်တော့သော page များ မပါသော database အသစ်ကို ဖန်တီးနိုင်သည်။ မူလဖိုင်နှင့် identity/history မဖျက်ပါ။ Database အသစ်မှ key/value အားလုံးအတိအကျစစ်ပြီးမှ ထုတ်ပေးသည်။ လက်ရှိဖိုင်ကို အလိုအလျောက် အစားမထိုးပါ၊ online page reuse မဟုတ်ပါ။
+
+### Opt-in live raw page reuse (development)
+For an exclusive mode-5 or mode-6 native raw handle only:
+```rust
+use atomdb::{packed_raw::CompactRawDb, packed_reuse::ReusePolicy};
+fn update_existing(password: &[u8]) -> atomdb::Result<()> {
+    let mut db = CompactRawDb::open_compressed_encrypted("data.atomdb", password, None)?;
+    db.enable_page_reuse(ReusePolicy::default())?;
+    let mut tx = db.transaction()?;
+    tx.put(42, b"updated")?;
+    tx.commit()?;
+    let stats = db.reuse_stats();
+    println!("physical reuse allocations: {}", stats.reused_allocations);
+    Ok(())
+}
+```
+This setting is per open handle and opt-in, not stored as a persistent file option. It protects both valid superblocks, scans all reachable page references into bounded bitmaps, retains a bounded free pool, and automatically refreshes after configured committed growth. A newly retired tree page remains in quarantine until a subsequent alternate-header commit is durable; rollback or abort never promotes it. A bitmap budget limit falls back to append-only on the next operation, while damaged reachability fails closed. The API does not apply to relational SQL, shared snapshots, distributed or PITR/journal formats. New writes to available physical pages use fresh authenticated encryption nonces. Old logical file length does not shrink by itself: compact-copy is the separate operation to reduce existing high-water size.
+
+မြန်မာ။ Native packed/compressed raw DB တစ်ခုကို သီးသန့်ကိုင်တွယ်သည့်အခါ enable_page_reuse တစ်ကြိမ်ခေါ်ထားလျှင် မသုံးတော့သော page များကို နောက်ထပ် commit များတွင် အလိုအလျောက်ပြန်သုံးနိုင်သည်။ Superblock နှစ်ခုမှ အသုံးပြုဆဲ page များကို မပြောင်းပါ။ Rollback/crash ဖြစ်သော transaction ၏ page များကို လုံခြုံသော generation အတည်ပြုမှသာ ပြန်သုံးသည်။ SQL/PITR/shared/distributed နှင့် မကိုက်သေးပါ။ ရှိပြီးသား file အရွယ်ကို သေးစေရန် compact-copy သီးခြားသုံးရသည်။

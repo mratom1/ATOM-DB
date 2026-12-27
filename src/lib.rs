@@ -40,6 +40,7 @@ pub mod dense;
 const COMPACT_RAW_VERSION:u32=5;
 const COMPRESSED_RAW_VERSION:u32=6;
 pub mod packed_raw;
+pub mod packed_reuse;
 pub mod resource;
 const PAGE_HEADER: usize = 24;
 const LEAF_SLOT: usize = 24;
@@ -547,6 +548,7 @@ pub struct Db {
     dirty_budget_pages: usize,
     cache_hits: u64,
     cache_misses: u64,
+    reuse:Option<packed_reuse::ReusePool>,
     #[cfg(unix)]
     pitr:Option<pitr::PitrWriter>,
 }
@@ -639,6 +641,7 @@ impl Db {
             dirty_budget_pages: DEFAULT_CACHE / page_size as usize,
             cache_hits: 0,
             cache_misses: 0,
+            reuse:None,
             #[cfg(unix)]
             pitr:None,
         })
@@ -734,6 +737,7 @@ impl Db {
             dirty_budget_pages: DEFAULT_CACHE / m.ps as usize,
             cache_hits: 0,
             cache_misses: 0,
+            reuse:None,
             #[cfg(unix)]
             pitr:None,
         };
@@ -895,6 +899,7 @@ impl Db {
                 "degraded header; export/backup and recover explicitly before writing",
             ));
         }
+        self.maybe_refresh_packed_reuse()?;
         let m = self.m;
         let budget = self.dirty_budget_pages;
         Ok(Tx {
@@ -903,6 +908,7 @@ impl Db {
             failed: false,
             snapshot_only:false,
             staged: BTreeMap::new(),
+            retired_reuse:BTreeSet::new(),
             next_virtual: VIRTUAL_ID,
             budget,
         })
@@ -1185,6 +1191,7 @@ pub struct Tx<'a> {
     failed: bool,
     snapshot_only:bool,
     staged: BTreeMap<u64, Page>,
+    retired_reuse:BTreeSet<u64>,
     next_virtual: u64,
     budget: usize,
 }
@@ -1208,6 +1215,11 @@ impl Tx<'_> {
             self.db.read_page(id, self.m.pages)
         }
     }
+    fn record_replaced_page(&mut self,id:u64){
+        if id!=0&&id<VIRTUAL_ID&&self.db.reuse.as_ref().is_some_and(|pool|self.retired_reuse.len()<pool.retirement_limit()){
+            self.retired_reuse.insert(id);
+        }
+    }
     fn stage(&mut self, id: u64, p: Page) -> Result<u64> {
         if self.snapshot_only{return Err(Error::Invalid("cannot stage writes in snapshot read transaction"));}
         if id >= VIRTUAL_ID {
@@ -1217,6 +1229,7 @@ impl Tx<'_> {
             self.staged.insert(id, p);
             Ok(id)
         } else {
+            self.record_replaced_page(id);
             let fresh = self.next_virtual;
             self.next_virtual = self
                 .next_virtual
@@ -1264,11 +1277,11 @@ impl Tx<'_> {
     }
     fn append(&mut self, p: Page) -> Result<u64> {
         if self.snapshot_only{return Err(Error::Invalid("cannot append pages in snapshot read transaction"));}
-        let id = self
-            .m
-            .pages
-            .checked_add(1)
-            .ok_or(Error::Invalid("page ID exhausted"))?;
+        let reused=self.db.reuse.as_mut().and_then(|pool|pool.take_after(packed_reuse::max_reference(&p)));
+        let id=match reused{
+            Some(id)=>id,
+            None=>self.m.pages.checked_add(1).ok_or(Error::Invalid("page ID exhausted"))?,
+        };
         if (self.m.version!=DENSE_VERSION&&matches!(&p,Page::DenseLeaf{..}))||
             (self.m.version==DENSE_VERSION&&matches!(&p,Page::Leaf(_)|Page::Blob{..})){return Err(Error::Invalid("dense snapshot page mode"));}
         let b = encode_page_for_mode(&p, self.m.ps as usize,self.m.version)?;
@@ -1276,7 +1289,7 @@ impl Tx<'_> {
             .file
             .seek(SeekFrom::Start(checked_offset(id, self.m.ps)?))?;
         self.db.file.write_all(&b)?;
-        self.m.pages = id;
+        self.m.pages = self.m.pages.max(id);
         Ok(id)
     }
     fn value(&mut self, v: &[u8]) -> Result<Value> {
@@ -1609,6 +1622,10 @@ impl Tx<'_> {
         for _ in 0..MAX_DEPTH {
             let p = if id >= VIRTUAL_ID {
                 Arc::new(PointPage::Other(self.read_node(id)?))
+            } else if self.db.reuse.is_some(){
+                // Reused IDs can be below the previous committed page limit;
+                // never let an uncommitted value enter the committed cache.
+                Arc::new(self.db.read_point_uncached(id,self.m.pages)?)
             } else {
                 self.db.read_point_page(id, self.m.pages)?
             };
@@ -1702,6 +1719,9 @@ impl Tx<'_> {
         #[cfg(all(test,unix,feature="pq-identity"))]
         if self.m.version==REPLICATED_RAW_VERSION{replicated_apply::crash_at("after_native_header");}
         self.db.m = self.m;
+        if let Some(pool)=self.db.reuse.as_mut(){
+            pool.committed(std::mem::take(&mut self.retired_reuse));
+        }
         if let Some(path)=journal_path {
             #[cfg(test)] journal::crash_at("after_header");
             journal::clear_committed(path)?;

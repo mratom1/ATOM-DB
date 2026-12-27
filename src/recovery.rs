@@ -108,7 +108,7 @@ fn selected(source:&Path,mode:DatabaseMode,password:&[u8],key:Option<&[u8;32]>,g
         file,m,poisoned:false,header_degraded:true,
         cache:crate::PointCache::default(),
         cache_pages:DEFAULT_CACHE/m.ps as usize,dirty_budget_pages:DEFAULT_CACHE/m.ps as usize,
-        cache_hits:0,cache_misses:0,
+        cache_hits:0,cache_misses:0,reuse:None,
         #[cfg(unix)]
         pitr:None,
     };

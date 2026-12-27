@@ -335,3 +335,15 @@ This reveals a substantial limitation: copy-on-write currently grows the native 
 The explicit copy-based compaction utility was tested on the same 1M-record and 30K-mutation workload. Encrypted mode 6 source grew to 73,740,704 B; verified new same-format file is 9,239,784 B (64,500,920 B smaller, 6.086916 s copy/verification, exact 1M after reopen). Mode 5 source 156,471,296 B; verified new file 68,550,656 B (87,920,640 B smaller, 1.544140 s copy/verification, exact 1M). Source files were not overwritten; these results show a smaller verified replacement file, not immediate live reclamation or automatically reduced total storage while keeping both files. In-place space reuse remains separate.
 
 မြန်မာ။ Record တစ်သန်းကို mutation ၃သောင်း ပြုလုပ်ပြီးနောက် mode 6 encrypted 73.74 MB မှ 9.24 MB၊ mode 5 156.47 MB မှ 68.55 MB သို့ compact copy ထုတ်နိုင်ပြီး record အားလုံးပြန်စစ်မှု အောင်ခဲ့သည်။ မူလဖိုင်မပျက်ဘဲ ဖိုင်အသစ်ထုတ်ခဲ့ခြင်းဖြစ်ပြီး live DB page အလိုအလျောက် ပြန်သုံးခြင်း မဟုတ်ပါ။
+
+### Generation-aware live raw page reuse: same 1M / 30K mutation workload
+After enabling live reuse on the exclusive native packed/compressed handle, both header roots remain protected; the file is not replaced. Incremental retirement quarantines replaced tree pages until a subsequent successful durable header publication. Overflow blobs retired by replacement are conservatively collected by a later bounded reachability refresh.
+
+| Mode | Initial MB | Append-only prior after MB | Scan-only reuse after MB | Incremental reuse after MB | Reused allocations | Exact verified |
+|---|---:|---:|---:|---:|---:|---:|
+| Compressed encrypted | 9.141 | 73.741 | 39.515 | 26.756 | 11,360 | 1M |
+| Packed | 68.551 | 156.471 | 104.874 | 87.237 | 16,903 | 1M |
+
+Incremental encrypted mutation 4.552438 s and packed 2.341011 s, three refreshes each; first scan-only runs 18.198493s and 10.130270s respectively with five refreshes. These separately scheduled cloud runs are not controlled latency comparisons. Every surviving row was reopened and byte-exact verified. Physical file growth is reduced, not eliminated; explicit compact-copy is still needed to reduce a high-water mark. Real SQL/table databases use a different mode. The new policy remains opt-in.
+
+မြန်မာ။ Database ကို အစားမထိုးဘဲ live page ပြန်သုံးမှု ပြုလုပ်၍ encrypted 73.74 MB အစား 26.76 MB၊ packed 156.47 MB အစား 87.24 MB ဖြင့် record တစ်သန်းလုံး အတိအကျပြန်ဖတ်နိုင်ခဲ့သည်။ အရင် generation ကို မသုံးတော့ကြောင်း durable commit အတည်ပြုမှသာ page ဟောင်းများကို ပြန်သုံးသည်။ File အရွယ်တိုးမှု လုံးဝပျောက်သွားခြင်းမဟုတ်သေးပါ။ SQL database အတွက် သီးခြား implementation လိုသည်။

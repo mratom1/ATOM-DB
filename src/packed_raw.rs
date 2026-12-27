@@ -36,6 +36,14 @@ impl CompactRawDb {
     pub fn verify_each(&mut self,visitor:impl FnMut(u64,&[u8])->Result<()>)->Result<u64> { self.db.verify_each(visitor) }
     pub fn check(&mut self)->Result<u64> { self.verify_each(|_,_|Ok(())) }
     pub fn stats(&self)->Result<Stats>{self.db.stats()}
+    /// Enable bounded reuse of pages unreachable from both valid superblocks.
+    /// Subsequent transactions refresh automatically as the committed file grows.
+    pub fn enable_page_reuse(&mut self,policy:crate::packed_reuse::ReusePolicy)->Result<()>{
+        self.db.configure_packed_reuse(policy)
+    }
+    pub fn reuse_stats(&self)->crate::packed_reuse::ReuseStats{
+        self.db.reuse.as_ref().map_or_else(Default::default,|p|p.stats())
+    }
     pub fn configure_buffers(&mut self,read_bytes:usize,dirty_bytes:usize)->Result<()> { self.db.configure_buffers(read_bytes,dirty_bytes) }
     /// Compact into a new independent database of the same native format.
     /// The original remains untouched; do not replace it in place or treat

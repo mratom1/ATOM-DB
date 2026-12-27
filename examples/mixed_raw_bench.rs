@@ -12,7 +12,9 @@ fn main()->Result<()>{
     let mut args=std::env::args().skip(1);
     let dir=args.next().expect("temp directory");
     let mode=args.next().expect("raw|packed|compressed|compressed-enc");
-    let compact_after=args.next().is_some_and(|x|x=="compact");
+    let option=args.next();
+    let compact_after=option.as_deref()==Some("compact");
+    let reuse=option.as_deref()==Some("reuse");
     let temp=tempfile::tempdir_in(dir)?;let p=temp.path().join("mixed.atomdb");
     let pw=b"benchmark only";
     let compressed=mode=="compressed"||mode=="compressed-enc";
@@ -29,6 +31,7 @@ fn main()->Result<()>{
     let mut t=if let Some(d)=raw.as_mut(){d.transaction()?}else{compact.as_mut().unwrap().transaction()?};
     t.bulk_load_sorted((0..N).map(|k|Ok((k,value(k,0)))))?;t.commit()?;
     let before=std::fs::metadata(&p)?.len();
+    if reuse{compact.as_mut().expect("reuse requires packed or compressed mode").enable_page_reuse(Default::default())?;}
     let mut mutations=BTreeMap::new();let mut samples=Vec::new();
     let start=Instant::now();
     for base in (0..OPS).step_by(1000){
@@ -42,6 +45,7 @@ fn main()->Result<()>{
         t.commit()?;samples.push(mark.elapsed().as_secs_f64()*1000.);
     }
     let elapsed=start.elapsed().as_secs_f64();let after=std::fs::metadata(&p)?.len();
+    if reuse{let stats=compact.as_ref().unwrap().reuse_stats();println!("mode={mode} live_reuse_allocations={} free_pool={} refreshes={} promoted_after_commit={} bitmap_limited={}",stats.reused_allocations,stats.available,stats.refreshes,stats.promoted_after_commit,stats.bitmap_limited);assert!(stats.reused_allocations>0);}
     drop(raw);drop(compact);
     let mut i=0u64;
     let mut verify=|k:u64,v:&[u8]|{

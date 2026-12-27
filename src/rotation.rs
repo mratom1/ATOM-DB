@@ -23,7 +23,7 @@ fn selected(source:&Path,mode:crate::recovery::DatabaseMode,slot:u8,generation:u
     let (_,candidates)=crate::recovery::inspect_file(&mut file,mode)?;
     let m=*candidates.iter().flatten().find(|m|m.generation==data_generation).ok_or(Error::Invalid("selected data generation not authenticated"))?;
     Ok(Db{file,m,poisoned:false,header_degraded:true,cache:crate::PointCache::default(),
-        cache_pages:DEFAULT_CACHE/m.ps as usize,dirty_budget_pages:DEFAULT_CACHE/m.ps as usize,cache_hits:0,cache_misses:0,
+        cache_pages:DEFAULT_CACHE/m.ps as usize,dirty_budget_pages:DEFAULT_CACHE/m.ps as usize,cache_hits:0,cache_misses:0,reuse:None,
         #[cfg(unix)]
         pitr:None})
 }

@@ -1,0 +1,144 @@
+warning: unused import: `BTreeSet`
+ --> src/lib.rs:3:34
+  |
+3 | use std::collections::{BTreeMap, BTreeSet, HashMap};
+  |                                  ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` on by default
+
+warning: function `crc_table` is never used
+  --> src/lib.rs:84:10
+   |
+84 | const fn crc_table() -> [u32; 256] {
+   |          ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `CRC_TABLE` is never used
+   --> src/lib.rs:103:7
+    |
+103 | const CRC_TABLE: [u32; 256] = crc_table();
+    |       ^^^^^^^^^
+
+warning: function `slicing_tables` is never used
+   --> src/lib.rs:104:10
+    |
+104 | const fn slicing_tables() -> [[u32; 256]; 8] {
+    |          ^^^^^^^^^^^^^^
+
+warning: constant `CRC_SLICES` is never used
+   --> src/lib.rs:119:7
+    |
+119 | const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
+    |       ^^^^^^^^^^
+
+warning: function `crc_update_portable` is never used
+   --> src/lib.rs:121:4
+    |
+121 | fn crc_update_portable(mut c: u32, d: &[u8]) -> u32 {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `encode_page` is never used
+   --> src/lib.rs:366:4
+    |
+366 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:431:4
+    |
+431 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 8 warnings (run `cargo fix --lib -p atomdb` to apply 1 suggestion)
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/sql-fast-draft)
+    Finished `release` profile [optimized] target(s) in 40.16s
+     Running tests/backup.rs (target/release/deps/backup-57d83823714d2300)
+
+running 4 tests
+test authenticated_raw_roundtrip_and_credential_failure ... ok
+test authentication_detects_header_ciphertext_tag_truncation_and_trailing_data ... ok
+test degraded_headers_not_silently_backed_up ... ok
+test relational_roundtrip_and_committed_only_snapshot ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.88s
+
+     Running tests/compact_raw_churn.rs (target/release/deps/compact_raw_churn-6596c5b01c9f6015)
+
+running 1 test
+test same_format_copy_preserves_plain_and_encrypted_originals ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.72s
+
+     Running tests/compressed_raw.rs (target/release/deps/compressed_raw-e1f61603106bed9c)
+
+running 2 tests
+test compressed_copy_and_plain_size ... ok
+test lossless_encrypted_mixed_records_and_crud ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.27s
+
+     Running tests/encrypted_recovery.rs (target/release/deps/encrypted_recovery-bc8f9ea7fbd6db29)
+
+running 6 tests
+test damaged_latest_requires_explicit_older_selection_and_never_mutates_source ... ok
+test damaged_older_header_allows_selected_latest_generation ... ok
+test healthy_headers_never_select_older_generation_implicitly ... ok
+test metadata_candidate_with_reachable_authentication_failure_cannot_recover ... ok
+test relational_recovery_preserves_selected_catalog_tables_schema_and_rows ... ok
+test truncated_committed_page_excludes_latest_and_empty_single_slot_can_recover ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.28s
+
+     Running tests/packed_live_reuse.rs (target/release/deps/packed_live_reuse-61c160bc611db34a)
+
+running 6 tests
+test automatic_reuse_exact_update_delete_rollback_and_reopen ... ok
+test budget_limit_falls_back_to_append_without_data_loss ... ok
+test corrupt_prior_reachable_page_blocks_reuse_while_latest_is_readable ... ok
+test old_superblock_remains_exact_after_reuse ... ok
+test process_abort_before_reused_page_commit_preserves_both_committed_roots ... 
+running 1 test
+ok
+test reuse_abort_child ... ignored, intentional child process abort before header publication
+
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.33s
+
+     Running tests/packed_raw.rs (target/release/deps/packed_raw-ce11b1602a940238)
+
+running 4 tests
+test encrypted_bulk_and_mode_isolation ... ok
+test sparse_and_zero_length_bulk_boundaries ... ok
+test variable_records_large_gaps_overflow_crud_and_rollback ... ok
+test verified_non_destructive_copy ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.35s
+
+     Running tests/storage.rs (target/release/deps/storage-71e3d5e3f8566cf6)
+
+running 20 tests
+test abrupt_process_exit_preserves_committed_data ... 
+running 1 test
+ok
+test batched_rewrites_materialize_once_and_preserve_previous_header ... ok
+test bulk_load_multilevel_and_subsequent_edit ... ok
+test bulk_unsorted_aborts ... ok
+test cache_bounds_hits_and_no_stale_after_commits ... ok
+test cache_cannot_hide_corruption_from_check ... ok
+test committed_truncation_rejected_and_create_never_overwrites ... ok
+test compact_empty_and_nonoverwriting_and_corrupt_source ... ok
+test compact_exact_copy_reclaims_obsolete_pages_and_preserves_source ... ok
+test corrupt_current_root_is_not_silently_rolled_back ... ok
+test crash_writer ... ignored, child process intentionally aborts
+test crud_reopen_utf8_and_overflow ... ok
+test cursor_matches_range_and_stops_at_snapshot_end ... ok
+test different_page_sizes ... ok
+test invalid_sizes_and_failed_transaction ... ok
+test ordered_range_random_and_multiple_splits ... ok
+test rollback_and_uncommitted_tail ... ok
+test streaming_export_import_roundtrip_and_corruption ... ok
+test tiny_dirty_budget_spills_and_rollback_isolated ... ok
+test torn_alternate_header_recovers_prior_snapshot ... ok
+
+test result: ok. 19 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.89s
+

@@ -1,0 +1,4 @@
+mode=compressed-enc live_reuse_allocations=11360 free_pool=1530 refreshes=3 promoted_after_commit=12890 bitmap_limited=false
+mode=compressed-enc initial_records=1000000 exact_verified=1000000 operations=30000 before_bytes=9140520 after_bytes=26755744 growth_bytes=17615224 mutation_s=4.552438 batch_p50_ms=289.897 batch_p95_ms=1266.967 exact_verify_s=1.008876
+mode=packed live_reuse_allocations=16903 free_pool=2116 refreshes=3 promoted_after_commit=19019 bitmap_limited=false
+mode=packed initial_records=1000000 exact_verified=1000000 operations=30000 before_bytes=68550656 after_bytes=87236608 growth_bytes=18685952 mutation_s=2.341011 batch_p50_ms=181.797 batch_p95_ms=455.125 exact_verify_s=0.508487
