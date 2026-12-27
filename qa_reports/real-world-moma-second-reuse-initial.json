@@ -1,0 +1,25 @@
+{
+  "dataset": "moma",
+  "update": 100,
+  "delete": 100,
+  "insert": 100,
+  "matched_changed_index_rows": 399,
+  "native_seconds": 0.49006553099934536,
+  "sqlite_seconds": 0.04350911700021243,
+  "native_before_bytes": 128997664,
+  "native_after_bytes": 134618488,
+  "sqlite_before_bytes": 90021888,
+  "sqlite_after_bytes": 90038272,
+  "native_total_rows": 354029,
+  "rollback_checked": true,
+  "source_unchanged": true,
+  "reuse_enabled": true,
+  "reuse_enable_seconds": 5.519389936000152,
+  "reuse_stats": {
+    "available": 441,
+    "reused_allocations": 1926,
+    "refreshes": 1,
+    "promoted_after_commit": 0,
+    "bitmap_limited": 0
+  }
+}

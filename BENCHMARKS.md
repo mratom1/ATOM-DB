@@ -493,3 +493,44 @@ The large relational COW write amplification remains a priority. The earlier nat
 Explicit safe encrypted compact-copy after these **real mutations** reclaimed all of the observed growth: MoMA 128,997,664→115,940,312 bytes (13.429s) and Lahman 117,346,552→98,908,264 bytes (26.680s), exact logical rows and indexes after reopen. The source mixed copy was retained; this is an explicit non-destructive operation, not transparent live SQL reuse. New useful records remain, so the compacted size need not be exactly the pre-mutation size.
 
 မြန်မာ။ ပြင်ထားသော public DB မိတ္တူများကို encrypted compact-copy သီးသန့်ပြုလုပ်ရာ MoMA 129.00→115.94MB၊ Lahman 117.35→98.91MB ဖြစ်ပြီး record နှင့် index အားလုံး ထပ်စစ်အောင်သည်။ ဤနည်းသည် မူရင်းမပြောင်းဘဲ file အသစ်ထုတ်ခြင်းသာဖြစ်ပြီး live relational page reuse အလိုအလျောက် လုပ်နိုင်ပြီဟု မဆိုလိုပါ။
+
+### Relational two-header reachability census
+
+A read-only scanner traverses both authenticated headers, catalog descriptors, row trees, unique/nonunique/composite/full-text index trees, nested postings and overflow pages. It counts current reachable pages separately from older-header-only pages; the latter are protected, not free. Actual public mixed copies (300 mutations already committed):
+
+| Public workload | Allocated pages | Current reachable | Fallback-only protected | Unreachable by both | Logical unreachable bytes |
+|---|---:|---:|---:|---:|---:|
+| MoMA | 31,176 | 28,094 | 715 | 2,367 | 9,695,232 |
+| Lahman | 28,360 | 24,089 | 840 | 3,431 | 14,053,376 |
+
+This is an exact reachability census at the two ordinary committed headers, not a guarantee of reclaimability when historical snapshots/archives are retained. No source DB was modified. The earlier raw reuse regression plus relational census gate passed 25 tests, two intentional crash helpers ignored. Subsequent opt-in allocator must use the protected union and preserve semantic root references; census results alone do not enable reuse.
+
+မြန်မာ။ Relational ဖိုင်၏ authenticated header နှစ်ခုမှ catalog/table/index/posting/overflow tree များကို စစ်၍ current reachable page၊ fallback အဟောင်းအတွက် ထိန်းရမည့် page နှင့် နှစ်ခုလုံးမှ အမှန်တကယ် မရောက်နိုင်သော page များကို သီးခြားရေတွက်သည်။ Lahman write ပြီးနောက် page 3,431 ခု (logical 14.05MB) သည် header နှစ်ခုလုံးမှ မလိုတော့သော်လည်း page 840 ခုသည် fallback အတွက် ဆက်လက်ထိန်းရသည်။ MoMA တွင် 2,367 pages မရောက်နိုင်တော့ပါ။ Source DB ကို မပြောင်းဘဲ စစ်ထားသည်။ 
+
+### Opt-in relational reclamation: first real mixed-copy measurements
+
+The ordinary exclusive relational handle can opt into a two-header-protected free page pool. The initial allocator candidate was exercised from the **already-mutated same input files** on independent disposable copies. Both append-only and reuse executed the same 100 updates, 100 deletes and 100 inserts in a durable transaction, then matched indexed result rows, deleted IDs, rollback, full native integrity, and unchanged source SHA. Reuse does not call compact-copy or truncate the file. The first read-only marking/full check on opt-in was timed separately.
+
+| Public dataset | Append-only growth | Reuse growth | Reused pages | Mutation time append-only / reuse | Enable time |
+|---|---:|---:|---:|---:|---:|
+| MoMA | 13,586,760 B | 5,620,824 B | 1,926 | 1.084 / 0.490s | 5.519s |
+| Lahman | 19,823,848 B | 8,578,064 B | 2,719 | 1.040 / 1.793s | 13.103s |
+
+All 354,029 MoMA / 610,197 Lahman rows and index integrity checks passed. The file growth reductions were respectively 58.6% and 56.7%; reuse can still append pages when no permissible ID is available. The measured mutation speed is workload-dependent; Lahman initial candidate was slower and enabling incurs an up-front full verification/census cost. These are initial allocator measurements; the subsequent cache invalidation candidate is measured separately. The source databases and previous copies remained unchanged.
+
+မြန်မာ။ ရှိပြီးသား write များပါတဲ့ DB မိတ္တူတူတူကို append-only နှင့် opt-in reuse နှစ်မျိုးဖြင့် 300 writes ထပ်စမ်းသည်။ MoMA မှာ 13.59MB→5.62MB၊ Lahman မှာ 19.82MB→8.58MB သာ ဖိုင်တိုးပြီး row/index/rollback အားလုံး exact ဖြစ်သည်။ Reuse ဖွင့်ချိန် full integrity/census စစ်ဆေးမှု အချိန် သီးခြားလိုသည်။ Lahman write time က initial candidate မှာ နှေးသေး၍ read-cache နှင့် allocation path ကို ထပ်စစ်နေသည်။ ဤသည် သီးသန့် exclusive relational အတွက် opt-in ဖြစ်ပြီး shared/JOURNAL/PITR တွင် မသုံးရပါ။
+
+Final cache-corrected reuse candidate: 1,000 exact native Rust point requests repeated with reuse enabled on the actual mixed MoMA and Lahman copies, 8MiB cache warm SQL P95 **0.016430ms** and **0.014427ms**, respectively, with **zero** misses in both second passes (3,000 cache hits). At 32MiB the two warm SQL P95 values were 0.038001ms and 0.009738ms, also zero misses. These are in-process timings on a shared VM, not an equivalent SQLite API comparison. The cache is no longer cleared on every read transaction; the exact overwritten frame is invalidated on physical reuse. Final affected regression gate 66 passed, three intentional crash-child helpers ignored, plus exact first-phase group/census regression and recovery tests. 
+
+မြန်မာ။ Reuse ဖွင့်ထားပြီး public MoMA/Lahman မိတ္တူများတွင် 1,000 point queries တူညီသော ID အလိုက် ပြန်ဖတ်စမ်းရာ 8MiB cache နဲ့ warm P95 0.0164ms နှင့် 0.0144ms၊ နှစ်ခုလုံး cache miss 0 ဖြစ်သည်။ Read တစ်ကြိမ်စီ cache အကုန်မဖျက်တော့ဘဲ တကယ်ပြန်ရေးမည့် physical page entry ကိုသာ invalidate လုပ်သည်။ 
+
+Final cache-corrected allocator retest from the same two already-mutated copies (same 300-operation durable transaction, full exact native integrity, changed-index results matched, rollback and original SHA unchanged):
+
+| Dataset | Append-only mutation | Reuse mutation | SQLite mutation (reuse trial) | Append-only growth | Reuse growth | Enable time |
+|---|---:|---:|---:|---:|---:|---:|
+| MoMA | 0.330746s | 0.495250s | 0.025522s | 13,586,760 B | 5,620,824 B | 3.679747s |
+| Lahman | 0.756964s | 0.569895s | 0.100641s | 19,823,848 B | 8,578,064 B | 9.967237s |
+
+Reuse counts remained 1,926 and 2,719, without incremental relational promotion. The file-growth improvement is reproduced exactly; write latency is mixed (Lahman faster than native append-only observed; MoMA slower); neither is generally faster than SQLite's unencrypted configuration. The initial enable cost is separate and substantial. Native and SQLite timings were sequential on a shared VM, and SQLite's WAL file size is measured after checkpoint. Source checks passed, no customer data touched. Evidence: qa_reports/real-world-{moma,lahman}-final-{append,reuse}-reuse.json.
+
+မြန်မာ။ Final cache ပြင်ထားသော engine ဖြင့် တူညီသော DB မိတ္တူနှစ်ခုကို 300 writes ထပ်စမ်းရာ growth လျော့မှု နှစ်ခုလုံး တိကျစွာပြန်ရသည်။ MoMA native append 0.331s၊ reuse 0.495s ဖြစ်၍ write latency ပိုနှေးနေသော်လည်း file growth 13.59→5.62MB လျော့သည်။ Lahman native append 0.757s၊ reuse 0.570s ဖြစ်ပြီး growth 19.82→8.58MB လျော့သည်။ SQLite နှင့် encryption မတူသလို initial enable cost 3.68/9.97s ကို သီးခြားတိုင်းထားသည်။ Source မပြောင်း၊ အားလုံး exact ဖြစ်သည်။

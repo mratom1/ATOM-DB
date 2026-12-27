@@ -36,6 +36,8 @@ class Value(c.Structure):
 class Event(c.Structure):
     _fields_=[("kind",c.c_uint32),("reserved",c.c_uint32),("values",c.POINTER(Value)),("count",c.c_size_t),("affected",c.c_uint64)]
 Callback=c.CFUNCTYPE(c.c_int32,c.c_void_p,c.POINTER(Event))
+class ReuseStats(c.Structure):
+    _fields_=[("available",c.c_uint64),("reused_allocations",c.c_uint64),("refreshes",c.c_uint64),("promoted_after_commit",c.c_uint64),("bitmap_limited",c.c_uint32),("reserved",c.c_uint32)]
 BASE_MASK=0x7f
 FULL_MASK=0x1fff
 
@@ -204,6 +206,28 @@ class Database(_Handle):
             except AttributeError:raise AtomError("native SDK lacks buffer configuration; update native library")
             fn.argtypes=[c.c_uint64,c.c_size_t,c.c_size_t];fn.restype=c.c_int32
             self._check(fn(self.handle,read_bytes,dirty_bytes))
+        finally:self._mutex.release()
+    def enable_page_reuse(self,*,bitmap_bytes=8*1024**2,free_page_limit=32768,refresh_growth_pages=1024):
+        """Experimental opt-in, ordinary exclusive local relational DB only."""
+        if type(bitmap_bytes) is not int or type(free_page_limit) is not int or type(refresh_growth_pages) is not int or not 2<=bitmap_bytes<=64*1024**2 or not 1<=free_page_limit<=262144 or not 1<=refresh_growth_pages<2**64:
+            raise AtomError("reuse policy bounds")
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            try:fn=self.lib.atomdb_enable_relational_reuse
+            except AttributeError:raise AtomError("native SDK lacks relational reuse; update native library")
+            fn.argtypes=[c.c_uint64,c.c_size_t,c.c_size_t,c.c_uint64];fn.restype=c.c_int32
+            self._check(fn(self.handle,bitmap_bytes,free_page_limit,refresh_growth_pages))
+        finally:self._mutex.release()
+    def reuse_stats(self):
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            try:fn=self.lib.atomdb_relational_reuse_stats
+            except AttributeError:raise AtomError("native SDK lacks relational reuse; update native library")
+            fn.argtypes=[c.c_uint64,c.POINTER(ReuseStats)];fn.restype=c.c_int32
+            out=ReuseStats();self._check(fn(self.handle,c.byref(out)))
+            return {key:getattr(out,key) for key,_ in out._fields_ if key!="reserved"}
         finally:self._mutex.release()
     def execute(self,sql,params=(),on_row=None):
         self._sql(sql,params,on_row,self.lib.atomdb_sql)

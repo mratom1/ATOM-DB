@@ -1,0 +1,9 @@
+RelationalSpaceReport {
+    page_size: 4096,
+    allocated_pages: 23910,
+    current_reachable_pages: 23910,
+    fallback_only_pages: 0,
+    unreachable_both_pages: 0,
+    unreachable_logical_bytes: 0,
+    bitmap_bytes: 5978,
+}

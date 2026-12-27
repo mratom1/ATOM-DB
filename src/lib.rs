@@ -518,6 +518,18 @@ struct PointCache{
 impl PointCache{
     fn len(&self)->usize{self.entries.len()}
     fn clear(&mut self){self.entries.clear();self.slots.clear();self.hand=0;}
+    // Remove one physical page before that frame is overwritten. Repair slot
+    // mapping after swap_remove; no stale entry survives generation reuse.
+    fn invalidate(&mut self,id:u64){
+        if let Some((index,_))=self.entries.remove(&id){
+            self.slots.swap_remove(index);
+            if index<self.slots.len(){
+                let moved=self.slots[index].0;
+                if let Some((slot,_))=self.entries.get_mut(&moved){*slot=index;}
+            }
+            self.hand=if self.slots.is_empty(){0}else{self.hand%self.slots.len()};
+        }
+    }
     fn get(&mut self,id:u64)->Option<Arc<PointPage>>{
         let (i,p)=self.entries.get(&id)?;
         self.slots[*i].1=true;
@@ -909,6 +921,8 @@ impl Db {
             snapshot_only:false,
             staged: BTreeMap::new(),
             retired_reuse:BTreeSet::new(),
+            rel_reuse_role:RelReuseRole::Disabled,
+            rel_reuse_floor:0,
             next_virtual: VIRTUAL_ID,
             budget,
         })
@@ -1233,6 +1247,10 @@ impl Iterator for RecordCursor<'_> {
     }
 }
 
+// Only explicit, proven relational tree mutation contexts may reuse pages.
+// Every unmodified call site defaults to the safe append-only allocator.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum RelReuseRole{Disabled,Plain,Catalog,NumericPosting,HashPosting}
 pub struct Tx<'a> {
     db: &'a mut Db,
     m: Meta,
@@ -1240,6 +1258,10 @@ pub struct Tx<'a> {
     snapshot_only:bool,
     staged: BTreeMap<u64, Page>,
     retired_reuse:BTreeSet<u64>,
+    rel_reuse_role:RelReuseRole,
+    // Unchanged leaves in legacy semantic trees may contain logical root IDs
+    // greater than their leaf ID. New tree root must protect the old fence.
+    rel_reuse_floor:u64,
     next_virtual: u64,
     budget: usize,
 }
@@ -1263,7 +1285,16 @@ impl Tx<'_> {
             self.db.read_page(id, self.m.pages)
         }
     }
+    pub(crate) fn with_rel_reuse_role<T>(&mut self,role:RelReuseRole,f:impl FnOnce(&mut Self)->Result<T>)->Result<T>{
+        let old=self.rel_reuse_role;let old_floor=self.rel_reuse_floor;
+        self.rel_reuse_role=role;
+        self.rel_reuse_floor=if matches!(role,RelReuseRole::Catalog|RelReuseRole::NumericPosting|RelReuseRole::HashPosting){self.m.root}else{0};
+        let result=f(self);self.rel_reuse_role=old;self.rel_reuse_floor=old_floor;result
+    }
     fn record_replaced_page(&mut self,id:u64){
+        // Relational savepoints and multi-tree roots make raw incremental
+        // retirement unsafe. Only complete two-header scans promote pages.
+        if self.m.version==REL_VERSION{return;}
         if id!=0&&id<VIRTUAL_ID&&self.db.reuse.as_ref().is_some_and(|pool|self.retired_reuse.len()<pool.retirement_limit()){
             self.retired_reuse.insert(id);
         }
@@ -1310,24 +1341,42 @@ impl Tx<'_> {
             p@Page::DenseLeaf{..} if self.m.version==DENSE_VERSION=>p,
             _ => return Err(Error::Corrupt("unexpected private blob")),
         };
-        self.append(p)
+        let floor=if depth==0{self.rel_reuse_floor}else{0};
+        self.append_with_floor(p,floor)
     }
     fn flush_staged(&mut self) -> Result<()> {
         if self.staged.is_empty() {
             return Ok(());
         }
         self.m.root = self.materialize(self.m.root, 0)?;
+        if matches!(self.rel_reuse_role,RelReuseRole::Catalog|RelReuseRole::NumericPosting|RelReuseRole::HashPosting){
+            self.rel_reuse_floor=self.rel_reuse_floor.max(self.m.root);
+        }
         if !self.staged.is_empty() {
             return Err(Error::Corrupt("unreachable private pages"));
         }
         self.next_virtual = VIRTUAL_ID;
         Ok(())
     }
-    fn append(&mut self, p: Page) -> Result<u64> {
+    fn append(&mut self,p:Page)->Result<u64>{self.append_with_floor(p,0)}
+    fn append_with_floor(&mut self,p:Page,root_floor:u64)->Result<u64>{
         if self.snapshot_only{return Err(Error::Invalid("cannot append pages in snapshot read transaction"));}
-        let reused=self.db.reuse.as_mut().and_then(|pool|pool.take_after(packed_reuse::max_reference(&p)));
+        let reuse_allowed=self.db.reuse.is_some()&&(self.m.version!=REL_VERSION||self.rel_reuse_role!=RelReuseRole::Disabled);
+        let reused=if reuse_allowed{
+            let mut floor=packed_reuse::max_reference(&p).max(root_floor);
+            // Skip decoding metadata floors when no free page can satisfy
+            // even the physical-reference lower bound.
+            let semantic=self.m.version==REL_VERSION&&self.rel_reuse_role!=RelReuseRole::Plain;
+            if !semantic||self.db.reuse.as_ref().is_some_and(|pool|pool.has_after(floor)){
+                if semantic{
+                    floor=floor.max(relational::reuse_semantic_floor(self.db,self.m,&p,self.rel_reuse_role)?);
+                }
+                self.db.reuse.as_mut().and_then(|pool|pool.take_after(floor))
+            }else{None}
+        }else{None};
         let id=match reused{
-            Some(id)=>id,
+            Some(id)=>{if self.m.version==REL_VERSION{self.db.cache.invalidate(id);}id},
+
             None=>self.m.pages.checked_add(1).ok_or(Error::Invalid("page ID exhausted"))?,
         };
         if (self.m.version!=DENSE_VERSION&&matches!(&p,Page::DenseLeaf{..}))||
@@ -1679,9 +1728,11 @@ impl Tx<'_> {
         for _ in 0..MAX_DEPTH {
             let p = if id >= VIRTUAL_ID {
                 Arc::new(PointPage::Other(self.read_node(id)?))
-            } else if self.db.reuse.is_some(){
-                // Reused IDs can be below the previous committed page limit;
-                // never let an uncommitted value enter the committed cache.
+            } else if self.db.reuse.is_some()&&self.m.version!=REL_VERSION{
+                // Raw reuse retains its original conservative bypass.
+                // Relational reuse invalidates the specific physical ID at
+                // allocation; each eligible ID is issued at most once until
+                // a new two-header boundary scan, including after rollback.
                 Arc::new(self.db.read_point_uncached(id,self.m.pages)?)
             } else {
                 self.db.read_point_page(id, self.m.pages)?

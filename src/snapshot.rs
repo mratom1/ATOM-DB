@@ -212,7 +212,7 @@ impl SqlSnapshotTx{
 impl SharedRelDb{
     pub fn begin_sql_snapshot(&self)->Result<SqlSnapshotTx>{Ok(SqlSnapshotTx{snapshot:self.snapshot()?,observed:BTreeSet::new(),failed:false})}
     pub fn new(db:RelDb)->Result<Self>{Self::new_with_point_budget(db,PointOwnerLimits::default())}
-    pub fn new_with_point_budget(db:RelDb,limits:PointOwnerLimits)->Result<Self>{healthy(&db.db)?;Ok(Self{owner:Arc::new(Mutex::new(db)),points:Arc::new(mvcc_points::PointAdmission::new(limits)?)})}
+    pub fn new_with_point_budget(db:RelDb,limits:PointOwnerLimits)->Result<Self>{healthy(&db.db)?;if db.db.reuse.is_some(){return Err(Error::Invalid("reuse-enabled relational database cannot enter shared snapshot mode"));}Ok(Self{owner:Arc::new(Mutex::new(db)),points:Arc::new(mvcc_points::PointAdmission::new(limits)?)})}
     /// Internal managed cutover is serialized with all readers/writers.
     #[cfg(unix)]
     pub(crate) fn managed_access<T>(&self,op:impl FnOnce(&mut RelDb)->Result<T>)->Result<T>{

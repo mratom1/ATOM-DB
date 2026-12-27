@@ -351,6 +351,29 @@ pub extern "C" fn atomdb_configure_buffers(handle:u64,read_bytes:usize,dirty_byt
         Ok(())
     }))
 }
+/// Experimental opt-in reclamation on ordinary exclusive relational handles.
+#[repr(C)]
+pub struct AtomReuseStats{
+    pub available:u64,pub reused_allocations:u64,pub refreshes:u64,
+    pub promoted_after_commit:u64,pub bitmap_limited:u32,pub reserved:u32,
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn atomdb_enable_relational_reuse(handle:u64,bitmap_bytes:usize,free_page_limit:usize,refresh_growth_pages:u64)->i32{
+    boundary(||with_db(handle,|db|match db{
+        Database::Rel(d)=>{d.enable_page_reuse(crate::packed_reuse::ReusePolicy{bitmap_bytes,free_page_limit,refresh_growth_pages})?;Ok(())},
+        _=>Err(failure(INVALID,"relational reuse requires an exclusive ordinary local handle")),
+    }))
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_relational_reuse_stats(handle:u64,out:*mut AtomReuseStats)->i32{
+    boundary(||{
+        if out.is_null(){return Err(failure(INVALID,"missing reuse stats output"));}
+        with_db(handle,|db|match db{
+            Database::Rel(d)=>{let r=d.reuse_stats();unsafe{out.write(AtomReuseStats{available:r.available,reused_allocations:r.reused_allocations,refreshes:r.refreshes,promoted_after_commit:r.promoted_after_commit,bitmap_limited:u32::from(r.bitmap_limited),reserved:0})};Ok(())},
+            _=>Err(failure(INVALID,"relational reuse stats require an exclusive ordinary local handle")),
+        })
+    })
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn atomdb_raw_put(handle:u64,key:u64,bytes:*const u8,len:usize)->i32{
     boundary(||{

@@ -1,0 +1,8 @@
+table=artworks reuse=true cache_mib=8 api=direct pass=0 exact=1000 p50_ms=0.016080 p95_ms=0.256049 cache_hits=1941 cache_misses=1059 cache_pages=1059
+table=artworks reuse=true cache_mib=8 api=direct pass=1 exact=1000 p50_ms=0.003887 p95_ms=0.006111 cache_hits=3000 cache_misses=0 cache_pages=1059
+table=artworks reuse=true cache_mib=8 api=sql pass=0 exact=1000 p50_ms=0.021370 p95_ms=0.323105 cache_hits=1941 cache_misses=1059 cache_pages=1059
+table=artworks reuse=true cache_mib=8 api=sql pass=1 exact=1000 p50_ms=0.008476 p95_ms=0.016430 cache_hits=3000 cache_misses=0 cache_pages=1059
+table=artworks reuse=true cache_mib=32 api=direct pass=0 exact=1000 p50_ms=0.014427 p95_ms=0.042981 cache_hits=1941 cache_misses=1059 cache_pages=1059
+table=artworks reuse=true cache_mib=32 api=direct pass=1 exact=1000 p50_ms=0.003516 p95_ms=0.004879 cache_hits=3000 cache_misses=0 cache_pages=1059
+table=artworks reuse=true cache_mib=32 api=sql pass=0 exact=1000 p50_ms=0.020408 p95_ms=0.113343 cache_hits=1941 cache_misses=1059 cache_pages=1059
+table=artworks reuse=true cache_mib=32 api=sql pass=1 exact=1000 p50_ms=0.009198 p95_ms=0.038001 cache_hits=3000 cache_misses=0 cache_pages=1059

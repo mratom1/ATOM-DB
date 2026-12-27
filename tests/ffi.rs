@@ -262,3 +262,16 @@ fn local_buffer_budgets_bounded_and_do_not_change_durable_rows(){
   let (rc,h)=open(path.to_str().unwrap(),flags&!CREATE,b"fixture",b"");assert_eq!(rc,OK);assert_eq!(unsafe{atomdb_check(h,&mut tables,&mut records)},OK);assert_eq!(records,1);assert_eq!(atomdb_close(h),OK);
  }
 }
+#[test]
+fn relational_reuse_abi_opt_in_bounds_and_mode_fences(){
+ let d=tempfile::tempdir().unwrap();let p=d.path().join("r.atomdb");let (rc,h)=open(p.to_str().unwrap(),CREATE|RELATIONAL|ENCRYPTED,b"fixture",b"");assert_eq!(rc,OK);
+ assert_eq!(atomdb_enable_relational_reuse(h,1,32768,1),INVALID);
+ assert_eq!(sql(h,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,v TEXT); INSERT INTO t VALUES(1,'a'),(2,'b'); UPDATE t SET v='changed' WHERE id=1; UPDATE t SET v='again' WHERE id=2;",&[],None,ptr::null_mut()),OK);
+ assert_eq!(atomdb_enable_relational_reuse(h,8*1024*1024,32768,1),OK);
+ let mut r=AtomReuseStats{available:0,reused_allocations:0,refreshes:0,promoted_after_commit:0,bitmap_limited:0,reserved:0};
+ assert_eq!(unsafe{atomdb_relational_reuse_stats(h,&mut r)},OK);assert_eq!(r.refreshes,1);assert!(r.available>0);
+ assert_eq!(sql(h,"UPDATE t SET v='later' WHERE id=1;",&[],None,ptr::null_mut()),OK);
+ assert_eq!(unsafe{atomdb_relational_reuse_stats(h,&mut r)},OK);assert!(r.reused_allocations>0);assert_eq!(r.promoted_after_commit,0);
+ assert_eq!(unsafe{atomdb_relational_reuse_stats(h,ptr::null_mut())},INVALID);assert_eq!(atomdb_close(h),OK);assert_eq!(atomdb_enable_relational_reuse(h,8*1024*1024,32768,1),INVALID);
+ let (rc,h)=open(d.path().join("raw").to_str().unwrap(),CREATE,b"",b"");assert_eq!(rc,OK);assert_eq!(atomdb_enable_relational_reuse(h,8*1024*1024,32768,1),INVALID);assert_eq!(atomdb_close(h),OK);
+}

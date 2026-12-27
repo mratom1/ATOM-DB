@@ -3,7 +3,8 @@
 //! This does not support shared snapshot or journal/PITR/distributed formats.
 use std::{collections::BTreeSet,io::SeekFrom};
 use crate::{Db,Error,Meta,Page,Result,Value,HEADER_SLOT,MAX_DEPTH,
-    COMPACT_RAW_VERSION,COMPRESSED_RAW_VERSION,decode_header};
+    COMPACT_RAW_VERSION,COMPRESSED_RAW_VERSION,REL_VERSION,decode_header};
+use crate::relational::{self,IndexInfo};
 
 #[derive(Clone,Copy,Debug)]
 pub struct ReusePolicy {
@@ -40,14 +41,18 @@ pub struct ReuseStats{
 }
 pub(crate) struct ReusePool{
     policy:ReusePolicy,
+    relational:bool,
     free:BTreeSet<u64>,
     quarantine:BTreeSet<u64>,
     next_refresh:u64,
     stats:ReuseStats,
 }
 impl ReusePool{
-    fn new(policy:ReusePolicy)->Self{Self{policy,free:BTreeSet::new(),quarantine:BTreeSet::new(),next_refresh:0,stats:ReuseStats::default()}}
+    fn new(policy:ReusePolicy,relational:bool)->Self{Self{policy,relational,free:BTreeSet::new(),quarantine:BTreeSet::new(),next_refresh:0,stats:ReuseStats::default()}}
     pub(crate) fn stats(&self)->ReuseStats{ReuseStats{available:self.free.len() as u64,..self.stats}}
+    pub(crate) fn has_after(&self,minimum:u64)->bool{
+        minimum.checked_add(1).is_some_and(|from|self.free.range(from..).next().is_some())
+    }
     pub(crate) fn take_after(&mut self,minimum:u64)->Option<u64>{
         let from=minimum.checked_add(1)?;
         let id=*self.free.range(from..).next()?;
@@ -60,6 +65,7 @@ impl ReusePool{
     /// retired by the previous successful commit can no longer be referenced
     /// by either superblock. Never release pages from a failed transaction.
     pub(crate) fn committed(&mut self,retired:BTreeSet<u64>){
+        if self.relational{return;}
         for id in std::mem::take(&mut self.quarantine){
             if !retired.contains(&id)&&self.free.len()<self.policy.free_page_limit{
                 if self.free.insert(id){self.stats.promoted_after_commit=self.stats.promoted_after_commit.saturating_add(1);}
@@ -120,12 +126,22 @@ fn mark(id:u64,limit:u64,bits:&mut[u8])->Result<()>{
     if *n&m!=0{return Err(Error::Corrupt("reuse duplicate/shared page within generation"));}
     *n|=m;Ok(())
 }
+// Scope is explicit: only catalog/index descriptors can refer to additional
+// physical trees. Never interpret arbitrary application row bytes as roots.
+#[derive(Clone,Copy)]
+enum MarkScope<'a>{Plain,Catalog,Index(&'a IndexInfo)}
 fn mark_generation(db:&mut Db,meta:Meta,bits:&mut[u8])->Result<()>{
-    let count=if meta.root==0{0}else{mark_tree(db,meta,meta.root,0,None,None,bits)?.0};
+    let scope=if meta.version==REL_VERSION{MarkScope::Catalog}else{MarkScope::Plain};
+    let count=if meta.root==0{0}else{mark_tree(db,meta,meta.root,0,None,None,bits,scope)?.0};
     if count!=meta.count{return Err(Error::Corrupt("reuse snapshot count mismatch"));}
     Ok(())
 }
-fn mark_tree(db:&mut Db,meta:Meta,id:u64,depth:usize,lo:Option<u64>,hi:Option<u64>,bits:&mut[u8])->Result<(u64,usize)>{
+fn mark_rel_root(db:&mut Db,meta:Meta,root:u64,count:u64,bits:&mut[u8],scope:MarkScope<'_>)->Result<()>{
+    let found=if root==0{0}else{mark_tree(db,meta,root,0,None,None,bits,scope)?.0};
+    if found!=count{return Err(Error::Corrupt("relational reachability row/root count mismatch"));}
+    Ok(())
+}
+fn mark_tree(db:&mut Db,meta:Meta,id:u64,depth:usize,lo:Option<u64>,hi:Option<u64>,bits:&mut[u8],scope:MarkScope<'_>)->Result<(u64,usize)>{
     if depth>=MAX_DEPTH{return Err(Error::Corrupt("reuse tree depth"));}
     mark(id,meta.pages,bits)?;
     let in_range=|k:u64|lo.is_none_or(|l|k>=l)&&hi.is_none_or(|h|k<h);
@@ -151,20 +167,66 @@ fn mark_tree(db:&mut Db,meta:Meta,id:u64,depth:usize,lo:Option<u64>,hi:Option<u6
                         if remaining!=0{return Err(Error::Corrupt("reuse blob truncation"));}
                     }
                 }
+                match scope{
+                    MarkScope::Plain=>{},
+                    MarkScope::Catalog=>{
+                        let raw=db.read_value(&e.value,meta.pages)?;
+                        if let Some((root,rows,indexes))=relational::space_catalog(e.key,&raw,meta)?{
+                            mark_rel_root(db,meta,root,rows,bits,MarkScope::Plain)?;
+                            for (root,i) in indexes{
+                                mark_rel_root(db,meta,root,i.distinct_values,bits,MarkScope::Index(&i))?;
+                            }
+                        }
+                    },
+                    MarkScope::Index(i)=>{
+                        let raw=db.read_value(&e.value,meta.pages)?;
+                        if let Some((root,count))=relational::space_posting(&raw,meta,i)?{
+                            mark_rel_root(db,meta,root,count,bits,MarkScope::Plain)?;
+                        }
+                    },
+                }
             }
             Ok((entries.len() as u64,depth))
         },
         Page::Inner{first,slots}=>{
             for (k,_) in &slots{if !in_range(*k)||lo==Some(*k){return Err(Error::Corrupt("reuse separator fence"));}}
-            let (mut count,leaf_depth)=mark_tree(db,meta,first,depth+1,lo,slots.first().map(|x|x.0).or(hi),bits)?;
+            let (mut count,leaf_depth)=mark_tree(db,meta,first,depth+1,lo,slots.first().map(|x|x.0).or(hi),bits,scope)?;
             for (i,(k,child)) in slots.iter().enumerate(){
-                let (n,d)=mark_tree(db,meta,*child,depth+1,Some(*k),slots.get(i+1).map(|x|x.0).or(hi),bits)?;
+                let (n,d)=mark_tree(db,meta,*child,depth+1,Some(*k),slots.get(i+1).map(|x|x.0).or(hi),bits,scope)?;
                 if d!=leaf_depth{return Err(Error::Corrupt("reuse unbalanced tree"));}
                 count=count.checked_add(n).ok_or(Error::Corrupt("reuse row count overflow"))?;
             }
             Ok((count,leaf_depth))
         },
         _=>Err(Error::Corrupt("reuse unexpected index page")),
+    }
+}
+/// Read-only census of physical pages protected by either header, including
+/// relational catalog, table/index, postings and overflow trees.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct RelationalSpaceReport{
+    pub page_size:u32,pub allocated_pages:u64,pub current_reachable_pages:u64,
+    pub fallback_only_pages:u64,pub unreachable_both_pages:u64,
+    pub unreachable_logical_bytes:u64,pub bitmap_bytes:usize,
+}
+impl Db{
+    pub(crate) fn relational_space_report(&mut self,budget:usize)->Result<RelationalSpaceReport>{
+        self.usable()?;
+        if self.m.version!=REL_VERSION{return Err(Error::Invalid("relational space report requires relational mode"));}
+        if !(2..=64*1024*1024).contains(&budget){return Err(Error::Invalid("relational space bitmap budget"));}
+        #[cfg(unix)]
+        if self.pitr.is_some(){return Err(Error::Invalid("space census does not cover retained PITR generations"));}
+        let n=self.m.pages.checked_div(8).and_then(|x|x.checked_add(1)).and_then(|x|usize::try_from(x).ok())
+            .filter(|n|n.checked_mul(2).is_some_and(|b|b<=budget)).ok_or(Error::Invalid("relational space census exceeds bitmap budget"))?;
+        let headers=read_two_headers(self)?;let mut a=vec![0;n];let mut b=vec![0;n];
+        mark_generation(self,headers[0],&mut a)?;mark_generation(self,headers[1],&mut b)?;
+        let (mut current,mut fallback,mut dead)=(0u64,0u64,0u64);
+        for id in 1..=self.m.pages{let(i,mask)=bit(id)?;
+            if b[i]&mask!=0{current+=1;}else if a[i]&mask!=0{fallback+=1;}else{dead+=1;}
+        }
+        Ok(RelationalSpaceReport{page_size:self.m.ps,allocated_pages:self.m.pages,current_reachable_pages:current,
+            fallback_only_pages:fallback,unreachable_both_pages:dead,
+            unreachable_logical_bytes:dead.checked_mul(u64::from(self.m.ps)).ok_or(Error::Corrupt("relational census byte overflow"))?,bitmap_bytes:2*n})
     }
 }
 /// Preserve the native physical-ID direction invariant (all references lower).
@@ -185,7 +247,16 @@ impl Db{
         if self.header_degraded{return Err(Error::Corrupt("reuse requires both headers"));}
         #[cfg(unix)]
         if self.pitr.is_some(){return Err(Error::Invalid("reuse cannot coexist with PITR"));}
-        let mut pool=ReusePool::new(policy.validate()?);
+        let mut pool=ReusePool::new(policy.validate()?,false);
+        if let Err(e)=pool.refresh(self){self.reuse=None;self.poisoned=true;return Err(e);}
+        self.cache.clear();self.reuse=Some(pool);Ok(())
+    }
+    pub(crate) fn configure_relational_reuse(&mut self,policy:ReusePolicy)->Result<()>{
+        self.usable()?;
+        if self.m.version!=REL_VERSION||self.header_degraded{return Err(Error::Invalid("relational reuse requires ordinary healthy exclusive database"));}
+        #[cfg(unix)]
+        if self.pitr.is_some(){return Err(Error::Invalid("reuse cannot coexist with PITR"));}
+        let mut pool=ReusePool::new(policy.validate()?,true);
         if let Err(e)=pool.refresh(self){self.reuse=None;self.poisoned=true;return Err(e);}
         self.cache.clear();self.reuse=Some(pool);Ok(())
     }
@@ -194,9 +265,11 @@ impl Db{
             if self.m.pages>=pool.next_refresh{
                 if let Err(e)=pool.refresh(self){self.poisoned=true;return Err(e);}
             }
-            // Committed readers may have cached now-obsolete physical IDs.
-            // Transaction point reads bypass the cache whenever reuse is enabled.
-            self.cache.clear();self.reuse=Some(pool);
+            // Legacy raw reuse keeps its original conservative invalidation.
+            // Relational reads retain a warm cache; an actual reused frame is
+            // removed immediately before its first physical overwrite.
+            if self.m.version!=REL_VERSION{self.cache.clear();}
+            self.reuse=Some(pool);
         }
         Ok(())
     }

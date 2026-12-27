@@ -71,6 +71,15 @@ int32_t atomdb_close(atomdb_handle handle);
 /* Exclusive local embedded handle only. Read cache may be zero; both
  * budgets <=64 MiB; dirty staging >= page size. Not an OS memory quota. */
 int32_t atomdb_configure_buffers(atomdb_handle handle,size_t read_bytes,size_t dirty_bytes);
+/* Experimental, ordinary local relational only. Re-enable on each open.
+ * Two-header reachability, no journal/PITR/shared/managed mode. */
+typedef struct {
+ uint64_t available,reused_allocations,refreshes,promoted_after_commit;
+ uint32_t bitmap_limited,reserved;
+} atomdb_reuse_stats;
+int32_t atomdb_enable_relational_reuse(atomdb_handle handle,size_t bitmap_bytes,size_t free_page_limit,uint64_t refresh_growth_pages);
+int32_t atomdb_relational_reuse_stats(atomdb_handle handle,atomdb_reuse_stats *out);
+
 int32_t atomdb_raw_put(atomdb_handle handle,uint64_t key,const uint8_t *bytes,size_t len);
 int32_t atomdb_raw_get(atomdb_handle handle,uint64_t key,atomdb_raw_callback callback,void *user);
 int32_t atomdb_raw_delete(atomdb_handle handle,uint64_t key);

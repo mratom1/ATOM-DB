@@ -5,7 +5,8 @@ use std::{time::Instant,fs,path::PathBuf};
 fn ns_p95(v:&mut[u128])->f64{v.sort_unstable();v[(v.len()*95).div_ceil(100)-1]as f64/1e6}
 fn main()->Result<()> {
     let a=std::env::args().skip(1).collect::<Vec<_>>();
-    if a.len()!=4{return Err(Error::Invalid("usage: rel_lookup_profile DATABASE PASSWORD_FILE TABLE IDS_FILE"));}
+    if a.len()!=4&&a.len()!=5{return Err(Error::Invalid("usage: rel_lookup_profile DATABASE PASSWORD_FILE TABLE IDS_FILE [reuse]"));}
+    let reuse=a.get(4).is_some_and(|s|s=="reuse");if a.len()==5&&!reuse{return Err(Error::Invalid("expected reuse"));}
     let path=PathBuf::from(&a[0]);let pw=zeroize::Zeroizing::new(fs::read(&a[1])?);
     let table=&a[2];if table.is_empty()||!table.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||c==b'_'){return Err(Error::Invalid("table identifier"));}
     let ids=fs::read_to_string(&a[3])?.lines().map(|x|x.parse::<u64>().map_err(|_|Error::Invalid("bad ID"))).collect::<Result<Vec<_>>>()?;
@@ -15,9 +16,11 @@ fn main()->Result<()> {
     for id in &ids{let row=reference.get(table,*id)?.ok_or(Error::NotFound)?;let mut v=vec![Value::Unsigned(row.id)];v.extend(row.values);expected.push(v);}
     drop(reference);
     let q=format!("SELECT * FROM {table} WHERE id=?");
-    for mib in [0usize,8,32,64] {
+    let budgets:&[usize]=if reuse{&[8,32]}else{&[0,8,32,64]};
+    for &mib in budgets {
         for query in [false,true] {
             let mut db=RelDb::open_encrypted(&path,&pw,None)?;
+            if reuse{db.enable_page_reuse(atomdb::packed_reuse::ReusePolicy::default())?;}
             db.configure_buffers(mib*1024*1024,8*1024*1024)?;
             for pass in 0..2{
                 let pre=db.stats()?;let mut times=Vec::with_capacity(ids.len());
@@ -31,7 +34,7 @@ fn main()->Result<()> {
                     if &actual!=expected{return Err(Error::Corrupt("point row mismatch"));}
                 }
                 let post=db.stats()?;let p95=ns_p95(&mut times);let p50=times[times.len()/2]as f64/1e6;
-                println!("table={table} cache_mib={mib} api={} pass={pass} exact={} p50_ms={p50:.6} p95_ms={p95:.6} cache_hits={} cache_misses={} cache_pages={}",if query{"sql"}else{"direct"},ids.len(),post.cache_hits-pre.cache_hits,post.cache_misses-pre.cache_misses,post.cached_pages);
+                println!("table={table} reuse={reuse} cache_mib={mib} api={} pass={pass} exact={} p50_ms={p50:.6} p95_ms={p95:.6} cache_hits={} cache_misses={} cache_pages={}",if query{"sql"}else{"direct"},ids.len(),post.cache_hits-pre.cache_hits,post.cache_misses-pre.cache_misses,post.cached_pages);
             }
         }
     }

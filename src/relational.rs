@@ -773,6 +773,7 @@ impl RelDb {
     /// path, without reopening and losing the lock during managed cutover.
     #[cfg(unix)]
     pub(crate) fn enable_managed_journal(mut self,path:&Path)->Result<Self>{
+        if self.db.reuse.is_some(){return Err(Error::Invalid("journal cannot attach to reuse-enabled database"));}
         let side=crate::journal::prepare_relational_journal(path)?;
         crate::journal::guard_relational_journal(&self.db,&side)?;
         self.journal_path=Some(side);
@@ -815,6 +816,21 @@ impl RelDb {
         stats.record_count=stats.record_count.checked_sub(u64::from(self.history_present)).ok_or(Error::Corrupt("catalog count"))?;
         Ok(stats)
     }
+    /// Read-only page census for exclusive, ordinary relational databases.
+    /// Does not authorize page reuse; retained journal/snapshot history is not
+    /// included, and journaled handles are rejected.
+    pub fn space_report(&mut self,bitmap_budget:usize)->Result<crate::packed_reuse::RelationalSpaceReport>{
+        if self.journal_path.is_some(){return Err(Error::Invalid("space census does not cover journal history"));}
+        self.db.relational_space_report(bitmap_budget)
+    }
+    /// Opt-in safe two-header reclamation for ordinary, exclusive local DBs.
+    /// Reuse is memory-only, never enabled implicitly on open.
+    pub fn enable_page_reuse(&mut self,policy:crate::packed_reuse::ReusePolicy)->Result<()>{
+        if self.journal_path.is_some()||self.db.credential_status()?.is_some(){return Err(Error::Invalid("relational reuse excludes journaled/rotatable databases"));}
+        self.check()?;
+        self.db.configure_relational_reuse(policy)
+    }
+    pub fn reuse_stats(&self)->crate::packed_reuse::ReuseStats{self.db.reuse.as_ref().map(|p|p.stats()).unwrap_or_default()}
     pub fn configure_buffers(&mut self, read: usize, dirty: usize) -> Result<()> {
         self.db.configure_buffers(read, dirty)
     }
@@ -1072,14 +1088,14 @@ impl RelTx<'_> {
             if !t.indexes.is_empty(){return Err(Error::Invalid("indexed table mutation must maintain unique indexes"));}
             let cat = self.tx.m;
             self.tx.m = table_meta(cat, &t);
-            let out = op(&mut self.tx, &mut t,cat)?;
-            self.tx.flush_staged()?;
+            let out=self.tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{
+                let out=op(tx,&mut t,cat)?;tx.flush_staged()?;Ok(out)
+            })?;
             t.root = self.tx.m.root;
             t.rows = self.tx.m.count;
             let pages = self.tx.m.pages;
             self.tx.m = Meta { pages, ..cat };
-            self.tx.put(t.id, &cat_encode(&t)?)?;
-            self.tx.flush_staged()?;
+            self.save_table(&t)?;
             Ok(out)
         })();
         self.fail(result)
@@ -1927,6 +1943,47 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
     Ok(())
 }
 
+/// Catalog descriptors are the only source of semantic table and index roots.
+pub(crate) fn space_catalog(id:u64,raw:&[u8],m:Meta)->Result<Option<(u64,u64,Vec<(u64,IndexInfo)>)>>{
+    if id==0{CatalogHistory::decode(raw)?;return Ok(None);}
+    let t=cat_decode(id,raw,m.root,m.pages)?;
+    Ok(Some((t.root,t.rows,t.indexes.into_iter().map(|i|(i.root,i)).collect())))
+}
+/// Only nonunique numeric/hash posting descriptors reference child trees.
+pub(crate) fn space_posting(raw:&[u8],m:Meta,i:&IndexInfo)->Result<Option<(u64,u64)>>{
+    if i.key_kind==IndexKeyKind::Numeric {
+        if i.unique{return Ok(None);}
+        return Ok(match numeric_bucket_decode(raw,m,i)?{NumericBucket::Tree(p)=>Some((p.root,p.count)),_=>None});
+    }
+    Ok(match text_bucket_decode(raw,m,i)?{TextBucket::Tree(p)=>Some((p.root,p.count)),_=>None})
+}
+pub(crate) fn reuse_semantic_floor(db:&mut Db,m:Meta,page:&crate::Page,role:crate::RelReuseRole)->Result<u64>{
+    use crate::RelReuseRole::*;
+    let crate::Page::Leaf(entries)=page else{return Ok(0);};
+    let mut floor=0u64;
+    let future_root=m.pages.checked_add(1).ok_or(Error::Invalid("catalog/index root overflow"))?;
+    // Descriptor decoding uses a synthetic upper fence only for allocation.
+    // Persisted descriptors are still fully checked against actual roots.
+    let parent=IndexInfo{name:String::new(),column:0,columns:vec![],predicate:None,included:vec![],entries:u64::MAX,distinct_values:u64::MAX,unique:false,
+        key_kind:if role==NumericPosting{IndexKeyKind::Numeric}else{IndexKeyKind::TextHash},root:future_root};
+    for e in entries{
+        match role{
+            Catalog=>{
+                let raw=db.read_value(&e.value,m.pages)?;
+                if let Some((root,_,indexes))=space_catalog(e.key,&raw,Meta{root:future_root,..m})?{
+                    floor=floor.max(root);
+                    for (r,_) in indexes{floor=floor.max(r);}
+                }
+            }
+            NumericPosting|HashPosting=>{
+                let raw=db.read_value(&e.value,m.pages)?;
+                if let Some((root,_))=space_posting(&raw,m,&parent)?{floor=floor.max(root);}
+            }
+            _=>{},
+        }
+    }
+    Ok(floor)
+}
 fn index_meta(m:Meta,i:&UniqueIndex)->Meta{Meta{root:i.root,count:i.distinct_values,..m}}
 fn numeric_key(value:&Value,ty:Type)->Result<Option<u64>>{
     match(value,ty){
@@ -2249,7 +2306,7 @@ impl RelTx<'_>{
         self.fail(result)
     }
     fn save_table(&mut self,t:&TableInfo)->Result<()>{
-        self.tx.put(t.id,&cat_encode(t)?)?;self.tx.flush_staged()
+        self.tx.with_rel_reuse_role(crate::RelReuseRole::Catalog,|tx|{tx.put(t.id,&cat_encode(t)?)?;tx.flush_staged()})
     }
     fn build_unique(&mut self,t:&TableInfo,i:&mut UniqueIndex)->Result<()>{
         let cat=self.tx.m;
@@ -2460,11 +2517,13 @@ impl RelTx<'_>{
                     }
                     if a!=b||old_payload!=new_payload{
                         self.tx.m=index_meta(cat,&i);
-                        if a!=b{
-                            if let Some(k)=a{if !self.tx.delete(k)?{return Err(Error::Corrupt("covering delete missing"));}}
-                            if let Some(k)=b{self.tx.insert(k,new_payload.as_deref().unwrap())?;}
-                        }else if let Some(k)=b{self.tx.put(k,new_payload.as_deref().unwrap())?;}
-                        self.tx.flush_staged()?;i.root=self.tx.m.root;i.entries=self.tx.m.count;i.distinct_values=i.entries;
+                        self.tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{
+                            if a!=b{
+                                if let Some(k)=a{if !tx.delete(k)?{return Err(Error::Corrupt("covering delete missing"));}}
+                                if let Some(k)=b{tx.insert(k,new_payload.as_deref().unwrap())?;}
+                            }else if let Some(k)=b{tx.put(k,new_payload.as_deref().unwrap())?;}
+                            tx.flush_staged()
+                        })?;i.root=self.tx.m.root;i.entries=self.tx.m.count;i.distinct_values=i.entries;
                         cat.pages=self.tx.m.pages;self.tx.m=cat;t.indexes[idx]=i;
                     }
                     continue;
@@ -2475,9 +2534,11 @@ impl RelTx<'_>{
                 }
                 if a!=b{
                     self.tx.m=index_meta(cat,&i);
-                    if let Some(k)=a{if !self.tx.delete(k)?{return Err(Error::Corrupt("unique index delete missing"));}}
-                    if let Some(k)=b{self.tx.insert(k,&id.to_le_bytes())?;}
-                    self.tx.flush_staged()?;
+                    self.tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{
+                        if let Some(k)=a{if !tx.delete(k)?{return Err(Error::Corrupt("unique index delete missing"));}}
+                        if let Some(k)=b{tx.insert(k,&id.to_le_bytes())?;}
+                        tx.flush_staged()
+                    })?;
                     i.root=self.tx.m.root;i.entries=self.tx.m.count;i.distinct_values=i.entries;
                     cat.pages=self.tx.m.pages;
                     self.tx.m=cat;
@@ -2485,12 +2546,14 @@ impl RelTx<'_>{
                 }
             }
             self.tx.m=table_meta(cat,&t);
-            match change{
-                Change::Insert=>{self.tx.insert(id,encoded.as_deref().unwrap())?;t.observe_insert_id(id);},
-                Change::Update=>self.tx.update(id,encoded.as_deref().unwrap())?,
-                Change::Delete=>{if !self.tx.delete(id)?{return Err(Error::Corrupt("table delete missing"));}},
-            }
-            self.tx.flush_staged()?;
+            self.tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{
+                match change{
+                    Change::Insert=>{tx.insert(id,encoded.as_deref().unwrap())?;t.observe_insert_id(id);},
+                    Change::Update=>tx.update(id,encoded.as_deref().unwrap())?,
+                    Change::Delete=>{if !tx.delete(id)?{return Err(Error::Corrupt("table delete missing"));}},
+                }
+                tx.flush_staged()
+            })?;
             t.root=self.tx.m.root;t.rows=self.tx.m.count;
             cat.pages=self.tx.m.pages;self.tx.m=cat;
             self.save_table(&t)?;Ok(true)
@@ -2583,7 +2646,7 @@ fn check_posting_member(db:&mut Db,m:Meta,i:&IndexInfo,key:u64,id:u64)->Result<(
 fn mutate_posting(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:Option<u64>,adds:&[u64])->Result<()>{
     let before=numeric_bucket_for(tx.db,*cat,i,key)?;
     if before.is_none()&&remove.is_some(){return Err(Error::Corrupt("posting remove missing value"));}
-    let after=match before{
+    let after=tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{Ok(match before{
         Some(NumericBucket::Tree(p))=>{
             tx.m=posting_meta(*cat,p);
             if let Some(id)=remove{
@@ -2606,11 +2669,13 @@ fn mutate_posting(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:O
                 _=>{tx.m=Meta{pages:tx.m.pages,root:0,count:0,..*cat};let n=tx.bulk_load_sorted(ids.into_iter().map(|id|Ok((id,[] as [u8;0]))))?;tx.flush_staged()?;Some(NumericBucket::Tree(Posting{root:tx.m.root,count:n}))}
             }
         }
-    };
+    })})?;
     cat.pages=tx.m.pages;tx.m=index_meta(*cat,i);
-    if let Some(bucket)=after{tx.put(key,&numeric_bucket_encode(bucket))?;}
-    else if before.is_none()||!tx.delete(key)?{return Err(Error::Corrupt("posting empty value missing"));}
-    tx.flush_staged()?;
+    tx.with_rel_reuse_role(crate::RelReuseRole::NumericPosting,|tx|{
+        if let Some(bucket)=after{tx.put(key,&numeric_bucket_encode(bucket))?;}
+        else if before.is_none()||!tx.delete(key)?{return Err(Error::Corrupt("posting empty value missing"));}
+        tx.flush_staged()
+    })?;
     i.root=tx.m.root;i.distinct_values=tx.m.count;
     i.entries=i.entries.checked_sub(u64::from(remove.is_some())).and_then(|n|n.checked_add(adds.len() as u64)).ok_or(Error::Corrupt("posting entry count overflow"))?;
     cat.pages=tx.m.pages;tx.m=*cat;
@@ -3187,7 +3252,7 @@ fn scan_composite(db:&mut Db,m:Meta,t:&TableInfo,index:&str,values:&[Value],visi
 fn mutate_text_bucket(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:Option<u64>,adds:&[u64])->Result<()>{
     let before=text_bucket_for(tx.db,*cat,i,key)?;
     if before.is_none()&&(remove.is_some()||adds.is_empty()){return Err(Error::Corrupt("missing hash bucket for mutation"));}
-    let after=match before{
+    let after=tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{Ok(match before{
         Some(TextBucket::Tree(p))=>{
             tx.m=posting_meta(*cat,p);
             if let Some(id)=remove{
@@ -3214,10 +3279,12 @@ fn mutate_text_bucket(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remo
             else if let Some(b)=text_inline(&ids)?{Some(b)}
             else{tx.m=Meta{pages:tx.m.pages,root:0,count:0,..*cat};let count=tx.bulk_load_sorted(ids.into_iter().map(|id|Ok((id,[0u8;0]))))?;tx.flush_staged()?;Some(TextBucket::Tree(Posting{root:tx.m.root,count}))}
         }
-    };
+    })})?;
     cat.pages=tx.m.pages;tx.m=index_meta(*cat,i);
-    match after{Some(b)=>tx.put(key,&text_bucket_encode(b))?,None=>{if !tx.delete(key)?{return Err(Error::Corrupt("missing text bucket delete"));}}}
-    tx.flush_staged()?;
+    tx.with_rel_reuse_role(crate::RelReuseRole::HashPosting,|tx|{
+        match after{Some(b)=>tx.put(key,&text_bucket_encode(b))?,None=>{if !tx.delete(key)?{return Err(Error::Corrupt("missing text bucket delete"));}}}
+        tx.flush_staged()
+    })?;
     i.root=tx.m.root;i.distinct_values=tx.m.count;
     i.entries=i.entries.checked_sub(u64::from(remove.is_some())).and_then(|n|n.checked_add(adds.len() as u64)).ok_or(Error::Corrupt("text index entry count overflow"))?;
     cat.pages=tx.m.pages;tx.m=*cat;Ok(())
