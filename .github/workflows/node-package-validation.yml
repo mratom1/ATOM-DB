@@ -22,6 +22,9 @@ on:
       - '.github/workflows/node-package-validation.yml'
 permissions:
   contents: read
+concurrency:
+  group: atomdb-node-native-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   node-package:
     strategy:

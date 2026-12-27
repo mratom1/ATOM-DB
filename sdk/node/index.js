@@ -5,7 +5,7 @@ const manifest = require('./package.json');
 // npm may normalize its own installed metadata (e.g. omit cpu). The
 // engine's packaged platform/scope are determined by the bundled manifest,
 // NOT mutable npm metadata, and the packaged loader can never use a source override.
-const metadataPath = path.join(__dirname,'PACKAGE.json');
+const metadataPath = path.join(__dirname,'ATOMDB-PACKAGE.json');
 const canonicalPath = path.join(__dirname,'PACKAGED-MANIFEST.json');
 const packaged = fs.existsSync(metadataPath);
 if (!packaged && (Object.hasOwn(manifest,'os') || Object.hasOwn(manifest,'cpu') || fs.existsSync(canonicalPath))) throw new Error('ATOM DB SDK package manifest missing');

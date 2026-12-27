@@ -7,7 +7,7 @@ const installedBytes=fs.readFileSync(path.join(pkgRoot,'package.json'));
 const canonicalBytes=fs.readFileSync(path.join(pkgRoot,'PACKAGED-MANIFEST.json'));
 const metadata=JSON.parse(installedBytes);
 const canonical=JSON.parse(canonicalBytes);
-const bundled=JSON.parse(fs.readFileSync(path.join(pkgRoot,'PACKAGE.json'),'utf8'));
+const bundled=JSON.parse(fs.readFileSync(path.join(pkgRoot,'ATOMDB-PACKAGE.json'),'utf8'));
 assert.equal(canonical.name,'@mratom/atomdb');
 assert.equal(canonical.version,'0.4.0');
 assert.equal(canonical.license,'Apache-2.0');
@@ -17,33 +17,49 @@ const platforms=Array.isArray(bundled.platforms)?bundled.platforms:[`${bundled.o
 assert.ok(platforms.includes(`${process.platform}-${process.arch}`));
 assert.ok(bundled.scope.startsWith('embedded only;'));
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
-const entries=new Map();
-for(const line of fs.readFileSync(path.join(pkgRoot,'CHECKSUMS.sha256'),'utf8').trim().split(/\r?\n/)) {
-  const match=/^([a-f0-9]{64})  (.+)$/.exec(line);
-  assert.ok(match,'checksum manifest row');
-  const rel=match[2];
-  assert.ok(!path.isAbsolute(rel)&&!rel.includes('\\')&&!rel.split('/').includes('..')&&!entries.has(rel),'safe unique checksum path');
-  entries.set(rel,match[1]);
-  if(rel==='package.json') {
-    // npm's package.json may be normalized. The original bytes must still
-    // match the separately checksummed canonical package manifest; only
-    // semantically equivalent JSON or the observed omission of cpu is accepted.
-    assert.equal(sha(canonicalBytes),match[1],'original packaged package.json');
-    if(sha(installedBytes)!==match[1]) {
-      const equivalent=isDeepStrictEqual(metadata,canonical);
-      const missingCpu=!Object.hasOwn(metadata,'cpu')&&isDeepStrictEqual({...metadata,cpu:canonical.cpu},canonical);
-      if(!equivalent&&!missingCpu) {
-        const keys=[...new Set([...Object.keys(metadata),...Object.keys(canonical)])].sort();
-        console.error('Unexpected npm metadata keys:',Object.keys(metadata).sort().join(','));
-        console.error('Differing metadata fields:',keys.filter(k=>!isDeepStrictEqual(metadata[k],canonical[k])).join(','));
-        assert.fail('npm changed non-permitted package metadata');
-      }
-      console.log(`Verified npm package.json normalization: ${missingCpu?'omitted cpu only':'semantic equivalence'}`);
-    }
-  } else assert.equal(sha(fs.readFileSync(path.join(pkgRoot,rel))),match[1],rel);
+function parseInventory(text) {
+  const entries=new Map();
+  for(const line of text.trim().split(/\r?\n/)) {
+    const match=/^([a-f0-9]{64})  (.+)$/.exec(line);
+    assert.ok(match,'checksum manifest row');
+    const rel=match[2];
+    assert.ok(!path.isAbsolute(rel)&&!rel.includes('\\')&&!rel.split('/').includes('..')&&!entries.has(rel),'safe unique checksum path');
+    entries.set(rel,match[1]);
+  }
+  return entries;
 }
-for(const rel of ['package.json','PACKAGED-MANIFEST.json','PACKAGE.json',`native/${process.platform}-${process.arch}/atomdb.node`]) assert.ok(entries.has(rel),`missing checksum: ${rel}`);
+assert.ok(process.argv[2]&&/^[a-f0-9]{64}$/.test(process.argv[3]||''),'trusted pre-install inventory and original manifest SHA required');
+const entries=parseInventory(fs.readFileSync(process.argv[2],'utf8'));
+const installedEntries=parseInventory(fs.readFileSync(path.join(pkgRoot,'CHECKSUMS.sha256'),'utf8'));
+for(const rel of ['package.json','PACKAGED-MANIFEST.json','ATOMDB-PACKAGE.json',`native/${process.platform}-${process.arch}/atomdb.node`]) assert.ok(entries.has(rel),`missing checksum: ${rel}`);
 assert.equal(entries.get('package.json'),entries.get('PACKAGED-MANIFEST.json'),'canonical manifest bytes');
+assert.equal(sha(canonicalBytes),process.argv[3],'trusted original npm manifest SHA');
+assert.equal(sha(canonicalBytes),entries.get('package.json'),'original packaged package.json');
+assert.equal(installedEntries.size,entries.size,'installed checksum inventory size');
+const actualMetadataSha=sha(installedBytes), originalMetadataSha=entries.get('package.json');
+let normalized=false;
+if(actualMetadataSha!==originalMetadataSha) {
+  const equivalent=isDeepStrictEqual(metadata,canonical);
+  const missingCpu=!Object.hasOwn(metadata,'cpu')&&isDeepStrictEqual({...metadata,cpu:canonical.cpu},canonical);
+  if(!equivalent&&!missingCpu) {
+    const keys=[...new Set([...Object.keys(metadata),...Object.keys(canonical)])].sort();
+    console.error('Unexpected npm metadata keys:',Object.keys(metadata).sort().join(','));
+    console.error('Differing metadata fields:',keys.filter(k=>!isDeepStrictEqual(metadata[k],canonical[k])).join(','));
+    console.error('Original and installed npm metadata SHA:',originalMetadataSha,actualMetadataSha);
+    assert.fail('npm changed non-permitted package metadata');
+  }
+  normalized=true;
+  console.log(`Verified npm package.json normalization: ${missingCpu?'omitted cpu only':'semantic equivalence'}`);
+}
+for(const [rel,digest] of entries) {
+  const installedDigest=installedEntries.get(rel);
+  if(rel==='package.json') {
+    assert.ok(installedDigest===digest||(normalized&&installedDigest===actualMetadataSha),`npm package.json checksum row changed unexpectedly: ${installedDigest}, expected ${digest}`);
+  } else {
+    assert.equal(installedDigest,digest,`installed checksum row changed: ${rel}`);
+    assert.equal(sha(fs.readFileSync(path.join(pkgRoot,rel))),digest,rel);
+  }
+}
 const {Database,int64}=require('@mratom/atomdb');
 
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'atomdb-node-test-'));

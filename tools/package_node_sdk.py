@@ -21,8 +21,54 @@ def checked(*args, cwd=None, env=None, capture=False):
             print(f'{name} from failed subprocess:\n'+'\n'.join(safe),file=sys.stderr,flush=True)
         raise
 
+def reject_casefold_collisions(names):
+    seen={}
+    for name in names:
+        parts=name.split('/')
+        for i in range(1,len(parts)+1):
+            prefix='/'.join(parts[:i]); folded=prefix.casefold()
+            prior=seen.setdefault(folded,prefix)
+            if prior!=prefix: raise ValueError(f'case-insensitive package path collision: {prior} vs {prefix}')
+
+def verify_generated_package(stage, archive):
+    """Verify staged and archived bytes before any npm install can change them."""
+    original=stage/'package.json'; canonical=stage/'PACKAGED-MANIFEST.json'
+    if original.read_bytes()!=canonical.read_bytes(): raise ValueError('canonical npm manifest differs from original staged manifest')
+    manifest=stage/'CHECKSUMS.sha256'; expected={}
+    for line in manifest.read_text().splitlines():
+        digest,name=line.split('  ',1)
+        if name in expected or len(digest)!=64: raise ValueError('invalid checksum inventory')
+        expected[name]=digest
+    content={f.relative_to(stage).as_posix():f for f in stage.rglob('*') if f.is_file()}
+    reject_casefold_collisions(content)
+    if set(expected)!=set(content)-{'CHECKSUMS.sha256'}: raise ValueError('staged checksum inventory mismatch')
+    for name,digest in expected.items():
+        if sha(content[name])!=digest: raise ValueError(f'staged checksum mismatch: {name}')
+    expected['CHECKSUMS.sha256']=sha(manifest)
+    with tarfile.open(archive,'r:gz') as t:
+        seen=set()
+        for m in t:
+            if not m.isfile() or not m.name.startswith('package/'): raise ValueError(f'unexpected archive member: {m.name}')
+            name=m.name.removeprefix('package/')
+            if name in seen or name not in expected: raise ValueError(f'unexpected/duplicate archive member: {m.name}')
+            seen.add(name)
+            with t.extractfile(m) as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+            if digest!=expected[name]: raise ValueError(f'archived checksum mismatch: {name}')
+        if seen!=set(expected): raise ValueError('archive inventory mismatch')
+    return sha(archive),sha(manifest),sha(canonical)
+
+def prepare_trust(stage,archive,work):
+    proof=verify_generated_package(stage,archive)
+    inventory=work/'trusted-checksums.sha256'; shutil.copyfile(stage/'CHECKSUMS.sha256',inventory)
+    if sha(inventory)!=proof[1]: raise ValueError('trusted inventory copy failed')
+    return proof,inventory
+
+def verify_after_install(stage,archive,installed_archive,inventory,proof):
+    if verify_generated_package(stage,archive)!=proof or sha(installed_archive)!=proof[0] or sha(inventory)!=proof[1]: raise ValueError('original staged/archive inventory changed during npm install')
+
 def package_tarball(stage, dest):
     """npm-compatible deterministic gzip/tar; never rely on npm packlist or global config."""
+    reject_casefold_collisions(f.relative_to(stage).as_posix() for f in stage.rglob('*'))
     with dest.open('xb') as raw, gzip.GzipFile(filename='',mode='wb',fileobj=raw,mtime=0) as gz, tarfile.open(fileobj=gz,mode='w',format=tarfile.PAX_FORMAT) as t:
         for f in sorted(stage.rglob('*'),key=lambda x:x.relative_to(stage).as_posix()):
             if f.is_symlink(): raise ValueError(f'unsafe staged symlink: {f}')
@@ -97,14 +143,15 @@ def main():
             (stage/name).write_bytes((ROOT/'sdk/node'/name).read_bytes().replace(b'\r\n',b'\n'))
         add_licenses(stage,'cargo')
         package=json.loads((stage/'package.json').read_text())
-        package.update({'os':[system],'cpu':[arch],'files':['index.js','index.d.ts','README.md','LICENSE','NOTICE','native','third-party-licenses','PACKAGE.json','PACKAGED-MANIFEST.json','CHECKSUMS.sha256'],'scripts':{},'private':True})
+        package.update({'os':[system],'cpu':[arch],'files':['index.js','index.d.ts','README.md','LICENSE','NOTICE','native','third-party-licenses','ATOMDB-PACKAGE.json','PACKAGED-MANIFEST.json','CHECKSUMS.sha256'],'scripts':{},'private':True})
         (stage/'package.json').write_text(json.dumps(package,indent=2)+'\n',encoding='utf-8',newline='\n')
         shutil.copyfile(stage/'package.json',stage/'PACKAGED-MANIFEST.json')
-        (stage/'PACKAGE.json').write_text(json.dumps({'commit':a.commit,'version':'0.4.0','node':node_version,'napi':8,'os':system,'arch':arch,'scope':'embedded only; synchronous native C ABI; no remote TLS, no license key, no online account required'},indent=2)+'\n',encoding='utf-8',newline='\n')
+        (stage/'ATOMDB-PACKAGE.json').write_text(json.dumps({'commit':a.commit,'version':'0.4.0','node':node_version,'napi':8,'os':system,'arch':arch,'scope':'embedded only; synchronous native C ABI; no remote TLS, no license key, no online account required'},indent=2)+'\n',encoding='utf-8',newline='\n')
         files=sorted(f for f in stage.rglob('*') if f.is_file())
         (stage/'CHECKSUMS.sha256').write_text(''.join(f'{sha(f)}  {f.relative_to(stage).as_posix()}\n' for f in files),encoding='utf-8',newline='\n')
         npm=npm_command(); env=npm_environment(work)
         pack=work/'mratom-atomdb-0.4.0.tgz'; package_tarball(stage,pack)
+        proof,inventory=prepare_trust(stage,pack,work)
         result=out/f'atomdb-embedded-0.4.0-{system}-{arch}-{a.commit[:7]}.tgz'
         consumer=work/'consumer'; consumer.mkdir()
         shutil.copy2(pack,consumer/'atomdb-local.tgz')
@@ -112,7 +159,8 @@ def main():
         installed=checked(*npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',cwd=consumer,env=env,capture=True)
         print(installed.stdout,end='')
         shutil.copy2(ROOT/'sdk/node/consumer-test.js',consumer/'consumer-test.js')
-        test=checked('node','consumer-test.js',cwd=consumer,env=env,capture=True)
+        test=checked('node','consumer-test.js',inventory,proof[2],cwd=consumer,env=env,capture=True)
+        verify_after_install(stage,pack,consumer/'atomdb-local.tgz',inventory,proof)
         print(test.stdout,end=''); (out/'PACKAGED_NODE_TEST_RESULT.txt').write_text(test.stdout+test.stderr,encoding='utf-8',newline='\n')
         if result.exists(): raise FileExistsError(result)
         shutil.copy2(pack,result)

@@ -2,7 +2,7 @@
 """Assemble six separately verified native npm tarballs. Never publishes."""
 import argparse, hashlib, json, os, shutil, subprocess, tarfile, tempfile
 from pathlib import Path, PurePosixPath
-from package_node_sdk import package_tarball, checked, npm_command, npm_environment
+from package_node_sdk import package_tarball, checked, npm_command, npm_environment, reject_casefold_collisions, prepare_trust, verify_after_install
 ROOT=Path(__file__).resolve().parents[1]
 SYSTEMS=('darwin','linux','win32'); ARCHES=('arm64','x64')
 EXPECTED={(os_,cpu) for os_ in SYSTEMS for cpu in ARCHES}
@@ -25,6 +25,7 @@ def verify_tarball(tgz,dest,commit):
             if p.is_absolute() or '..' in p.parts or '\\' in m.name or not p.parts or p.parts[0]!='package' or not(m.isfile() or m.isdir()) or m.name in names:
                 raise ValueError(f'unsafe/duplicate tar member: {m.name}')
             names.add(m.name)
+        reject_casefold_collisions(names)
         t.extractall(dest,members=members,filter='data')
     pkg=dest/'package'; contents=files(pkg)
     expected={}
@@ -36,7 +37,7 @@ def verify_tarball(tgz,dest,commit):
     if set(expected)!=set(contents)-{'CHECKSUMS.sha256'}: raise ValueError('untracked or missing archive files')
     for path,digest in expected.items():
         if sha(contents[path])!=digest: raise ValueError(f'package file checksum mismatch: {path}')
-    meta=json.loads((pkg/'PACKAGE.json').read_text()); node=json.loads((pkg/'package.json').read_text())
+    meta=json.loads((pkg/'ATOMDB-PACKAGE.json').read_text()); node=json.loads((pkg/'package.json').read_text())
     if (pkg/'package.json').read_bytes()!=(pkg/'PACKAGED-MANIFEST.json').read_bytes(): raise ValueError('canonical npm manifest differs from original')
     if node.get('name')!='@mratom/atomdb' or node.get('version')!='0.4.0' or node.get('license')!='Apache-2.0' or node.get('private') is not True or node.get('scripts')!={} or node.get('dependencies') or node.get('optionalDependencies') or node.get('devDependencies'):
         raise ValueError('unexpected native package metadata')
@@ -45,7 +46,7 @@ def verify_tarball(tgz,dest,commit):
         raise ValueError('platform/source/API mismatch')
     native={f for f in contents if f.startswith('native/')}
     if native!={f'native/{os_}-{cpu}/atomdb.node',f'native/{os_}-{cpu}/{LIB[os_]}'}: raise ValueError('unexpected native binary layout')
-    if set(contents)-set(SHARED)-{'package.json','PACKAGE.json','PACKAGED-MANIFEST.json','CHECKSUMS.sha256'}-native-{f for f in contents if f.startswith('third-party-licenses/')}:
+    if set(contents)-set(SHARED)-{'package.json','ATOMDB-PACKAGE.json','PACKAGED-MANIFEST.json','CHECKSUMS.sha256'}-native-{f for f in contents if f.startswith('third-party-licenses/')}:
         raise ValueError('unexpected non-native package file')
     qa=tgz.parent/'PACKAGED_NODE_TEST_RESULT.txt'; report=qa.read_text()
     for marker in ('NODE SDK: real encrypted create','NODE SDK: offline npm consumer import and embedded-only remote gate passed'):
@@ -60,7 +61,7 @@ def assemble(packages,stage,commit,publishable):
             if platform in seen: raise ValueError(f'duplicate platform {platform}')
             seen[platform]=True; nodes.append(node); artifact_hashes['-'.join(platform)]=sha(tgz)
             for rel,f in files(pkg).items():
-                if rel in ('package.json','PACKAGE.json','PACKAGED-MANIFEST.json','CHECKSUMS.sha256'): continue
+                if rel in ('package.json','ATOMDB-PACKAGE.json','PACKAGED-MANIFEST.json','CHECKSUMS.sha256'): continue
                 if rel=='third-party-licenses/DEPENDENCY-LICENSES.txt': inventory.update(f.read_text().splitlines()); continue
                 dest=stage/rel; dest.parent.mkdir(parents=True,exist_ok=True)
                 if dest.exists():
@@ -77,7 +78,7 @@ def assemble(packages,stage,commit,publishable):
     else: manifest.pop('publishConfig',None)
     (stage/'package.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8',newline='\n')
     shutil.copyfile(stage/'package.json',stage/'PACKAGED-MANIFEST.json')
-    (stage/'PACKAGE.json').write_text(json.dumps({'commit':commit,'version':'0.4.0','node':'v24.24.0','napi':8,'platforms':['-'.join(x) for x in sorted(EXPECTED)],'scope':'embedded only; no remote capability','source_tarball_sha256':artifact_hashes,'publication_metadata_enabled':publishable},indent=2)+'\n',encoding='utf-8',newline='\n')
+    (stage/'ATOMDB-PACKAGE.json').write_text(json.dumps({'commit':commit,'version':'0.4.0','node':'v24.24.0','napi':8,'platforms':['-'.join(x) for x in sorted(EXPECTED)],'scope':'embedded only; no remote capability','source_tarball_sha256':artifact_hashes,'publication_metadata_enabled':publishable},indent=2)+'\n',encoding='utf-8',newline='\n')
     (stage/'third-party-licenses/DEPENDENCY-LICENSES.txt').write_text('\n'.join(sorted(inventory))+'\n',encoding='utf-8',newline='\n')
     (stage/'CHECKSUMS.sha256').write_text(''.join(f'{sha(f)}  {rel}\n' for rel,f in sorted(files(stage).items())),encoding='utf-8',newline='\n')
 
@@ -90,12 +91,14 @@ def main():
         work=Path(tmp); stage=work/'package'; stage.mkdir(); assemble(packages,stage,a.commit,a.publishable)
         npm=npm_command();env=npm_environment(work)
         pack=work/'mratom-atomdb-0.4.0.tgz'; package_tarball(stage,pack)
+        proof,inventory=prepare_trust(stage,pack,work)
         consumer=work/'consumer';consumer.mkdir()
         shutil.copy2(pack,consumer/'atomdb-local.tgz')
         (consumer/'package.json').write_text(json.dumps({'name':'atomdb-universal-consumer','version':'1.0.0','private':True,'dependencies':{'@mratom/atomdb':'file:./atomdb-local.tgz'}})+'\n',encoding='utf-8',newline='\n')
         checked(*npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',cwd=consumer,env=env,capture=True)
         shutil.copy2(ROOT/'sdk/node/consumer-test.js',consumer/'consumer-test.js')
-        qa=checked('node','consumer-test.js',cwd=consumer,env=env,capture=True)
+        qa=checked('node','consumer-test.js',inventory,proof[2],cwd=consumer,env=env,capture=True)
+        verify_after_install(stage,pack,consumer/'atomdb-local.tgz',inventory,proof)
         (out/'PACKAGED_NODE_TEST_RESULT.txt').write_text(qa.stdout+qa.stderr,encoding='utf-8',newline='\n');print(qa.stdout,end='')
         dest=out/f'atomdb-embedded-0.4.0-universal-{a.commit[:7]}.tgz'
         if dest.exists(): raise FileExistsError(dest)
