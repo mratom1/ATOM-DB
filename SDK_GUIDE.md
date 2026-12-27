@@ -222,3 +222,15 @@ atomdb --encrypted password.txt packed-copy existing-encrypted.atomdb new-encryp
 ```
 Rust: `atomdb::packed_raw::CompactRawDb::create`, `open`, `create_encrypted`, `open_encrypted`, `transaction`, `get`, `scan`, `verify_each`. Encryption is preserved on copy; existing target is refused and source is unchanged. Mode 5 supports raw KV only, not a drop-in replacement for relational SQL.
 မြန်မာ။ အသစ်ဖန်တီးရန် packed-create၊ CRUD အတွက် packed-put/get/delete/scan၊ အတည်ပြုစစ်ဆေးရန် packed-check၊ မူလ raw DB မှ အသစ်တစ်ဖိုင်သို့ ပြောင်းရန် packed-copy ကိုသုံးသည်။ မူလဖိုင် မဖျက်ပါ။
+
+### Optional compressed raw CLI/Rust
+```sh
+atomdb compressed-create data.atomdb
+atomdb compressed-put data.atomdb 42 "မြန်မာ"
+atomdb compressed-get data.atomdb 42
+atomdb compressed-check data.atomdb
+atomdb --encrypted password.txt compressed-copy existing-encrypted-native-raw.atomdb new-compressed.atomdb
+```
+Rust: `CompactRawDb::create_compressed`, `open_compressed`, `create_compressed_encrypted`, `open_compressed_encrypted`, followed by the same transaction/get/scan/verify APIs. The copy utility accepts healthy mode-1 native raw source only, never overwrites its input or existing destination, and verifies every logical key and value before publishing. The current C ABI and SQL table APIs do not expose mode 6 as a relational format.
+
+မြန်မာ။ Mode 6 အသစ်ကို compressed-create ဖြင့် စတင်ပြီး compressed-put/get/delete/scan/check ကို အသုံးပြုနိုင်သည်။ မူလ raw ဖိုင်မှ compressed-copy ပြောင်းပါက source ကို မပြောင်းဘဲ target အသစ်မှာ record တစ်ခုချင်း တူညီမှု စစ်သည်။ SQL database အစားထိုး mode မဟုတ်ပါ။

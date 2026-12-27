@@ -1105,7 +1105,7 @@ fn execute(
             };
             match plan{
                 Plan::MetadataCount=>n=t.rows,
-                Plan::Primary(id)=>{if let Some(r)=tx.get(&table,id)?{visit(r)?;}},
+                Plan::Primary(id)=>{if let Some(r)=tx.get_resolved(&t,id)?{visit(r)?;}},
                 Plan::PrimaryRange(range)=>{if let Some((lo,hi))=range{tx.scan(&table,lo,hi,&mut visit)?;}},
                 Plan::UniqueEq(_,column,value)=>{if let Some(r)=tx.lookup_unique(&table,&column,&value)?{visit(r)?;}},
                 Plan::UniqueRange(_,column,range)=>{if let Some((lo,hi))=range{tx.scan_unique_encoded(&table,&column,lo,hi,&mut visit)?;}},
@@ -1261,10 +1261,31 @@ pub fn execute_script_controlled(
 /// Only positional `?` value parameters are supported. The SQL text is tokenized
 /// once; syntax, schema and bound types are checked before or during execution.
 /// This is not a cached cost-based query plan, and does not bind identifiers.
+#[derive(Clone,Debug)]
+struct PrimaryTemplate{table:String,projection:Vec<String>,count:bool,limit:Option<u64>,offset:u64,order_by_id:bool}
+impl PrimaryTemplate{
+    fn try_compile(tokens:&[Tok],parameters:usize)->Option<Self>{
+        if parameters!=1{return None;}
+        // Parse with a sentinel value only in the sole parameter position.
+        // Accept exclusively a syntactically complete simple ID equality SELECT.
+        let mut p=Parser{tokens:tokens.iter().map(|t|if *t==Tok::Param{Tok::Bound(Value::Unsigned(0))}else{t.clone()}).collect(),i:0};
+        let stmt=p.statement().ok()?;
+        if p.peek().is_some(){return None;}
+        if let Stmt::Select{table,projection,count,filter:Some(Filter::Eq(column,Literal::Bound(Value::Unsigned(0)))),limit,offset,order_by_id}=stmt{
+            if column=="id"{return Some(Self{table,projection,count,limit,offset,order_by_id});}
+        }
+        None
+    }
+    fn bind(&self,value:&Value)->Stmt{
+        Stmt::Select{table:self.table.clone(),projection:self.projection.clone(),count:self.count,
+            filter:Some(Filter::Eq("id".into(),Literal::Bound(value.clone()))),limit:self.limit,offset:self.offset,order_by_id:self.order_by_id}
+    }
+}
 #[derive(Clone, Debug)]
 pub struct PreparedStatement {
     tokens: Vec<Tok>,
     parameter_count: usize,
+    primary:Option<PrimaryTemplate>,
 }
 
 impl PreparedStatement {
@@ -1277,7 +1298,8 @@ impl PreparedStatement {
             return Err(Error::Invalid("prepare requires exactly one SQL statement"));
         }
         let parameter_count = tokens.iter().filter(|t| **t == Tok::Param).count();
-        Ok(Self { tokens, parameter_count })
+        let primary=PrimaryTemplate::try_compile(&tokens,parameter_count);
+        Ok(Self { tokens, parameter_count, primary })
     }
 
     pub fn parameter_count(&self) -> usize {
@@ -1306,6 +1328,7 @@ impl PreparedStatement {
                 return Err(Error::Invalid("SQL parameter bytes exceed 16 MiB"));
             }
         }
+        if let Some(primary)=&self.primary{return Ok(primary.bind(&parameters[0]));}
         let mut bindings = parameters.iter();
         let tokens = self.tokens.iter().map(|t| {
             if *t == Tok::Param {
@@ -1471,7 +1494,7 @@ fn parse_bounded_batch(sql:&str,parameters:&[Value])->Result<Vec<Stmt>>{
         let parameter_count=group.iter().filter(|t|**t==Tok::Param).count();
         let end=offset.checked_add(parameter_count).ok_or(Error::Invalid("SQL parameter count overflow"))?;
         let bound=parameters.get(offset..end).ok_or(Error::Invalid("SQL parameter count mismatch"))?;
-        let statement=PreparedStatement{tokens:group.to_vec(),parameter_count};
+        let statement=PreparedStatement{tokens:group.to_vec(),parameter_count,primary:PrimaryTemplate::try_compile(group,parameter_count)};
         stmts.push(statement.bound_statement(bound)?);
         offset=end;
     }

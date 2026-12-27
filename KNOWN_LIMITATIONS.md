@@ -15,3 +15,8 @@ Use only disposable non-sensitive test data until applicable production controls
 ## မြန်မာလို အနှစ်ချုပ်
 
 စမ်းသပ်ပြီးသော အပိုင်းနှင့် အသုံးပြုလို့ မရသေးသည့် အပိုင်းတို့ကို ခွဲဖော်ပြထားသည်။ Safe committed-prefix recovery နှင့် online raw native apply ရှိသော်လည်း fixed-membership raw automatic failover စမ်းသပ်ထားသော်လည်း general version reclamation၊ SQL/SDK parity နှင့် platform အားလုံး၏ runtime verification မပြီးသေးပါ။ လုံခြုံရေးအာမခံချက်များကို စမ်းသပ်ထားသည့် အတိုင်းအတာထက် ကျော်၍ မယူဆပါနှင့်။
+
+### Development raw compression and churn
+Mode 6 is opt-in raw key/value storage, not relational SQL compression. Incompressible or overflow records are not reduced by the inline codec and the compression probe can add CPU overhead. Native COW retains obsolete pages; the 30,000-op mixed benchmark on 1M records shows that encrypted compressed files can grow from 9.14 MB to 73.74 MB. Safe generation-aware space reclamation, complete same-mode compaction/backup/SDK support and general mutable billion-record SQL remain separate work. The 1B raw repeat-tail benchmark exactly verified every value; it is not an arbitrary-data or distributed capacity guarantee. Initial exact release regression encountered one network phase timeout under concurrent load, isolated rerun passed unchanged; stress/deadline behavior still merits attention.
+
+မြန်မာ။ Mode 6 သည် raw key/value အတွက်ဖြစ်ပြီး SQL table compression မဟုတ်ပါ။ မချုံ့နိုင်သည့် data သို့မဟုတ် update/delete များကြောင့် file ပိုကြီးနိုင်သည်။ သက်တမ်းကုန် page ပြန်သုံးနိုင်မှု၊ same-mode compaction နှင့် OS/SDK အားလုံး အသုံးပြုမှု၊ general SQL 1B စမ်းသပ်မှုများ ကျန်ရှိသည်။ TLS deadline အစမ်းတစ်ကြိမ် မအောင်ခဲ့ပြီး သီးသန့်ပြန်စစ်ရာ အောင်ခဲ့သည်။

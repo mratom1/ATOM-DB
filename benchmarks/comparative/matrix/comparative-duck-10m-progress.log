@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "/workspace/scratch/6b847ae3edc3/db-bench-tools/duck_bench.py", line 30, in <module>
+    start=time.perf_counter();q=c.execute("SELECT k,v FROM kv ORDER BY k");seen=0
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_duckdb.OutOfMemoryException: Out of Memory Error: could not allocate block of size 256.0 KiB (243.9 MiB/244.1 MiB used)
+
+Possible solutions:
+* Reducing the number of threads (SET threads=X)
+* Disabling insertion-order preservation (SET preserve_insertion_order=false)
+* Increasing the memory limit (SET memory_limit='...GB')
+
+See also https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads

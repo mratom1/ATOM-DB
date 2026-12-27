@@ -2,7 +2,7 @@
 //! rotate or revoke a previously copied data-encryption key.
 pub use crate::rotatable_envelope::CredentialStatus;
 use crate::{Db,Error,Result,DEFAULT_CACHE,VERSION,REL_VERSION,encrypted_file::Backing};
-use std::{collections::{BTreeMap,BTreeSet},path::Path};
+use std::path::Path;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct CredentialSlotCandidate{
     pub slot:u8,pub generation:u64,pub mode:u32,pub page_size:u32,
@@ -22,7 +22,7 @@ fn selected(source:&Path,mode:crate::recovery::DatabaseMode,slot:u8,generation:u
     let mut file=Backing::open_rotatable_selected(source,native,password,key,slot,generation)?;
     let (_,candidates)=crate::recovery::inspect_file(&mut file,mode)?;
     let m=*candidates.iter().flatten().find(|m|m.generation==data_generation).ok_or(Error::Invalid("selected data generation not authenticated"))?;
-    Ok(Db{file,m,poisoned:false,header_degraded:true,cache:BTreeMap::new(),cache_lru:BTreeSet::new(),cache_clock:0,
+    Ok(Db{file,m,poisoned:false,header_degraded:true,cache:crate::PointCache::default(),
         cache_pages:DEFAULT_CACHE/m.ps as usize,dirty_budget_pages:DEFAULT_CACHE/m.ps as usize,cache_hits:0,cache_misses:0,
         #[cfg(unix)]
         pitr:None})

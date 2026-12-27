@@ -1467,3 +1467,8 @@ Raw key/value ကို dedicated TLS protocol ဖြင့် ဖတ်ရေ�
 
 ### Release security checklist
 Release လုပ်မီ သက်ဆိုင်ရာ platform မှ actual build/run tests၊ hostile file/fuzz၊ crash recovery၊ backup restore၊ credential rotation/revocation၊ network wrong-pin/auth tests၊ data loss regressions၊ dependency vulnerability နှင့် independent security review စစ်ရန်လိုသည်။ Test အောင်ခဲ့သည့် feature နယ်ပယ်နှင့် မစမ်းရသေးသည့် နယ်ပယ် ခွဲ၍ မှတ်တမ်းတင်ပါ။ ဤအဆင့်သည် independent audit သို့မဟုတ် အကြွင်းမဲ့လုံခြုံရေးအာမခံချက် မဟုတ်ပါ။
+
+### Optional raw compression security
+Mode 6 uses independent bounded record compression (maximum decoded inline payload 512 bytes); malformed or unsupported encodings fail, never return guessed records. Encrypted pages retain the authenticated storage envelope, checked mode and identity. Compression is opt-in: ciphertext length and page allocation can disclose information about how compressible data is, so do not combine attacker-controlled input and secrets when observing file growth is a threat. Compression is not encryption, authentication or a security upgrade by itself. Existing plaintext and encrypted modes remain unchanged.
+
+မြန်မာ။ Compression သည် encryption မဟုတ်ပါ။ Record ချုံ့ပြီးသောအရွယ်အစားနှင့် file ကြီးလာပုံမှ အချက်အလက်အနည်းငယ် ခန့်မှန်းနိုင်သည်။ ထိုအန္တရာယ်ရှိလျှင် မချုံ့ထားသော encrypted mode ကိုရွေးပါ။ Encrypted mode 6 မှာလည်း authenticated page စနစ်၊ password/key နှင့် corrupted data စစ်ဆေးမှု ဆက်လက်ရှိသည်။

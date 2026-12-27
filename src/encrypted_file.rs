@@ -54,7 +54,7 @@ fn checked_mul(a: u64,b:u64)->Result<u64>{a.checked_mul(b).ok_or(Error::Corrupt(
 
 impl EncryptedFile {
     fn create(mut file: File, mode:u32, ps:u32, password:&[u8], key:Option<&[u8;32]>) -> Result<Self> {
-        if !matches!(mode,1|2|3|4|5)||!valid_page_size(ps){ return Err(Error::Invalid("invalid encrypted database mode/page size")); }
+        if !matches!(mode,1|2|3|4|5|6)||!valid_page_size(ps){ return Err(Error::Invalid("invalid encrypted database mode/page size")); }
         let mut h=[0u8;ENVELOPE as usize];
         h[..8].copy_from_slice(MAGIC);
         h[8]=mode as u8;
@@ -89,7 +89,7 @@ impl EncryptedFile {
             let (meta,state)=crate::rotatable_envelope::open_envelope(&h,password,key)?;
             return Self::from_rotatable(file,expected_mode,meta,state,recovery_read_only);
         }
-        if &h[..8]!=MAGIC || !matches!(h[8],1|2|3|4|5) || h[9]>1 || h[10..12]!=[0,0] || h[72..AUTH_END].iter().any(|&x|x!=0) {
+        if &h[..8]!=MAGIC || !matches!(h[8],1|2|3|4|5|6) || h[9]>1 || h[10..12]!=[0,0] || h[72..AUTH_END].iter().any(|&x|x!=0) {
             return Err(Error::Corrupt("invalid/unsupported encrypted database envelope"));
         }
         let ps=u32::from_le_bytes(h[12..16].try_into().unwrap());
@@ -149,8 +149,8 @@ impl EncryptedFile {
     }
     fn read_block(&mut self,l:Location)->Result<Zeroizing<Vec<u8>>>{
         let mut block=Zeroizing::new(vec![0u8;l.size+OVERHEAD as usize]);
-        self.file.seek(SeekFrom::Start(l.physical))?;
-        self.file.read_exact(&mut block)?;
+        #[cfg(unix)] { use std::os::unix::fs::FileExt; self.file.read_exact_at(&mut block,l.physical)?; }
+        #[cfg(not(unix))] { self.file.seek(SeekFrom::Start(l.physical))?; self.file.read_exact(&mut block)?; }
         let (nonce,rest)=block.split_at_mut(24);
         let (data,tag)=rest.split_at_mut(l.size);
         self.cipher.decrypt_in_place_detached(XNonce::from_slice(nonce),&self.aad(l),data,Tag::from_slice(tag)).map_err(|_|crypto_error())?;
@@ -321,6 +321,25 @@ impl Backing {
     }
     pub(crate) fn read_exact(&mut self,out:&mut [u8])->Result<()>{
         match self{Self::Plain(f)=>Ok(f.read_exact(out)?),Self::Encrypted(f)=>f.read_exact(out)}
+    }
+    /// Read one complete authenticated logical page without two plain-file syscalls.
+    /// Only the page read path calls this; sequential stream position is untouched
+    /// on Unix. Other platforms preserve existing seek/read behavior.
+    pub(crate) fn read_page_at(&mut self,offset:u64,out:&mut [u8])->Result<()>{
+        match self {
+            Self::Plain(f)=>{
+                #[cfg(unix)] { use std::os::unix::fs::FileExt; f.read_exact_at(out,offset)?; }
+                #[cfg(not(unix))] { f.seek(SeekFrom::Start(offset))?; f.read_exact(out)?; }
+                Ok(())
+            }
+            Self::Encrypted(f)=>{
+                let l=f.locate(offset)?;
+                if offset!=l.logical||out.len()!=l.size{return Err(Error::Invalid("unaligned encrypted page read"));}
+                let block=f.read_block(l)?;
+                out.copy_from_slice(&block[24..24+l.size]);
+                Ok(())
+            }
+        }
     }
     pub(crate) fn write_all(&mut self,data:&[u8])->Result<()>{
         match self{Self::Plain(f)=>Ok(f.write_all(data)?),Self::Encrypted(f)=>f.write_all(data)}

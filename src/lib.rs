@@ -1,6 +1,6 @@
 //! Independent, copy-on-write, page-based embedded record store.
 //! Experimental format v1; see STORAGE_FORMAT.md and KNOWN_LIMITATIONS.md.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 #[cfg(test)]
 use std::fs::OpenOptions;
@@ -38,6 +38,7 @@ const REPLICATED_RAW_VERSION: u32 = 3;
 const DENSE_VERSION: u32 = 4;
 pub mod dense;
 const COMPACT_RAW_VERSION:u32=5;
+const COMPRESSED_RAW_VERSION:u32=6;
 pub mod packed_raw;
 pub mod resource;
 const PAGE_HEADER: usize = 24;
@@ -254,7 +255,7 @@ fn decode_header(b: &[u8]) -> Result<Meta> {
         return Err(Error::Corrupt("header magic"));
     }
     let version = u32_at(b, 8);
-    if !matches!(version, VERSION | REL_VERSION | REPLICATED_RAW_VERSION | DENSE_VERSION | COMPACT_RAW_VERSION) {
+    if !matches!(version, VERSION | REL_VERSION | REPLICATED_RAW_VERSION | DENSE_VERSION | COMPACT_RAW_VERSION | COMPRESSED_RAW_VERSION) {
         return Err(Error::Invalid("unsupported format version"));
     }
     let m = Meta {
@@ -275,6 +276,7 @@ fn decode_header(b: &[u8]) -> Result<Meta> {
 #[derive(Clone, Debug)]
 enum Value {
     Inline(Vec<u8>),
+    Compressed { codec:u8,raw_len:u16,data:Vec<u8> },
     Overflow { first: u64, len: u32 },
 }
 #[derive(Clone, Debug)]
@@ -290,7 +292,21 @@ enum Page {
     Blob { next: u64, data: Vec<u8> },
 }
 #[derive(Clone,Copy)]
-struct PointEntry{key:u64,offset:usize,len:u32,first:u64}
+struct PointEntry{key:u64,location:u32,len:u32}
+impl PointEntry{
+    // 17-bit page offset (includes empty inline at byte 65536);
+    // 10-bit compressed byte count, 2-bit codec; high bit = overflow pointer.
+    const OFFSET_MASK:u32=(1<<17)-1;
+    fn inline(key:u64,offset:usize,len:u32)->Self{Self{key,location:offset as u32,len}}
+    fn overflow(key:u64,pointer_offset:usize,len:u32)->Self{Self{key,location:(1<<31)|pointer_offset as u32,len}}
+    fn compressed(key:u64,offset:usize,len:u32,stored:u16,codec:u8)->Self{
+        Self{key,location:(offset as u32)|((stored as u32)<<17)|((codec as u32)<<27),len}
+    }
+    fn offset(self)->usize{(self.location&Self::OFFSET_MASK)as usize}
+    fn is_overflow(self)->bool{self.location&(1<<31)!=0}
+    fn codec(self)->u8{((self.location>>27)&3)as u8}
+    fn stored_len(self)->usize{((self.location>>17)&1023)as usize}
+}
 enum PointPage{Leaf{bytes:Vec<u8>,entries:Vec<PointEntry>},Other(Page)}
 fn decode_legacy_leaf(b:&[u8],id:u64,mut emit:impl FnMut(PointEntry))->Result<()>{
     let n=u32_at(b,8) as usize;let ps=b.len();
@@ -307,12 +323,14 @@ fn decode_legacy_leaf(b:&[u8],id:u64,mut emit:impl FnMut(PointEntry))->Result<()
             if off<min||top!=end{return Err(Error::Corrupt("inline slot bounds"));}
             end=off;
         }else if off!=0||len==0||first>=id{return Err(Error::Corrupt("overflow pointer"));}
-        emit(PointEntry{key,offset:off,len,first});
+        emit(if first==0{PointEntry::inline(key,off,len)}else{PointEntry::overflow(key,s+16,len)});
     }Ok(())
 }
 fn descriptor_value(b:&[u8],e:PointEntry)->Value{
-    if e.first==0{Value::Inline(b[e.offset..e.offset+e.len as usize].to_vec())}
-    else{Value::Overflow{first:e.first,len:e.len}}
+    let off=e.offset();
+    if e.is_overflow(){Value::Overflow{first:u64_at(b,off),len:e.len}}
+    else if e.codec()!=0{Value::Compressed{codec:e.codec(),raw_len:e.len as u16,data:b[off..off+e.stored_len()].to_vec()}}
+    else{Value::Inline(b[off..off+e.len as usize].to_vec())}
 }
 fn leaf_bytes(e: &[Entry]) -> usize {
     PAGE_HEADER
@@ -325,10 +343,10 @@ fn leaf_bytes(e: &[Entry]) -> usize {
             .sum::<usize>()
 }
 fn leaf_bytes_mode(e:&[Entry],version:u32)->usize{
-    if version==COMPACT_RAW_VERSION{packed_raw::size(e)}else{leaf_bytes(e)}
+    if matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION){packed_raw::size(e)}else{leaf_bytes(e)}
 }
 fn entry_cost(previous:Option<u64>,key:u64,value:&Value,version:u32)->usize{
-    if version==COMPACT_RAW_VERSION{packed_raw::cost(previous,key,value)}else{LEAF_SLOT+match value{Value::Inline(v)=>v.len(),_=>0}}
+    if matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION){packed_raw::cost(previous,key,value)}else{LEAF_SLOT+match value{Value::Inline(v)=>v.len(),_=>0}}
 }
 fn choose_leaf_split(e:&[Entry],ps:usize,version:u32)->Option<usize>{
     let total=leaf_bytes_mode(e,version);let mut prefix=PAGE_HEADER;let mut best=None;
@@ -348,7 +366,7 @@ fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERS
 fn encode_page_for_mode(p: &Page, ps: usize,version:u32) -> Result<Vec<u8>> {
     let mut b = vec![0; ps];
     match p {
-        Page::Leaf(e) if version==COMPACT_RAW_VERSION => packed_raw::encode(e,&mut b)?,
+        Page::Leaf(e) if matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION) => packed_raw::encode_mode(e,&mut b,version==COMPRESSED_RAW_VERSION)?,
         Page::Leaf(e) => {
             if leaf_bytes(e) > ps {
                 return Err(Error::Invalid("leaf too large"));
@@ -366,6 +384,7 @@ fn encode_page_for_mode(p: &Page, ps: usize,version:u32) -> Result<Vec<u8>> {
                         set32(&mut b, s + 8, data.len() as u32);
                         set32(&mut b, s + 12, off as u32)
                     }
+                    Value::Compressed{..}=>return Err(Error::Invalid("compressed leaf mode")),
                     Value::Overflow { first, len } => {
                         set32(&mut b, s + 8, *len);
                         set64(&mut b, s + 16, *first)
@@ -418,13 +437,13 @@ fn decode_page_for_mode(b:&[u8],id:u64,version:u32)->Result<Page>{
 }
 fn decode_point_page(b:Vec<u8>,id:u64,version:u32)->Result<PointPage>{
     validate_page_header(&b,id)?;
-    if (b[4]==1&&version!=DENSE_VERSION&&version!=COMPACT_RAW_VERSION)||(b[4]==5&&version==COMPACT_RAW_VERSION){
+    if (b[4]==1&&!matches!(version,DENSE_VERSION|COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION))||(b[4]==5&&matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION)){
         let n=u32_at(&b,8) as usize;
         let minimum=if b[4]==1{LEAF_SLOT}else{3};
         if n>(b.len()-PAGE_HEADER)/minimum{return Err(Error::Corrupt("point leaf count"));}
         let mut entries=Vec::with_capacity(n);
         if b[4]==1{decode_legacy_leaf(&b,id,|e|entries.push(e))?;}
-        else{packed_raw::decode_entries(&b,id,|e|entries.push(e))?;}
+        else{packed_raw::decode_entries_mode(&b,id,version==COMPRESSED_RAW_VERSION,|e|entries.push(e))?;}
         Ok(PointPage::Leaf{bytes:b,entries})
     }else{Ok(PointPage::Other(decode_page_body(&b,id,version)?))}
 }
@@ -439,8 +458,8 @@ fn decode_page_body(b:&[u8],id:u64,version:u32)->Result<Page>{
             if b[5..8]!=[0;3]||!(1..=512).contains(&width_usize)||n==0||bytes>ps-PAGE_HEADER||base.checked_add(n as u64-1).is_none()||b[PAGE_HEADER+bytes..].iter().any(|x|*x!=0){return Err(Error::Corrupt("dense leaf bounds or noncanonical padding"));}
             Ok(Page::DenseLeaf{base,width,count:n as u32,data:b[PAGE_HEADER..PAGE_HEADER+bytes].to_vec()})
         }
-        5 if version==COMPACT_RAW_VERSION=>packed_raw::decode(b,id),
-        1 if version!=DENSE_VERSION && version!=COMPACT_RAW_VERSION=>{
+        5 if matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION)=>packed_raw::decode_mode(b,id,version==COMPRESSED_RAW_VERSION),
+        1 if !matches!(version,DENSE_VERSION|COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION)=>{
             if n>(ps-PAGE_HEADER)/LEAF_SLOT{return Err(Error::Corrupt("leaf slot count"));}
             let mut out=Vec::with_capacity(n);decode_legacy_leaf(b,id,|e|out.push(Entry{key:e.key,value:descriptor_value(b,e)}))?;
             Ok(Page::Leaf(out))
@@ -488,15 +507,42 @@ fn decode_page_body(b:&[u8],id:u64,version:u32)->Result<Page>{
     }
 }
 
+/// Bounded second-chance CLOCK cache for immutable committed pages.
+#[derive(Default)]
+struct PointCache{
+    entries:HashMap<u64,(usize,Arc<PointPage>)>,
+    slots:Vec<(u64,bool)>,
+    hand:usize,
+}
+impl PointCache{
+    fn len(&self)->usize{self.entries.len()}
+    fn clear(&mut self){self.entries.clear();self.slots.clear();self.hand=0;}
+    fn get(&mut self,id:u64)->Option<Arc<PointPage>>{
+        let (i,p)=self.entries.get(&id)?;
+        self.slots[*i].1=true;
+        Some(Arc::clone(p))
+    }
+    fn insert(&mut self,id:u64,page:Arc<PointPage>,capacity:usize){
+        if capacity==0{return;}
+        let index=if self.slots.len()<capacity{
+            let i=self.slots.len();self.slots.push((id,true));i
+        }else{
+            loop{
+                let i=self.hand;self.hand=(self.hand+1)%self.slots.len();
+                if self.slots[i].1{self.slots[i].1=false;continue;}
+                let old=self.slots[i].0;self.entries.remove(&old);self.slots[i]=(id,true);break i;
+            }
+        };
+        self.entries.insert(id,(index,page));
+    }
+}
 /// One embedded database handle, exclusive OS file lock. No network or hidden engine.
 pub struct Db {
     file: Backing,
     m: Meta,
     poisoned: bool,
     header_degraded: bool,
-    cache: BTreeMap<u64, (u64, Arc<PointPage>)>,
-    cache_lru: BTreeSet<(u64, u64)>,
-    cache_clock: u64,
+    cache: PointCache,
     cache_pages: usize,
     dirty_budget_pages: usize,
     cache_hits: u64,
@@ -588,9 +634,7 @@ impl Db {
             m,
             poisoned: false,
             header_degraded: false,
-            cache: BTreeMap::new(),
-            cache_lru: BTreeSet::new(),
-            cache_clock: 0,
+            cache: PointCache::default(),
             cache_pages: DEFAULT_CACHE / page_size as usize,
             dirty_budget_pages: DEFAULT_CACHE / page_size as usize,
             cache_hits: 0,
@@ -685,9 +729,7 @@ impl Db {
             m,
             poisoned: false,
             header_degraded: headers.len() != 2,
-            cache: BTreeMap::new(),
-            cache_lru: BTreeSet::new(),
-            cache_clock: 0,
+            cache: PointCache::default(),
             cache_pages: DEFAULT_CACHE / m.ps as usize,
             dirty_budget_pages: DEFAULT_CACHE / m.ps as usize,
             cache_hits: 0,
@@ -717,9 +759,7 @@ impl Db {
             return Err(Error::Corrupt("page ID outside snapshot"));
         }
         let mut b = vec![0; self.m.ps as usize];
-        self.file
-            .seek(SeekFrom::Start(checked_offset(id, self.m.ps)?))?;
-        self.file.read_exact(&mut b)?;
+        self.file.read_page_at(checked_offset(id,self.m.ps)?,&mut b)?;
         Ok(b)
     }
     fn read_page(&mut self,id:u64,limit:u64)->Result<Page>{
@@ -738,8 +778,6 @@ impl Db {
         self.cache_pages = read_bytes / self.m.ps as usize;
         self.dirty_budget_pages = dirty_bytes / self.m.ps as usize;
         self.cache.clear();
-        self.cache_lru.clear();
-        self.cache_clock = 0;
         self.cache_hits = 0;
         self.cache_misses = 0;
         Ok(())
@@ -750,29 +788,13 @@ impl Db {
         }
         // Cache only immutable committed pages; private physical IDs can be reused on rollback.
         if id <= self.m.pages && self.cache_pages > 0 {
-            if self.cache_clock == u64::MAX {
-                self.cache.clear();
-                self.cache_lru.clear();
-                self.cache_clock = 0;
+            if let Some(page)=self.cache.get(id){
+                self.cache_hits=self.cache_hits.saturating_add(1);
+                return Ok(page);
             }
-            self.cache_clock += 1;
-            let stamp = self.cache_clock;
-            if let Some((old, page)) = self.cache.get_mut(&id) {
-                self.cache_hits = self.cache_hits.saturating_add(1);
-                self.cache_lru.remove(&(*old, id));
-                *old = stamp;
-                self.cache_lru.insert((stamp, id));
-                return Ok(Arc::clone(page));
-            }
-            self.cache_misses = self.cache_misses.saturating_add(1);
-            let p = Arc::new(self.read_point_uncached(id, limit)?);
-            if self.cache.len() >= self.cache_pages {
-                if let Some((_, old)) = self.cache_lru.pop_first() {
-                    self.cache.remove(&old);
-                }
-            }
-            self.cache.insert(id, (stamp, Arc::clone(&p)));
-            self.cache_lru.insert((stamp, id));
+            self.cache_misses=self.cache_misses.saturating_add(1);
+            let p=Arc::new(self.read_point_uncached(id,limit)?);
+            self.cache.insert(id,Arc::clone(&p),self.cache_pages);
             return Ok(p);
         }
         self.cache_misses = self.cache_misses.saturating_add(1);
@@ -781,6 +803,7 @@ impl Db {
     fn read_value(&mut self, v: &Value, limit: u64) -> Result<Vec<u8>> {
         match v {
             Value::Inline(b) => Ok(b.clone()),
+            Value::Compressed{codec,raw_len,data}=>packed_raw::decompress(*codec,*raw_len,data),
             Value::Overflow { first, len } => {
                 let mut data = Vec::with_capacity(*len as usize);
                 let mut id = *first;
@@ -825,8 +848,8 @@ impl Db {
                     return match entries.binary_search_by_key(&key,|v|v.key){
                         Ok(i)=>{
                             let e=entries[i];if e.len as usize>max{return Err(Error::Invalid("record exceeds requested byte limit"));}
-                            if e.first==0{Ok(Some(bytes[e.offset..e.offset+e.len as usize].to_vec()))}
-                            else{Ok(Some(self.read_value(&Value::Overflow{first:e.first,len:e.len},m.pages)?))}
+                            if !e.is_overflow()&&e.codec()==0{let off=e.offset();Ok(Some(bytes[off..off+e.len as usize].to_vec()))}
+                            else{Ok(Some(self.read_value(&descriptor_value(bytes,e),m.pages)?))}
                         },Err(_)=>Ok(None)
                     };
                 }
@@ -1045,8 +1068,6 @@ impl Db {
     ) -> Result<u64> {
         self.usable()?;
         self.cache.clear();
-        self.cache_lru.clear();
-        self.cache_clock = 0;
         let count = if self.m.root == 0 {
             0
         } else {
@@ -1263,7 +1284,7 @@ impl Tx<'_> {
             return Err(Error::Invalid("value exceeds 16 MiB"));
         }
         if v.len() <= 512 {
-            return Ok(Value::Inline(v.to_vec()));
+            return Ok(if self.m.version==COMPRESSED_RAW_VERSION{packed_raw::compress(v)}else{Value::Inline(v.to_vec())});
         }
         let mut next = 0;
         for c in v.chunks(self.m.ps as usize - PAGE_HEADER).rev() {
@@ -1594,7 +1615,7 @@ impl Tx<'_> {
             match p.as_ref() {
                 PointPage::Leaf{bytes,entries}=>{
                     return match entries.binary_search_by_key(&key,|v|v.key){
-                        Ok(i)=>{let e=entries[i];if e.first==0{Ok(Some(bytes[e.offset..e.offset+e.len as usize].to_vec()))}else{Ok(Some(self.db.read_value(&Value::Overflow{first:e.first,len:e.len},self.m.pages)?))}},
+                        Ok(i)=>{let e=entries[i];if !e.is_overflow()&&e.codec()==0{let off=e.offset();Ok(Some(bytes[off..off+e.len as usize].to_vec()))}else{Ok(Some(self.db.read_value(&descriptor_value(bytes,e),self.m.pages)?))}},
                         Err(_)=>Ok(None)
                     };
                 }
@@ -1824,3 +1845,20 @@ pub mod topology;
 pub mod remote_sql;
 #[cfg(test)]
 mod fuzz_regression;
+
+#[cfg(test)]
+mod point_cache_tests{
+    use super::*;
+    #[test]
+    fn descriptors_are_compact_and_clock_is_bounded(){
+        assert_eq!(std::mem::size_of::<PointEntry>(),16);
+        let e=PointEntry::inline(u64::MAX,65536,0);
+        assert_eq!(e.offset(),65536);assert!(!e.is_overflow());assert_eq!(e.codec(),0);
+        let e=PointEntry::compressed(1,65535,512,500,2);
+        assert_eq!((e.offset(),e.codec(),e.stored_len()),(65535,2,500));
+        let p=||Arc::new(PointPage::Other(Page::Leaf(vec![])));
+        let mut cache=PointCache::default();
+        for id in 1..10000{cache.insert(id,p(),16);assert!(cache.len()<=16);assert!(cache.get(id).is_some());}
+        cache.clear();assert_eq!(cache.len(),0);assert!(cache.get(9999).is_none());
+    }
+}

@@ -4,7 +4,7 @@ use crate::{
     Db,Error,Result,Meta,HEADER_SLOT,DEFAULT_CACHE,VERSION,REL_VERSION,
     decode_header,end_offset,encrypted_file::Backing,compact::EncryptedCompactReport,
 };
-use std::{collections::{BTreeMap,BTreeSet},io::SeekFrom,path::Path};
+use std::{io::SeekFrom,path::Path};
 use zeroize::Zeroizing;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
@@ -106,7 +106,7 @@ fn selected(source:&Path,mode:DatabaseMode,password:&[u8],key:Option<&[u8;32]>,g
     // is read-only, Backing rejects writes, and header_degraded blocks Tx.
     let db=Db{
         file,m,poisoned:false,header_degraded:true,
-        cache:BTreeMap::new(),cache_lru:BTreeSet::new(),cache_clock:0,
+        cache:crate::PointCache::default(),
         cache_pages:DEFAULT_CACHE/m.ps as usize,dirty_budget_pages:DEFAULT_CACHE/m.ps as usize,
         cache_hits:0,cache_misses:0,
         #[cfg(unix)]

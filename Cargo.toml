@@ -26,6 +26,7 @@ pq-identity = ["dep:aws-lc-rs"]
 server-pq = ["server", "rustls/aws_lc_rs", "pq-identity"]
 
 [dependencies]
+lz4_flex = { version = "=1.0.0", default-features = false, features = ["std"] }
 crc32c = { version = "=0.6.8", optional = true }
 argon2 = { version = "=0.5.3", features = ["zeroize"] }
 chacha20poly1305 = "=0.10.1"

@@ -1,0 +1,67 @@
+warning: unused import: `BTreeSet`
+ --> src/lib.rs:3:34
+  |
+3 | use std::collections::{BTreeMap, BTreeSet, HashMap};
+  |                                  ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` on by default
+
+warning: function `crc_table` is never used
+  --> src/lib.rs:83:10
+   |
+83 | const fn crc_table() -> [u32; 256] {
+   |          ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `CRC_TABLE` is never used
+   --> src/lib.rs:102:7
+    |
+102 | const CRC_TABLE: [u32; 256] = crc_table();
+    |       ^^^^^^^^^
+
+warning: function `slicing_tables` is never used
+   --> src/lib.rs:103:10
+    |
+103 | const fn slicing_tables() -> [[u32; 256]; 8] {
+    |          ^^^^^^^^^^^^^^
+
+warning: constant `CRC_SLICES` is never used
+   --> src/lib.rs:118:7
+    |
+118 | const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
+    |       ^^^^^^^^^^
+
+warning: function `crc_update_portable` is never used
+   --> src/lib.rs:120:4
+    |
+120 | fn crc_update_portable(mut c: u32, d: &[u8]) -> u32 {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `encode_page` is never used
+   --> src/lib.rs:365:4
+    |
+365 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:430:4
+    |
+430 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: constant `MAX_HIST_FRAME` is never used
+  --> src/election_transport.rs:13:7
+   |
+13 | const MAX_HIST_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
+   |       ^^^^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 9 warnings (run `cargo fix --lib -p atomdb` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 0.85s
+     Running tests/relational_tls_server.rs (target/release/deps/relational_tls_server-cd1b52841e25b5f8)
+
+running 1 test
+test remote_unindexed_update_run_preserves_acl_events_and_work_rollback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 8.12s
+

@@ -4,7 +4,7 @@
 use crate::{Db,Error,Meta,Result,Tx,VERSION,REL_VERSION,HEADER_SLOT,DEFAULT_CACHE,encode_header,decode_header};
 use crate::encrypted_file::Backing;
 use blake2::{Blake2b512,Digest};
-use std::{collections::{BTreeMap,BTreeSet},fs::{self,File},io::{Read,Seek,SeekFrom,Write},path::{Path,PathBuf}};
+use std::{fs::{self,File},io::{Read,Seek,SeekFrom,Write},path::{Path,PathBuf}};
 use zeroize::Zeroizing;
 
 const BODY_LEN:usize=2*HEADER_SLOT as usize+64;
@@ -237,7 +237,7 @@ fn selected(source:&Path,password:&[u8],key:Option<&[u8;32]>,mode:crate::recover
         else if *current==next{JournalState::HeaderAlreadyCommitted}
         else{return Err(Error::Corrupt("stale or mismatched encrypted journal"));};
     let db=Db{file,m:next,poisoned:false,header_degraded:true,
-        cache:BTreeMap::new(),cache_lru:BTreeSet::new(),cache_clock:0,
+        cache:crate::PointCache::default(),
         cache_pages:DEFAULT_CACHE/next.ps as usize,dirty_budget_pages:DEFAULT_CACHE/next.ps as usize,
         cache_hits:0,cache_misses:0,
         #[cfg(unix)]

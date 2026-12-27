@@ -1,0 +1,22 @@
+=== atom, 10000000 records ===
+PASS atom
+=== sqlite, 10000000 records ===
+PASS sqlite
+=== lmdb, 10000000 records ===
+PASS lmdb
+=== rocks, 10000000 records ===
+PASS rocks
+=== postgres, 10000000 records ===
+waiting for server to start.... done
+server started
+waiting for server to shut down.... done
+server stopped
+PASS postgres
+=== maria, 10000000 records ===
+2026-12-27 12:38:56 0 [Warning] failed to retrieve the MAC address
+2026-12-27 12:38:56 0 [Warning] Could not increase number of max_open_files to more than 16384 (request: 32191)
+WARNING: option --ssl-verify-server-cert is disabled, because of an insecure passwordless login.
+PASS maria
+=== mysql, 10000000 records ===
+VERSION()
+8.4.13

@@ -1,0 +1,1 @@
+mode=compressed-enc entropy=false cache_mib=8 warm=false records=1000000000 bytes=10185086080 insert_s=631.805271 lookup_p50_us=318.757 lookup_p95_us=5411.841 lookup_p99_us=11181.611 lookup_max_us=150810.802 verify_s=583.923630 exact_verified=1000000000

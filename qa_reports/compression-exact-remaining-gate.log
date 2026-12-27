@@ -1,0 +1,284 @@
+warning: unused import: `BTreeSet`
+ --> src/lib.rs:3:34
+  |
+3 | use std::collections::{BTreeMap, BTreeSet, HashMap};
+  |                                  ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` on by default
+
+warning: function `crc_table` is never used
+  --> src/lib.rs:83:10
+   |
+83 | const fn crc_table() -> [u32; 256] {
+   |          ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `CRC_TABLE` is never used
+   --> src/lib.rs:102:7
+    |
+102 | const CRC_TABLE: [u32; 256] = crc_table();
+    |       ^^^^^^^^^
+
+warning: function `slicing_tables` is never used
+   --> src/lib.rs:103:10
+    |
+103 | const fn slicing_tables() -> [[u32; 256]; 8] {
+    |          ^^^^^^^^^^^^^^
+
+warning: constant `CRC_SLICES` is never used
+   --> src/lib.rs:118:7
+    |
+118 | const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
+    |       ^^^^^^^^^^
+
+warning: function `crc_update_portable` is never used
+   --> src/lib.rs:120:4
+    |
+120 | fn crc_update_portable(mut c: u32, d: &[u8]) -> u32 {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `encode_page` is never used
+   --> src/lib.rs:365:4
+    |
+365 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:430:4
+    |
+430 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: constant `MAX_HIST_FRAME` is never used
+  --> src/election_transport.rs:13:7
+   |
+13 | const MAX_HIST_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
+   |       ^^^^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 9 warnings (run `cargo fix --lib -p atomdb` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running tests/replica_follow.rs (target/release/deps/replica_follow-024dcb9e085fa09f)
+
+running 7 tests
+test automatic_authority_recovers_authenticated_unsigned_head_and_rejects_external_changes ... ok
+test dedicated_authority_signature_domain_identity_floor_and_immutable_publication ... ok
+test directory_scan_is_bounded_even_for_unpublished_staging ... ok
+test enrolled_replica_only_idle_bridge_and_manifest_name_guards ... ok
+test equivocation_and_historical_pin_forks_fail_closed_before_network ... ok
+test publication_staging_and_hardlink_are_retryable_but_never_read ... ok
+test unlocked_primary_archive_is_not_an_enrolled_follower ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.18s
+
+     Running tests/replicated_log.rs (target/release/deps/replicated_log-4946d8ea56c2eaa9)
+
+running 8 tests
+test authenticated_ciphertext_tamper_torn_record_and_rollback_detected ... ok
+test heartbeat_exact_signed_contact_advances_term_without_vote_commit_or_old_lease ... ok
+test historical_committed_prefix_install_preserves_newer_vote_and_exact_proofs ... ok
+test historical_majority_proof_repairs_only_strictly_older_uncommitted_suffix ... ok
+test inherited_majority_accepted_tail_preserved_and_current_term_barrier_commits_prefix ... ok
+test native_quorum_applied_database_exact_replay_and_mode_fence ... ok
+test no_opaque_legacy_log_activation_conflicts_old_term_and_forged_commit_proof ... ok
+test real_durable_quorum_log_v1_migration_encrypted_payload_and_prefix_commit ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.52s
+
+     Running tests/resource_profiles.rs (target/release/deps/resource_profiles-c3f9b531f47a8a66)
+
+running 2 tests
+test fixed_file_import_verified_atomic_and_never_overwrites ... ok
+test profiles_really_bound_cache_and_switch_without_data_changes ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.78s
+
+     Running tests/rollback_anchor.rs (target/release/deps/rollback_anchor-c9a11a991b19929b)
+
+running 6 tests
+test anchor_abort_child ... ignored, child process intentionally aborts
+test anchor_crash_before_and_after_commit_fail_closed ... 
+running 1 test
+
+running 1 test
+ok
+test exact_snapshot_rollback_stale_and_wrong_identity_rejected ... ok
+test relational_fresh_identity_backup_restore_rekey_preserve_rows_and_require_new_anchor ... ok
+test same_location_authenticated_aborted_frame_replay_detected ... ok
+test serialization_missing_tampered_and_tail_boundaries ... ok
+
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 16.34s
+
+     Running tests/savepoints.rs (target/release/deps/savepoints-8bbc328c3ed8b1b3)
+
+running 4 tests
+test bounded_named_savepoint_stack_and_shadowing ... ok
+test journaled_rust_savepoint_restores_overflow_blob_pages ... ok
+test journaled_savepoint_rollback_commit_and_full_error_rollback ... ok
+test nested_savepoints_rollback_catalog_rows_indexes_and_auto_ids ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.75s
+
+     Running tests/schema_add_column.rs (target/release/deps/schema_add_column-fb06645afcb1afc2)
+
+running 3 tests
+test add_column_snapshot_and_bounded_large_batches ... ok
+test append_column_migration_preserves_existing_fk_constraints_indexes_and_lifecycle ... ok
+test maximum_row_migration_failure_and_empty_table_validation ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.46s
+
+     Running tests/schema_drop.rs (target/release/deps/schema_drop-e7e49cbf0bcd56ef)
+
+running 2 tests
+test drop_restrict_multiple_parents_and_durable_identity_floor ... ok
+test dropped_table_snapshot_counts_and_rollback ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.46s
+
+     Running tests/schema_rename.rs (target/release/deps/schema_rename-81d551d5ec0d9952)
+
+running 2 tests
+test rename_preserves_constraints_indexes_fk_and_reserves_old_names ... ok
+test snapshots_retain_old_names_and_failed_rename_rolls_back ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.85s
+
+     Running tests/snapshot.rs (target/release/deps/snapshot-65270106e9062957)
+
+running 7 tests
+test large_values_bounded_scan_progress_and_cancel_u64_end ... ok
+test multiple_reader_and_writer_threads_serializable_updates_rollback_and_reentry ... ok
+test old_encrypted_snapshot_streams_between_committed_writes ... ok
+test optimistic_raw_conflict_prevents_lost_updates_and_cross_snapshot_reuse ... ok
+test optimistic_relational_journal_rejects_write_skew_and_commits_atomically ... ok
+test panic_poisoned_owner_requires_drop_and_reopen_last_commit ... ok
+test relational_snapshot_preserves_schema_rows_numeric_and_text_indexes ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.75s
+
+     Running tests/sql_join.rs (target/release/deps/sql_join-c20d53299705b530)
+
+running 5 tests
+test bounded_batches_resume_exactly_and_maximum_id_no_wrap ... ok
+test indexed_inner_join_duplicates_null_negative_missing_unsigned_and_unicode ... ok
+test payload_budget_resumes_without_drops_and_prevents_duplicate_projection_amplification ... ok
+test query_local_right_cache_never_reuses_stale_hits_or_misses ... ok
+test rejects_unsupported_join_shapes_before_any_result_and_unwanted_writes ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.37s
+
+     Running tests/sql_snapshot.rs (target/release/deps/sql_snapshot-9d210ecfe7e60a9e)
+
+running 4 tests
+test foreign_key_dependencies_and_read_only_guard ... ok
+test join_dependency_and_cancelled_snapshot_are_not_replayed ... ok
+test old_predicate_snapshot_and_phantom_conflict_prevents_output ... ok
+test rich_snapshot_queries_and_disjoint_table_commit ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.76s
+
+     Running tests/sql_sort.rs (target/release/deps/sql_sort-bf0d57967d8eb53c)
+
+running 3 tests
+test actual_external_spill_sql_exact_reference_and_callback_rollback ... ok
+test checked_projected_row_budget_and_duplicate_amplification ... ok
+test exact_distinct_null_signed_zero_sort_deterministic_and_prepared ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.29s
+
+     Running tests/storage.rs (target/release/deps/storage-de17374286afd935)
+
+running 20 tests
+test abrupt_process_exit_preserves_committed_data ... 
+running 1 test
+ok
+test batched_rewrites_materialize_once_and_preserve_previous_header ... ok
+test bulk_load_multilevel_and_subsequent_edit ... ok
+test bulk_unsorted_aborts ... ok
+test cache_bounds_hits_and_no_stale_after_commits ... ok
+test cache_cannot_hide_corruption_from_check ... ok
+test committed_truncation_rejected_and_create_never_overwrites ... ok
+test compact_empty_and_nonoverwriting_and_corrupt_source ... ok
+test compact_exact_copy_reclaims_obsolete_pages_and_preserves_source ... ok
+test corrupt_current_root_is_not_silently_rolled_back ... ok
+test crash_writer ... ignored, child process intentionally aborts
+test crud_reopen_utf8_and_overflow ... ok
+test cursor_matches_range_and_stops_at_snapshot_end ... ok
+test different_page_sizes ... ok
+test invalid_sizes_and_failed_transaction ... ok
+test ordered_range_random_and_multiple_splits ... ok
+test rollback_and_uncommitted_tail ... ok
+test streaming_export_import_roundtrip_and_corruption ... ok
+test tiny_dirty_budget_spills_and_rollback_isolated ... ok
+test torn_alternate_header_recovers_prior_snapshot ... ok
+
+test result: ok. 19 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+     Running tests/studio_metadata.rs (target/release/deps/studio_metadata-360663b1cada1d43)
+
+running 1 test
+test studio_catalog_schemas_indexes_checks_and_status_are_real ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+     Running tests/temporal_type.rs (target/release/deps/temporal_type-0bb6d3f25ba90340)
+
+running 2 tests
+test temporal_encrypted_sort_and_lifecycle ... ok
+test temporal_sql_ordered_indexes_offset_equivalence_and_constraints ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.57s
+
+     Running tests/text_index.rs (target/release/deps/text_index-a0b0dd486127e178)
+
+running 3 tests
+test encrypted_text_hash_lifecycle_exact_values_and_index_constraints ... ok
+test exact_utf8_unique_nonunique_null_prefix_and_prepared ... ok
+test text_unique_creation_dml_rollback_and_singleton_promotion_demotion ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.41s
+
+     Running tests/tls_server.rs (target/release/deps/tls_server-870fe867d1690f6d)
+
+running 9 tests
+test absolute_auth_frame_deadline_releases_slow_peer ... ok
+test actual_cli_provision_serve_and_verified_tls_client ... ok
+test actual_tls_proxy_capture_no_plaintext_password_or_value ... ok
+test actual_tls_verified_ca_hostname_auth_roles_malformed_and_audit ... ok
+test bounded_connection_and_auth_rate_limits ... ok
+test concurrent_tls_clients_bound_argon2_inflight ... ok
+test pq_key_bound_admin_and_reader_no_password_bypass_or_replay ... ok
+test pq_server_denies_classical_downgrade_before_authentication ... ok
+test strict_phc_config_rejects_expensive_or_malformed_parameters ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 40.59s
+
+     Running tests/topology.rs (target/release/deps/topology-3bb4ff1ce9014aa4)
+
+running 4 tests
+test signed_topology_canonical_exact_independent_pins ... ok
+test unix::direct_clients_cannot_bypass_signed_partition_router_and_restart ... ok
+test unix::durable_enrollment_refuses_outside_rows_wrong_source_and_tamper ... ok
+test unix::strict_router_rejects_correct_identity_and_leaf_without_enrollment ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.48s
+
+     Running tests/unique_index.rs (target/release/deps/unique_index-ecfa7808678116da)
+
+running 4 tests
+test indexed_encrypted_backup_compaction_recovery_preserve_index_metadata_and_rows ... ok
+test monotonic_and_unsorted_unique_across_batches_and_duplicate_rollback ... ok
+test unique_numeric_ddl_reopen_range_null_and_explain ... ok
+test uniqueness_updates_deletes_insert_many_rollback_and_failed_creation ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.58s
+
+     Running tests/uuid_type.rs (target/release/deps/uuid_type-53717dbe56ae3096)
+
+running 2 tests
+test uuid_canonical_validation_and_typed_sql ... ok
+test uuid_encrypted_spill_and_lifecycle_exact_bytes ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.31s
+

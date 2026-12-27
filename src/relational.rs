@@ -1213,12 +1213,15 @@ impl RelTx<'_> {
     }
     pub fn get(&mut self, name: &str, id: u64) -> Result<Option<Row>> {
         let t = self.find(name)?;
-        let m = table_meta(self.tx.m, &t);
-        self.tx
-            .db
-            .get_at(m, id)?
-            .map(|b| decode_checked_row(&t, id, &b))
-            .transpose()
+        self.get_resolved(&t,id)
+    }
+    /// Internal SQL point lookup with the already resolved descriptor from
+    /// the same read operation in this transaction. No user-supplied plan,
+    /// and callers must not mutate between table() and this operation.
+    pub(crate) fn get_resolved(&mut self,t:&TableInfo,id:u64)->Result<Option<Row>>{
+        self.ensure()?;
+        let m=table_meta(self.tx.m,t);
+        self.tx.db.get_at(m,id)?.map(|b|decode_checked_row(t,id,&b)).transpose()
     }
     pub fn table(&mut self, name: &str) -> Result<TableInfo> {
         self.find(name)

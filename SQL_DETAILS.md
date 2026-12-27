@@ -770,3 +770,8 @@ UUID ကို 16 bytes အဖြစ် exact binary သိမ်းထားပ
 ### Snapshot across requests (development)
 Read snapshots hold immutable generation roots with table-level dependency validation; final write batch is atomic only if all touched table/FK metadata and roots remain exact. Other-table writes can proceed. Conflicting changes, cancellation or unauthorized data fail closed; no arbitrary DDL or cross-request staged DML. Actual local and strict-PQ remote Python/C ABI tests passed.
 မြန်မာ။ Snapshot ဖွင့်ပြီး ဖတ်ထားသော table ကို အခြားသူ ပြောင်းလဲခဲ့လျှင် commit အချိန်တွင် conflict ပြန်ပေး၍ အမှားအယွင်း မရေးပါ။ မသက်ဆိုင်သော table ပြောင်းလဲမှုသည် အတူတူ ဆက်လုပ်နိုင်သည်။ 
+
+### Prepared primary-key lookup specialization
+A simple single-table SELECT with a single unsigned primary ID equality parameter can compile a reusable primary-key template. Binding remains typed and uses the same schema/permission validation path, with other query shapes falling back to the normal parsed statement and planner. It is not a general cost-based optimizer.
+
+မြန်မာ။ Single-table primary key ကို parameter တစ်ခုနဲ့ တိုက်ရိုက်ရှာသော query အတွက် template ပြန်အသုံးပြုနိုင်သည်။ မကိုက်ညီသည့် query များကို ပုံမှန် SQL parser/planner က ဆက်လက်ကိုင်တွယ်ပြီး type နှင့် permission စစ်ခြင်းကို မကျော်ပါ။

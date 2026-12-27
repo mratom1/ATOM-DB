@@ -282,4 +282,51 @@ Data size: SQLite/ATOM/LMDB database file; RocksDB whole data directory after fl
 The separate accelerated-CRC mode-5 same-host rerun at 10M: native packed 685,371,392 B, 3.981434 s, P95 11.662 µs; SQLite 757,690,368 B, 16.711931 s, P95 13.956 µs. Encrypted native packed 692,068,568 B, 6.434150 s, P95 49.944 µs. All native records exactly verified; SQLite comparator sampled values + integrity/count in that earlier run. One workload, not a blanket claim.
 
 ### Scope of later feature tests
-Native mode4 fixed-width existing-value updates, resource profiles, streaming fixed-file import, local SQL snapshot, remote snapshot and raw quorum clients have separate integration evidence. New compressed mode6 is not part of this checkpoint. No claim of general mutable SQL 1B.
+Native mode4 fixed-width existing-value updates, resource profiles, streaming fixed-file import, local SQL snapshot, remote snapshot and raw quorum clients have separate integration evidence. The mode-6 compression checkpoint and its verification are recorded separately below. No claim of general mutable SQL 1B.
+
+### Comparative runner verification
+The comparative script executes every engine in a fresh Bash process, explicitly preserves failures before cleanup, validates that every expected receipt has the requested exact-record count, and exits nonzero if any comparator fails. Regression tests use synthetic receipts only to exercise failure and missing/incorrect-count paths. Historical measured receipts remain unchanged. Earlier LMDB point latency measured fetching a borrowed mapped pointer; the revised LMDB harness includes allocating and copying the complete 64-byte value before stopping the timer, matching the native owned-value result more closely. New and old timing scopes must remain labeled; server clients still have additional protocol overhead.
+
+မြန်မာ။ Benchmark runner တွင် engine တစ်ခု မအောင်ပါက suite တစ်ခုလုံးကို pass မပြဘဲ အမှားပြန်ပေးသည်။ Record အရေအတွက် အတိအကျ စစ်ထားကြောင်း receipt တစ်ခုချင်းစစ်သည်။ အရင် LMDB ရလဒ်သည် memory-mapped pointer ရချိန်သာ တိုင်းခဲ့ခြင်းဖြစ်၍ ယခု data အပြည့် copy လုပ်ချိန်ပါ ထည့်တိုင်းမည်။ အရင်ရလဒ်ကို အသစ်နှင့် မရောထွေးပါ။
+
+### Exact 10M and 100M compressed raw development runs
+The 10M matrix used the same sorted 64-byte compressible fixture and exact reopened value verification, with mixed system caches, background compilation, different client overhead and storage accounting. Missing or failed comparators are not counted as passed. These are measurements of specific raw/native or comparator workloads, not a general SQL ranking.
+
+| Engine/mode | Records | Physical or documented data/index MB | Durable insert s | Point P95 µs | Exact verified |
+|---|---:|---:|---:|---:|---:|
+| ATOM mode 5 packed | 10M | 685.371 | 7.559 | 18.234 | 10M |
+| ATOM mode 1 raw | 10M | 893.960 | 4.724 | 69.199 | 10M |
+| SQLite | 10M | 757.690 | 22.442 | 46.077 | 10M |
+| LMDB borrowed result (historical timing scope) | 10M | 839.651 | 11.906 | 8.135 | 10M |
+| RocksDB uncompressed | 10M | 773.923 | 39.576 | 26.750 | 10M |
+| RocksDB Snappy | 10M | 148.383 | 31.677 | 60.854 | 10M |
+| PostgreSQL | 10M | 1,317.216 | 91.444 | 2932.238 | 10M |
+| MariaDB actual .ibd | 10M | 1,010.827 | 258.634 | 9814.535 | 10M |
+| DuckDB (bounded range verification) | 10M | 230.175 | 55.288 | 23078.676 | 10M |
+| ATOM mode 6 compressed, plain | 10M | 90.923 | 30.747 | 129.883 | 10M |
+| ATOM mode 6 compressed, encrypted | 10M | 91.815 | 12.862 | 72.055 | 10M |
+| ATOM mode 6 compressed, encrypted | 100M | 1,003.133 | 61.587 | 93.595 | 100M |
+
+Mode 6 results were obtained with the pre-hash-probe-correction development implementation on the tail-run workload; the subsequent hash fix improves repeat-sequence detection without altering the storage format or justification for this prior measured result. Mode 6 is not yet a general SQL table format. The 10M DuckDB global full ORDER BY exceeded 256 MiB and failed, then the separate 100,000-key-range verification run exactly read all 10M values; do not present that as a successful global-order query. MySQL and MongoDB 10M exact numeric receipts were not retained and are not reported as passed. LMDB owned-copy 1M separate run: 83,980,288 bytes, 0.945334 s insert, 3.977 µs P95, exact 1M. Timings vary under shared cloud contention: plain vs encrypted numbers are not a controlled comparison, and compressible results must not be extrapolated to arbitrary data.
+
+မြန်မာ။ Record 64 byte တွင် ထပ်နေသော 56 byte များပါသော synthetic data ကို သန်း ၁၀ နှင့် သန်း ၁၀၀ စမ်းပြီး အချက်အလက်အားလုံး ပြန်ဖတ်စစ်ထားသည်။ Mode 6 encrypted 10M မှာ 91.815 MB၊ 100M မှာ 1,003.133 MB ဖြစ်သည်။ Data မချုံ့နိုင်လျှင် အရွယ်အစားနှင့် မြန်နှုန်းရလဒ် မတူနိုင်သည်။ DuckDB 10M ကို 256 MiB ကန့်သတ်မှုဖြင့် အကုန် ORDER BY လုပ်စဉ် မအောင်ခဲ့သော်လည်း 100,000-key အပိုင်းခွဲပြီး ပြန်စစ်ရာ အကုန်တိကျခဲ့သည်။ အခြား engine တို့နှင့် hardware/resource budget တူညီခြင်းမရှိသည့်အတွက် အမြန်ဆုံးဟု မကြေညာပါ။ နောက်ဆုံး compression probe အမှားပြင်ထားသော code ကို သီးသန့် regression gate ပြန်စစ်သည်။
+
+### Encrypted compressed raw 1 billion record exact verification (2026-12-27)
+On the same Linux x86_64 cloud virtual ext4 storage, the pre-probe-correction mode-6 development benchmark durably committed 1,000,000,000 ordered 64-byte synthetic values (64 GB logical payload before keys/metadata), reopened the encrypted database and verified *every* key and value byte. Database file: 10,185,086,080 B. Insert/commit: 631.805271 s; 10,000 deterministic point lookups P50 318.757 µs, P95 5411.841 µs, P99 11181.611 µs, maximum 150810.802 µs; exact full verification 583.923630 s. Configured read/dirty buffers 8 MiB each, not an OS-wide RSS cap. Shared host was simultaneously executing the full regression build/test, and OS caches were not controlled. The highly compressible tail-run encoding is unchanged by the later LZ4 probe correction. Results are for native raw bulk load and point retrieval, not SQL, distributed operations, high-entropy 1B data, or a general database speed ranking. Exact log in benchmarks/comparative/matrix/compressed-1b.log.
+
+မြန်မာ။ Encrypted mode 6 ဖြင့် 64-byte ထပ်နေသော raw record တစ်ဘီလီယံ (တန်ဖိုးစုစုပေါင်း 64 GB) ကို အမှန်တကယ် durability ပါထည့်သိမ်းပြီး ဖိုင် 10.185 GB ထွက်သည်။ 631.81 စက္ကန့်တွင် commit ပြီး၊ ဖိုင်ကို ပြန်ဖွင့်ကာ record တစ်ဘီလီယံလုံးကို byte အလိုက် 583.92 စက္ကန့်အတွင်း တိတိကျကျ စစ်ပြီးအောင်သည်။ 10,000 indexed lookup ၏ P95 5.412 ms ဖြစ်သည်။ Cloud မှာ အခြား regression test များပြေးနေပြီး cache condition တူညီမှု မထိန်းနိုင်သောကြောင့် အခြား workload အတွက် အလားတူရမည်ဟု မဆိုလိုပါ။ SQL, distributed 1B သို့မဟုတ် မချုံ့နိုင်သော 1B payload အတွက် သီးခြားလက်တွေ့စမ်းရန်လိုသည်။
+
+### Durable mixed-write comparison (1M initial records, development)
+30,000 distinct synthetic mutations (10,000 random-distributed existing updates, 10,000 deletes and 10,000 appends), 1,000 triplets per durable transaction, exactly verified all 1M surviving records after reopen. Timings vary with shared workload (the native test ran close to the end of the 1B and regression workloads), so the most actionable result is physical file growth from copy-on-write, not an absolute speed ranking.
+
+| Mode | Before MB | After MB | Growth MB | Mutation seconds | Verified |
+|---|---:|---:|---:|---:|---:|
+| SQLite 3.46.1 | 74.650 | 75.395 | 0.745 | 5.359 | 1M |
+| ATOM raw | 89.412 | 179.864 | 90.452 | 7.307 | 1M |
+| ATOM packed | 68.551 | 156.471 | 87.921 | 7.831 | 1M |
+| ATOM compressed | 9.048 | 73.023 | 63.975 | 27.871 | 1M |
+| ATOM compressed encrypted | 9.141 | 73.741 | 64.600 | 3.609 | 1M |
+
+This reveals a substantial limitation: copy-on-write currently grows the native file during scattered updates even when compression reduces initial size. Safe generation-aware reclamation/compaction of packed and compressed raw pages remains a priority. Do not hide churn growth by reporting only freshly packed snapshots. Native benchmark source `examples/mixed_raw_bench.rs`, SQLite comparator in `benchmarks/comparative/matrix/sqlite_mixed.c`, exact logs alongside. Native exact results were from the pre-probe-correction development build.
+
+မြန်မာ။ Record တစ်သန်းရှိပြီး update/delete/insert တစ်သောင်းစီ ပြုလုပ်၍ ကျန်ရှိသော record တစ်သန်းလုံး ပြန်စစ်ခဲ့သည်။ ATOM compressed encrypted မှာ 9.14 MB မှ 73.74 MB သို့ ကြီးလာပြီး SQLite မှာ 0.75 MB ခန့်သာတိုးသည်။ Native copy-on-write သက်တမ်းကုန် page များကို လုံခြုံစွာ ပြန်အသုံးချခြင်းနှင့် ဖိုင်ချုံ့ပြန်ခြင်းကို အထူးဦးစားပေးရမည်။ အမြန်နှုန်းက shared system workload ကြောင့် မတည်ငြိမ်သဖြင့် အထက်ပါ နံပါတ်များကို အကြွင်းမဲ့ ranking မလုပ်ရ။

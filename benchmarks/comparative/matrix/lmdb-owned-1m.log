@@ -1,0 +1,1 @@
+{"engine":"LMDB","records":1000000,"entropy":0,"data_bytes":83980288,"insert_s":0.945334,"lookup_p50_us":1.182,"lookup_p95_us":3.977,"lookup_p99_us":6.201,"lookup_max_us":8675.656,"verify_s":0.057773,"exact_verified":1000000,"durability":"single durable transaction; default sync; sorted MDB_APPEND; point timing includes owned allocation and full-value copy"}

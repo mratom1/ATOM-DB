@@ -1,0 +1,9 @@
+test_all_returns_nonzero_if_any_engine_failed (__main__.RunnerTests.test_all_returns_nonzero_if_any_engine_failed) ... ok
+test_failing_packed_cannot_be_masked_by_raw (__main__.RunnerTests.test_failing_packed_cannot_be_masked_by_raw) ... ok
+test_valid_pair (__main__.RunnerTests.test_valid_pair) ... ok
+test_wrong_or_missing_count (__main__.RunnerTests.test_wrong_or_missing_count) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 1.647s
+
+OK

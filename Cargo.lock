@@ -35,6 +35,7 @@ dependencies = [
  "chacha20poly1305",
  "crc32c",
  "getrandom 0.2.16",
+ "lz4_flex",
  "rustls",
  "rustls-pemfile",
  "tempfile",
@@ -297,6 +298,12 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "lz4_flex"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd299669dda1653203f6964918007a601ac97198f71d3db01c6037f32f0c15db"
 
 [[package]]
 name = "once_cell"

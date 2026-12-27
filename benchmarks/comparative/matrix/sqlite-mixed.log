@@ -1,0 +1,1 @@
+engine=SQLite-3.46.1 initial_records=1000000 exact_verified=1000000 operations=30000 before_bytes=74649600 after_bytes=75395072 growth_bytes=745472 mutation_s=5.359265 batch_p50_ms=456.225 batch_p95_ms=984.532 exact_verify_s=1.306961

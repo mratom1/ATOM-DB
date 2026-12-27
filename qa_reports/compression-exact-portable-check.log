@@ -1,0 +1,25 @@
+    Checking atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/sql-fast-draft)
+warning: unused import: `BTreeSet`
+ --> src/lib.rs:3:34
+  |
+3 | use std::collections::{BTreeMap, BTreeSet, HashMap};
+  |                                  ^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` on by default
+
+warning: function `encode_page` is never used
+   --> src/lib.rs:365:4
+    |
+365 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` on by default
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:430:4
+    |
+430 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 3 warnings (run `cargo fix --lib -p atomdb` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 12.15s
