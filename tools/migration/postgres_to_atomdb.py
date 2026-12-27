@@ -5,7 +5,7 @@ ATOM DB. Strict mode refuses known schema mismatches; --allow-mapped requires
 explicit acknowledgement of the report and does not change application SQL.
 """
 from __future__ import annotations
-import argparse, datetime as dt, json, math, os, re, tempfile, time
+import argparse, datetime as dt, ipaddress, json, math, os, re, tempfile, time
 from pathlib import Path
 import psycopg
 from psycopg import sql
@@ -30,8 +30,22 @@ def ident(name,used):
     # unsupported cases, rather than interpreting them as arbitrary SQL.
     used.add(name);return name
 def pgtable(t):return sql.Identifier(t['schema'],t['source'])
+def connection_policy(dsn):
+    """Fail closed for remote sources; local sockets/loopback may use local auth."""
+    opts=psycopg.conninfo.conninfo_to_dict(dsn)
+    host=opts.get('host',os.getenv('PGHOST',''))
+    addr=opts.get('hostaddr',os.getenv('PGHOSTADDR',''))
+    service=opts.get('service',os.getenv('PGSERVICE',''))
+    def local(h):
+        if not h or h.startswith('/') or h=='localhost':return True
+        try:return ipaddress.ip_address(h).is_loopback
+        except ValueError:return False
+    remote=bool(service) or any(not local(x) for x in (host+','+addr).split(','))
+    mode=opts.get('sslmode',os.getenv('PGSSLMODE','prefer'))
+    if remote and mode!='verify-full':raise ValueError('remote PostgreSQL source requires sslmode=verify-full')
+    return {'gssencmode':'disable'} if remote else {}
 def connect(dsn):
-    c=psycopg.connect(dsn,autocommit=True)
+    c=psycopg.connect(dsn,autocommit=True,**connection_policy(dsn))
     c.execute('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
     c.execute("SET LOCAL TIME ZONE 'UTC'")
     c.execute("SET LOCAL DateStyle TO 'ISO, YMD'")
@@ -150,11 +164,12 @@ def plan(c,schema='public',*,profile_values=False):
                 parent=byoid.get(ref)
                 # Only immediate single column RESTRICT references to native id.
                 o['reference_oid']=ref;o['reference_columns']=list(refkeys or [])
-                if not (parent and parent is not t and len(keys or [])==1 and len(refkeys or [])==1 and not deferrable and not deferred and valid and up==de=='r' and match=='s'):
+                if not (parent and parent is not t and len(keys or [])==1 and len(refkeys or [])==1 and not deferrable and not deferred and valid and up in ('a','r') and de in ('a','r') and match=='s'):
                     note(o,'foreign-key action, composition, target or deferral unsupported');continue
                 col=cmap[keys[0]]
                 if col['native']!='INTEGER' or col['target']=='id':note(o,'foreign key requires unsigned non-ID child column');continue
                 o['status']='pending_parent_resolution';o['child_num']=keys[0]
+                if 'a' in (up,de):note(o,'nondeferrable NO ACTION mapped to stronger immediate RESTRICT enforcement')
             elif kind=='c':
                 if len(keys or [])!=1 or not valid:note(o,'complex or unvalidated CHECK not recreated');continue
                 col=cmap[keys[0]]
@@ -170,16 +185,34 @@ def plan(c,schema='public',*,profile_values=False):
         ix=c.execute("""SELECT ic.relname,i.indisunique,i.indisprimary,i.indisvalid,i.indpred IS NOT NULL,i.indexprs IS NOT NULL,am.amname,i.indnkeyatts,i.indnatts,
               i.indkey::text,i.indoption::text,i.indnullsnotdistinct,pg_get_indexdef(i.indexrelid),
               EXISTS (SELECT 1 FROM unnest(i.indclass) AS k(op) JOIN pg_opclass opc ON opc.oid=k.op WHERE NOT opc.opcdefault),
-              EXISTS (SELECT 1 FROM unnest(i.indcollation) AS k(co) JOIN pg_collation pc ON pc.oid=k.co WHERE NOT pc.collisdeterministic)
+              EXISTS (SELECT 1 FROM unnest(i.indcollation) AS k(co) JOIN pg_collation pc ON pc.oid=k.co WHERE NOT pc.collisdeterministic),pg_get_expr(i.indpred,i.indrelid)
           FROM pg_index i JOIN pg_class ic ON ic.oid=i.indexrelid JOIN pg_am am ON am.oid=ic.relam
           WHERE i.indrelid=%s ORDER BY i.indisprimary DESC,i.indisunique DESC,ic.relname""",(oid,)).fetchall()
-        for name,unique,primary,valid,partial,expression,method,nkey,nall,nums,flags,nulls,definition,custom_op,nondeterministic in ix:
-            keys=[int(x) for x in nums.split()][:nkey];cols=[cmap.get(x) for x in keys]
+        for name,unique,primary,valid,partial,expression,method,nkey,nall,nums,flags,nulls,definition,custom_op,nondeterministic,predicate in ix:
+            allkeys=[int(x) for x in nums.split()];keys=allkeys[:nkey];cols=[cmap.get(x) for x in keys]
             x={'name':name,'unique':unique,'primary':primary,'method':method,'columns':keys,'definition':definition,'status':'not_recreated','issues':[]}
             t['indexes'].append(x)
             if primary and native_id:x['status']='native_primary';continue
-            if not valid or partial or expression or method!='btree' or nkey!=nall or not 1<=nkey<=8 or nulls or custom_op or nondeterministic or any(not a or a['codec']!='native' or a['native'] not in NUMERIC|{'TEXT','BOOLEAN','JSON'} for a in cols):
+            if not valid or expression or method!='btree' or not 1<=nkey<=8 or nulls or custom_op or nondeterministic or any(not a or a['codec']!='native' or a['native'] not in NUMERIC|{'TEXT','BOOLEAN','JSON'} for a in cols):
                 note(x,'unsupported index predicate, expression, method, INCLUDE, NULL semantics, operator class, collation or type');continue
+            if partial:
+                # Only exact single scalar equality on a non-ID column and
+                # single native INTEGER/UNSIGNED index key; never infer broader predicates.
+                pred=predicate.strip() if predicate else ''
+                while pred.startswith('(') and pred.endswith(')'):pred=pred[1:-1].strip()
+                m=re.fullmatch(r'([a-z_][a-z0-9_]*)\s*=\s*(.+)',pred)
+                predicates={a['source']:a for a in t['columns']}
+                pc=predicates.get(m[1]) if m else predicates.get(pred)
+                val=literal(m[2],pc['native']) if m and pc else ('true' if pc and pc['native']=='BOOLEAN' else None)
+                if not (nkey==nall==1 and cols[0]['native'] in ('INTEGER','UNSIGNED') and cols[0]['target']!='id' and pc and pc['target']!='id' and pc['codec']=='native' and val is not None and val!='NULL'):
+                    note(x,'unsupported partial index predicate; exact scalar equality only');continue
+                x['predicate_sql']=pc['target']+'='+val
+                note(x,'native partial index supports matching equality lookups; source range implication not preserved')
+            if nkey!=nall:
+                inc=[cmap.get(a) for a in allkeys[nkey:]]
+                if not (not partial and unique and nkey==1 and cols[0]['native'] in ('INTEGER','UNSIGNED') and cols[0]['target']!='id' and 1<=len(inc)<=8 and all(a and a['target']!='id' and a['codec']=='native' for a in inc)):
+                    note(x,'unsupported included/covering index shape');continue
+                x['include_columns']=[a['target'] for a in inc]
             if any(int(v)!=0 for v in flags.split()):note(x,'source B-tree direction/NULL ordering differs')
             if nkey>1 or any(a['native'] in ('TEXT','UUID','JSON') for a in cols):note(x,'native equality coverage only; source B-tree order/left-prefix semantics not preserved')
             x['status']='planned';x['target_columns']=[a['target'] for a in cols]
@@ -256,27 +289,29 @@ def migrate(dsn,dest,library,password,*,allow_mapped=False,progress=print,schema
     if not password:raise ValueError('encrypted destination password is required')
     parent=dest.parent.resolve(strict=True);start=time.monotonic();c=connect(dsn)
     try:
-        report=plan(c,schema,profile_values=True)
+        report=plan(c,schema,profile_values=True);timings={'discovery_seconds':time.monotonic()-start}
         if any(t.get('blocked_oversize_row') for t in report['tables']):raise ValueError('source table contains an oversized row; no destination published')
         if report['issues'] and not allow_mapped:raise ValueError('source has unresolved schema semantics; inspect --plan --profile-values or explicitly use --allow-mapped')
         total=0
         with tempfile.TemporaryDirectory(prefix='.atomdb-postgres-',dir=parent) as tmp:
             stage=Path(tmp)/'verified.atomdb'
+            t0=time.monotonic()
             with Database(library,stage,create=True,password=password) as db:
                 for t in report['tables']:
                     db.execute_typed(ddl(t))
                     count=db.bulk_insert_sorted(t['target'],source_rows(c,t),typed=True)
                     t['records']=count;total+=count;progress(f"{t['target']}: {count} imported")
+                timings['import_seconds']=time.monotonic()-t0;t0=time.monotonic()
                 seen=set()
                 for t in report['tables']:
                     unique_shapes=set()
                     for i in t['indexes']:
                         if i['status']!='planned':continue
-                        shape=tuple(i['target_columns'])
+                        shape=(tuple(i['target_columns']),i.get('predicate_sql'),tuple(i.get('include_columns',[])))
                         if shape in unique_shapes:
                             i['status']='covered_by_existing_native_index';continue
                         name=ident('ix_'+i['name'],seen)
-                        try:db.execute_typed('CREATE '+('UNIQUE ' if i['unique'] else '')+'INDEX '+name+' ON '+t['target']+'('+','.join(shape)+')')
+                        try:db.execute_typed('CREATE '+('UNIQUE ' if i['unique'] else '')+'INDEX '+name+' ON '+t['target']+'('+','.join(shape[0])+')'+(' INCLUDE ('+','.join(shape[2])+')' if shape[2] else '')+(' WHERE '+shape[1] if shape[1] else ''))
                         except AtomError:
                             i['status']='native_rejected';report['issues'].append({'object':i['name'],'reason':'native index rejected'})
                             if not allow_mapped:raise
@@ -289,6 +324,7 @@ def migrate(dsn,dest,library,password,*,allow_mapped=False,progress=print,schema
                         constraint['status']='unique_equality_mapped' if mapped else 'not_recreated'
                         if not mapped:report['issues'].append({'object':constraint['name'],'reason':'source uniqueness not recreated'})
                 if db.check()!=(len(report['tables']),total):raise RuntimeError('integrity mismatch')
+            timings['index_and_integrity_seconds']=time.monotonic()-t0;t0=time.monotonic()
             with Database(library,stage,password=password) as db:
                 for t in report['tables']:
                     it=source_rows(c,t);n=[0]
@@ -300,13 +336,15 @@ def migrate(dsn,dest,library,password,*,allow_mapped=False,progress=print,schema
                     if next(it,None) is not None or n[0]!=t['records']:raise RuntimeError('reopened count mismatch')
                     progress(f"{t['target']}: {n[0]} exact reopened")
                 if db.check()!=(len(report['tables']),total):raise RuntimeError('reopened integrity mismatch')
+            timings['reopen_exact_verification_seconds']=time.monotonic()-t0;t0=time.monotonic()
             with stage.open('r+b') as f:os.fsync(f.fileno())
             os.link(stage,dest)
             if os.name=='posix':
                 fd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY)
                 try:os.fsync(fd)
                 finally:os.close(fd)
-        report.update(records=total,bytes=dest.stat().st_size,seconds=time.monotonic()-start,exact_rows_verified=True,schema_compatible_subset=not report['issues'])
+        timings['publication_seconds']=time.monotonic()-t0
+        report.update(records=total,bytes=dest.stat().st_size,seconds=time.monotonic()-start,timings=timings,exact_rows_verified=True,schema_compatible_subset=not report['issues'])
         return report
     finally:c.close()
 def main():

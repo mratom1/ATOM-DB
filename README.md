@@ -82,3 +82,8 @@ ATOM DB သည် Rust ဖြင့် ကိုယ်ပိုင်တည်�
 - Distributed mode သည် သူတို့ကိုယ်ပိုင် node များကြား data များ ခွဲသိမ်း/အတည်ပြုခြင်း ဖြစ်သည်။ ATOM DB ပိုင်ရှင်၏ server ကို မဖြစ်မနေ ဖြတ်သန်းခြင်း၊ user data ကို ပိုင်ရှင်ဆီ ပို့ခြင်း မလိုအပ်ပါ။
 
 လက်ရှိသည် မထုတ်ရသေးသော development build ဖြစ်သည်။ [လုပ်ဆောင်မှု အခြေအနေ](IMPLEMENTATION_STATUS.md) နှင့် test မှတ်တမ်းများကို ကြည့်ပါ။
+
+
+Database migration uses one auto-detect entry point for SQLite files and PostgreSQL/MySQL/MariaDB/MongoDB connection strings. See [Migration guide](MIGRATION_GUIDE.md) for supported native mappings, explicit compatibility reports, encrypted no-clobber verification and connector requirements. Source database engines are never used as ATOM DB storage.
+
+မြန်မာ။ SQLite၊ PostgreSQL၊ MySQL/MariaDB နှင့် MongoDB မှ data ပြောင်းရွှေ့ရန် common auto detect migration tool ပါရှိသည်။ မကိုက်ညီသည့် SQL/index/constraint semantics များကို report ဖြင့် ဖော်ပြပေးသည်။

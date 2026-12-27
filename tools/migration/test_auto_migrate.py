@@ -13,9 +13,9 @@ class AutoMigrate(unittest.TestCase):
             original=src.read_bytes();r=migrate(src,None,dest,os.getenv('ATOMDB_NATIVE_LIBRARY'),b'fixture',progress=lambda _:None)
             self.assertEqual(r['records'],1);self.assertEqual(src.read_bytes(),original)
             with Database(None,dest,password=b'fixture') as db:self.assertEqual(db.get('t',1),(Unsigned(1),'မြန်မာ'))
-    def test_detect_unimplemented_without_connect(self):
+    def test_detect_connection_schemes_without_connect(self):
         for dsn,kind in [('mysql://not-real/db','mysql'),('mongodb+srv://not-real/db','mongodb')]:
-            self.assertEqual(detect(source_dsn=dsn),kind);self.assertEqual(inspect(source_dsn=dsn)['mode'],'unsupported')
+            self.assertEqual(detect(source_dsn=dsn),kind)
         self.assertEqual(detect(source_dsn='postgresql://not-real/db'),'postgresql')
     def test_reject_unknown_file(self):
         with tempfile.TemporaryDirectory() as d:

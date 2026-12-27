@@ -1,0 +1,85 @@
+name: ATOM DB MySQL MariaDB MongoDB migration
+on:
+  push:
+    paths:
+      - 'tools/migration/**'
+      - 'sdk/python/**'
+      - 'src/**'
+      - 'Cargo.*'
+      - '.github/workflows/cross-db-migration-validation.yml'
+  pull_request:
+    paths:
+      - 'tools/migration/**'
+      - 'sdk/python/**'
+      - 'src/**'
+      - 'Cargo.*'
+      - '.github/workflows/cross-db-migration-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'PyMySQL==1.1.2' 'PyMongo==4.16.0' 'cryptography==50.0.0'
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo +1.90.0 build --release --locked --lib
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
+      - name: Test real disposable MariaDB and MySQL
+        env:
+          ATOMDB_NATIVE_LIBRARY: ${{ github.workspace }}/target/release/libatomdb.so
+        run: |
+          set -euo pipefail
+          for image in mariadb:11.8 mysql:8.4; do
+            docker run --rm -d --name atomdb-mysql-fixture -p 127.0.0.1:3306:3306 \
+              -e MYSQL_ROOT_PASSWORD=fixture-only -e MYSQL_ROOT_HOST=% -e MYSQL_DATABASE=migration_fixture \
+              -e MARIADB_ROOT_PASSWORD=fixture-only -e MARIADB_ROOT_HOST=% -e MARIADB_DATABASE=migration_fixture "$image"
+            ready=0
+            for i in $(seq 1 90); do
+              if docker exec atomdb-mysql-fixture sh -c 'if command -v mariadb-admin >/dev/null; then mariadb-admin ping -h127.0.0.1 -uroot -pfixture-only --silent; else mysqladmin ping -h127.0.0.1 -uroot -pfixture-only --silent; fi' >/dev/null 2>&1; then ready=1; break; fi
+              sleep 2
+            done
+            [ "$ready" = 1 ]
+            export ATOMDB_MYSQL_TEST_DSN='mysql://root:fixture-only@127.0.0.1:3306/migration_fixture?local_plaintext=1'
+            python -c 'import os,pymysql; from urllib.parse import urlsplit; u=urlsplit(os.environ["ATOMDB_MYSQL_TEST_DSN"]); c=pymysql.connect(host=u.hostname,user=u.username,password=u.password,database=u.path[1:]); cur=c.cursor();cur.execute("SELECT VERSION()");print("Actual source:",cur.fetchone()[0]);c.close()'
+            python tools/migration/test_mysql_migration.py -v
+            docker stop atomdb-mysql-fixture
+          done
+      - name: Test real disposable MongoDB replica-set snapshot
+        env:
+          ATOMDB_NATIVE_LIBRARY: ${{ github.workspace }}/target/release/libatomdb.so
+          ATOMDB_MONGODB_TEST_DSN: mongodb://127.0.0.1:27017/migration_fixture?tls=false&directConnection=true
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name atomdb-mongo-fixture -p 127.0.0.1:27017:27017 mongo:7.0 --replSet atomqa --bind_ip_all
+          ready=0
+          for i in $(seq 1 60); do
+            if docker exec atomdb-mongo-fixture mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' >/dev/null 2>&1; then ready=1; break; fi
+            sleep 2
+          done
+          [ "$ready" = 1 ]
+          docker exec atomdb-mongo-fixture mongosh --quiet --eval 'rs.initiate({_id:"atomqa",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          ready=0
+          for i in $(seq 1 60); do
+            if docker exec atomdb-mongo-fixture mongosh --quiet --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then ready=1; break; fi
+            sleep 2
+          done
+          [ "$ready" = 1 ]
+          docker exec atomdb-mongo-fixture mongosh --quiet --eval 'db.version()'
+          python tools/migration/test_mongodb_migration.py -v
+          docker stop atomdb-mongo-fixture
+      - name: Verify unified source dispatcher
+        env:
+          ATOMDB_NATIVE_LIBRARY: ${{ github.workspace }}/target/release/libatomdb.so
+        run: python tools/migration/test_auto_migrate.py -v
+      - name: Clean isolated fixtures
+        if: always()
+        run: |
+          docker rm -f atomdb-mysql-fixture atomdb-mongo-fixture 2>/dev/null || true

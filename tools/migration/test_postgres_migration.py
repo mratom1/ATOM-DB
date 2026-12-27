@@ -3,8 +3,14 @@ import os, tempfile, unittest, uuid, decimal
 from pathlib import Path
 import psycopg
 from psycopg import sql
-from postgres_to_atomdb import connect,plan,migrate,Database,Unsigned,DateDays,TimeMicros,TimestampMicros,JsonText,AtomError
+from postgres_to_atomdb import connection_policy,connect,plan,migrate,Database,Unsigned,DateDays,TimeMicros,TimestampMicros,JsonText,AtomError
 DSN=os.environ.get('ATOMDB_POSTGRES_TEST_DSN')
+class ConnectionPolicy(unittest.TestCase):
+    def test_remote_tls_required(self):
+        with self.assertRaises(ValueError):connection_policy('postgresql://user@example.invalid/db?sslmode=prefer')
+        with self.assertRaises(ValueError):connection_policy('postgresql://user@example.invalid/db?sslmode=require')
+        self.assertEqual(connection_policy('postgresql://user@example.invalid/db?sslmode=verify-full'),{'gssencmode':'disable'})
+        self.assertEqual(connection_policy('postgresql://user@127.0.0.1/db?sslmode=disable'),{})
 @unittest.skipUnless(DSN,'set DSN for a disposable PostgreSQL 15+ test database')
 class Migration(unittest.TestCase):
     def setUp(self):
@@ -65,6 +71,23 @@ class Migration(unittest.TestCase):
             with self.assertRaises(AtomError):db.execute("INSERT INTO documents VALUES(3,'a','room','{}',1)")
             with self.assertRaises(AtomError):db.execute("INSERT INTO documents VALUES(3,'c','room','{}',-1)")
             self.assertEqual(db.check(),(1,2))
+    def test_partial_covering_and_default_fk_discovery(self):
+        self.conn.execute('CREATE TABLE parent(id bigint PRIMARY KEY, label text)')
+        self.conn.execute('CREATE TABLE t(id bigint PRIMARY KEY, parent_id bigint REFERENCES parent(id), n bigint NOT NULL, active boolean, label text)')
+        self.conn.execute('CREATE UNIQUE INDEX ix_cover ON t(n) INCLUDE(label)')
+        self.conn.execute('CREATE INDEX ix_part ON t(parent_id) WHERE active=true')
+        self.conn.execute("INSERT INTO parent VALUES(1,'p')")
+        self.conn.execute("INSERT INTO t VALUES(1,1,7,true,'yes'),(2,1,8,false,'no')")
+        r=self.detect(); t=next(t for t in r['tables'] if t['source']=='t')
+        self.assertEqual(next(i['predicate_sql'] for i in t['indexes'] if i['name']=='ix_part'),'active=true')
+        self.assertEqual(next(i['include_columns'] for i in t['indexes'] if i['name']=='ix_cover'),['label'])
+        self.assertIn('NO ACTION mapped',str(r['issues']))
+        result=self.run_migrate(True);t=next(t for t in result['tables'] if t['source']=='t')
+        self.assertEqual({i['status'] for i in t['indexes']},{'created','native_primary'})
+        with Database(self.library,self.dest,password=self.pw) as db:
+            self.assertEqual(db.query('SELECT id FROM t WHERE parent_id=1 AND active=true'),[(Unsigned(1),)])
+            self.assertEqual(db.query('SELECT label FROM t WHERE n=7'),[('yes',)])
+            with self.assertRaises(AtomError):db.execute('DELETE FROM parent WHERE id=1')
     def test_source_negative_pk_and_nonfinite_failure(self):
         self.conn.execute('CREATE TABLE neg(id bigint PRIMARY KEY, amount double precision)')
         self.conn.execute("INSERT INTO neg VALUES(-5,'Infinity')")

@@ -1,0 +1,61 @@
+Native core 67b40fba049ac2b219e7bce96050bc3d09264e4e; Linux x86_64. Synthetic fixtures only.
+
+PostgreSQL 17.12, psycopg binary 3.3.11:
+test_remote_tls_required (__main__.ConnectionPolicy.test_remote_tls_required) ... ok
+test_destination_no_clobber (__main__.Migration.test_destination_no_clobber) ... ok
+test_detect_projection_view_and_special_indexes (__main__.Migration.test_detect_projection_view_and_special_indexes) ... ok
+test_native_typed_stream (__main__.Migration.test_native_typed_stream) ... ok
+test_oversized_source_preflight_refuses_publication (__main__.Migration.test_oversized_source_preflight_refuses_publication) ... ok
+test_partial_covering_and_default_fk_discovery (__main__.Migration.test_partial_covering_and_default_fk_discovery) ... ok
+test_read_only_strict_fk_default_check (__main__.Migration.test_read_only_strict_fk_default_check) ... ok
+test_source_negative_pk_and_nonfinite_failure (__main__.Migration.test_source_negative_pk_and_nonfinite_failure) ... ok
+test_typed_bulk_rollback (__main__.Migration.test_typed_bulk_rollback) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 25.496s
+
+OK
+test_detect_connection_schemes_without_connect (__main__.AutoMigrate.test_detect_connection_schemes_without_connect) ... ok
+test_detect_header_and_native_strict (__main__.AutoMigrate.test_detect_header_and_native_strict) ... ok
+test_reject_unknown_file (__main__.AutoMigrate.test_reject_unknown_file) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 4.123s
+
+OK
+
+MariaDB 11.8.9, PyMySQL 1.1.2:
+test_destination_no_clobber_and_snapshot (__main__.Migration.test_destination_no_clobber_and_snapshot) ... ok
+test_detect_projection_and_special_indexes (__main__.Migration.test_detect_projection_and_special_indexes) ... ok
+test_nontransactional_engine_no_publication (__main__.Migration.test_nontransactional_engine_no_publication) ... ok
+test_oversize_hard_failure (__main__.Migration.test_oversize_hard_failure) ... ok
+test_strict_fk_default_check_and_readonly (__main__.Migration.test_strict_fk_default_check_and_readonly) ... ok
+test_tls_no_downgrade (__main__.Migration.test_tls_no_downgrade) ... ok
+test_typed_exact_stream (__main__.Migration.test_typed_exact_stream) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 24.647s
+
+OK
+Unified CLI 1000 records exact, 169536 bytes, 0.960 s. Oracle MySQL 8 runtime not locally exercised.
+
+MongoDB native migration QA, Linux x86_64, MongoDB 7.0.50 official package (SHA-256 verified), PyMongo 4.16.0.
+Real replica-set integration final suite: 6 passed / 0 failed (41.844 s).
+- Native exact raw BSON head/tail and ID lookup.
+- Distinct BSON type representations, malformed framing refusal.
+- Verified TLS policy; explicit loopback only.
+- Catalog/index/validator/view detection, exact reopened rows, source unchanged, capped refusal and no overwrite.
+- External writer mutation during source snapshot: two original records retained while source advanced to three.
+- Unsupported physical collection blocks publication.
+Unified CLI --plan and --allow-mapped actual migration: 3 documents, 1 overflow, native 2 tables/4 rows, 8,569,752 bytes; every raw BSON byte matched after reopen.
+Separate actual TLS fixture: migrated verified-CA TLS source, exact BSON native row; untrusted certificate refused.
+MongoDB 8.0.40 official package could not start: tcmalloc requires unavailable sysfs CPU metadata. MongoDB 7.0.50 server tested with Unix sockets disabled; fixture only.
+No real user database accessed. Source connector is replica-set-only, lossless BSON mapped migration, not native MongoDB query/validator/secondary-index equivalence.
+Fixture server shut down; generated data, passwords and ephemeral TLS keys removed.
+
+PostgreSQL synthetic 100000 typed rows: exact reopened, 19538424 bytes.
+{"records": 100000, "bytes": 19538424, "seconds": 53.54005739200011, "timings": {"discovery_seconds": 0.39755358999991586, "import_seconds": 23.79349313700004, "index_and_integrity_seconds": 3.0678267079997568, "reopen_exact_verification_seconds": 26.27406657199981, "publication_seconds": 0.006508425999982137}, "exact_rows_verified": true}
+{"records": 100000, "bytes": 19538424, "seconds": 67.89439690600011, "timings": {"discovery_seconds": 0.34560086000010415, "import_seconds": 40.028570101999776, "index_and_integrity_seconds": 12.124549782000031, "reopen_exact_verification_seconds": 15.276827599000171, "publication_seconds": 0.11715333700021802}, "exact_rows_verified": true}
+
+Portable MySQL TLS capability check rerun on real MariaDB 11.8.9 after test change: 7 passed / 0 failed (12.453s).
+Windows package CI actual Rust tests/build passed; ZIP packaging failed on pre-1980 dependency timestamps. New strict_timestamps=False ZIP regression checked exact content and clamped date; Windows artifact revalidation pending.
