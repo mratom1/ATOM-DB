@@ -1123,8 +1123,15 @@ impl RelTx<'_> {
         rows: impl IntoIterator<Item = Result<Row>>,
     ) -> Result<u64> {
         if self.is_indexed(name)?{
-            let result=(||{let mut n=0u64;for row in rows{self.insert(name,row?)?;n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;}Ok(n)})();
-            return self.fail(result);
+            let result=(||{
+                let mut t=self.find(name)?;let mut n=0u64;
+                for row in rows{
+                    let row=row?;let id=row.id;let old=self.read_batch_row(&t,id)?;
+                    self.indexed_change_resolved(&mut t,id,Some(row),old,Change::Insert)?;
+                    n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
+                }
+                if n>0{self.save_table(&t)?;}Ok(n)
+            })();return self.fail(result);
         }
         self.with_table(name, |tx, schema,cat| {
             let targets=foreign_keys::targets(tx.db,cat,schema)?;
@@ -1136,6 +1143,40 @@ impl RelTx<'_> {
                 n = n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
             }
             Ok(n)
+        })
+    }
+    /// Same-table SQL INSERT statements streamed as row items and explicit
+    /// statement boundaries. Counts are provisional until outer commit.
+    pub(crate) fn insert_many_events(
+        &mut self,name:&str,items:impl IntoIterator<Item=Result<Option<Row>>>,
+        mut affected:impl FnMut(u64)->Result<()>,
+    )->Result<()>{
+        if self.is_indexed(name)?{
+            let result=(||{
+                let mut t=self.find(name)?;let mut n=0u64;let mut changed=false;
+                for item in items{
+                    if let Some(row)=item?{
+                        let id=row.id;let old=self.read_batch_row(&t,id)?;
+                        self.indexed_change_resolved(&mut t,id,Some(row),old,Change::Insert)?;
+                        changed=true;n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
+                    }else{affected(n)?;n=0;}
+                }
+                if n!=0{return Err(Error::Invalid("missing INSERT statement boundary"));}
+                if changed{self.save_table(&t)?;}Ok(())
+            })();return self.fail(result);
+        }
+        self.with_table(name,|tx,t,cat|{
+            let targets=foreign_keys::targets(tx.db,cat,t)?;
+            let mut memo=foreign_keys::ReferenceMemo::new();let mut n=0u64;
+            for item in items{
+                if let Some(row)=item?{
+                    let bytes=encode_checked_row(t,&row.values)?;
+                    memo.enforce(tx.db,&targets,&row.values)?;
+                    tx.insert(row.id,&bytes)?;t.observe_insert_id(row.id);
+                    n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
+                }else{affected(n)?;n=0;}
+            }
+            if n!=0{return Err(Error::Invalid("missing INSERT statement boundary"));}Ok(())
         })
     }
     /// Stream newly generated IDs into an empty, nonindexed row tree.
@@ -1280,6 +1321,44 @@ impl RelTx<'_> {
         foreign_keys::restrict(self.tx.db,m,t.id,id)?;
         if t.indexes.is_empty(){self.with_table(name,|tx,_,_|tx.delete(id))}
         else{self.indexed_change(name,id,None,Change::Delete)}})();self.fail(result)
+    }
+    /// Sequential point deletes from the same table in one transaction.
+    /// Each ID emits an affected count (including repeated/missing IDs).
+    /// Other table roots are immutable during the run, and self-FKs are prohibited.
+    pub(crate) fn delete_many_mapped(
+        &mut self,name:&str,ids:impl IntoIterator<Item=Result<u64>>,
+        mut affected:impl FnMut(bool)->Result<()>,
+    )->Result<()>{
+        self.ensure()?;
+        let result=(||{
+            let mut t=self.find(name)?;
+            if !t.indexes.is_empty(){
+                let mut changed=false;
+                for id in ids{
+                    let id=id?;let old=self.read_batch_row(&t,id)?;
+                    if old.is_none(){affected(false)?;continue;}
+                    foreign_keys::restrict(self.tx.db,self.tx.m,t.id,id)?;
+                    self.indexed_change_resolved(&mut t,id,None,old,Change::Delete)?;
+                    changed=true;affected(true)?;
+                }
+                if changed{self.save_table(&t)?;}return Ok(());
+            }
+            let cat=self.tx.m;self.tx.m=table_meta(cat,&t);
+            let changed=self.tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{
+                let mut changed=false;
+                for id in ids{
+                    let id=id?;
+                    if tx.get(id)?.is_none(){affected(false)?;continue;}
+                    foreign_keys::restrict(tx.db,cat,t.id,id)?;
+                    if !tx.delete(id)?{return Err(Error::Corrupt("table delete missing"));}
+                    changed=true;affected(true)?;
+                }
+                tx.flush_staged()?;Ok(changed)
+            })?;
+            t.root=self.tx.m.root;t.rows=self.tx.m.count;
+            self.tx.m=Meta{pages:self.tx.m.pages,..cat};
+            if changed{self.save_table(&t)?;}Ok(())
+        })();self.fail(result)
     }
     pub fn get(&mut self, name: &str, id: u64) -> Result<Option<Row>> {
         let t = self.find(name)?;

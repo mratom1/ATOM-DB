@@ -1,0 +1,1 @@
+{"dataset": "moma", "mode": "old", "rows": 176922, "exact_changed_rows": 1000, "delete_seconds": 1.956134923000036, "insert_seconds": 3.182696301000078, "before_bytes": 26532400, "after_bytes": 111804312, "growth_bytes": 85271912, "source_unchanged": true, "reopened_integrity": true}

@@ -1047,35 +1047,9 @@ fn execute(
             tx.create_table_with_options(&n,s,constraints,refs,auto_increment)?;
             out(Event::Affected(0))
         }
-        Stmt::Insert(n, names, rows) => {
-            let t=tx.table(&n)?;
-            let schema=&t.schema;
-            let positions=if let Some(names)=names{
-                let mut seen=std::collections::BTreeSet::new();let mut pos=Vec::with_capacity(names.len());
-                for name in names{
-                    let i=if name=="id"{0}else{schema.column_index(&name)?+1};
-                    if !seen.insert(i){return Err(Error::Invalid("duplicate INSERT column"));}pos.push(i);
-                }
-                if !seen.contains(&0)&&t.auto_high_water.is_none(){return Err(Error::Invalid("INSERT requires explicit primary ID"));}
-                pos
-            }else{(0..schema.columns.len()+1).collect()};
-            let mut high=t.auto_high_water;
-            let iter=rows.into_iter().map(|r|{
-                control.charge()?;
-                if r.len()!=positions.len(){return Err(Error::Invalid("INSERT value/column count mismatch"));}
-                let mut values=vec![None;schema.columns.len()];let mut id=None;
-                for (literal,pos) in r.iter().zip(&positions){
-                    if *pos==0{if !matches!(literal,Literal::Default){id=Some(literal.id()?);}}
-                    else if !matches!(literal,Literal::Default){values[*pos-1]=Some(literal.typed(schema.columns[*pos-1].data_type)?);}
-                }
-                let values=t.materialize_values(values)?;
-                let id=match id{
-                    Some(id)=>id,
-                    None=>high.ok_or(Error::Invalid("INSERT requires explicit primary ID"))?.checked_add(1).ok_or(Error::Invalid("auto ID exhausted"))?,
-                };
-                if let Some(h)=high.as_mut(){*h=(*h).max(id);}
-                Ok(Row{id,values})
-            });
+        Stmt::Insert(n,names,rows)=>{
+            let t=tx.table(&n)?;let positions=insert_positions(&t,names)?;let mut high=t.auto_high_water;
+            let iter=rows.into_iter().map(|r|{control.charge()?;materialize_insert_row(&t,&positions,r,&mut high)});
             let n=tx.insert_many(&n,iter)?;out(Event::Affected(n))
         }
         Stmt::Update(n, assign, id) => {
@@ -1233,6 +1207,83 @@ fn execute_update_run(
         execute(tx,Stmt::Update(table,assign,id),control,out)
     }
 }
+fn insert_positions(t:&crate::relational::TableInfo,names:Option<Vec<String>>)->Result<Vec<usize>>{
+    let schema=&t.schema;
+    if let Some(names)=names{
+        let mut seen=std::collections::BTreeSet::new();let mut pos=Vec::with_capacity(names.len());
+        for name in names{
+            let i=if name=="id"{0}else{schema.column_index(&name)?+1};
+            if !seen.insert(i){return Err(Error::Invalid("duplicate INSERT column"));}pos.push(i);
+        }
+        if !seen.contains(&0)&&t.auto_high_water.is_none(){return Err(Error::Invalid("INSERT requires explicit primary ID"));}
+        Ok(pos)
+    }else{Ok((0..schema.columns.len()+1).collect())}
+}
+fn materialize_insert_row(t:&crate::relational::TableInfo,positions:&[usize],r:Vec<Literal>,high:&mut Option<u64>)->Result<Row>{
+    let schema=&t.schema;
+    if r.len()!=positions.len(){return Err(Error::Invalid("INSERT value/column count mismatch"));}
+    let mut values=vec![None;schema.columns.len()];let mut id=None;
+    for(literal,pos)in r.iter().zip(positions){
+        if *pos==0{if !matches!(literal,Literal::Default){id=Some(literal.id()?);}}
+        else if !matches!(literal,Literal::Default){values[*pos-1]=Some(literal.typed(schema.columns[*pos-1].data_type)?);}
+    }
+    let values=t.materialize_values(values)?;
+    let id=match id{Some(id)=>id,None=>high.ok_or(Error::Invalid("INSERT requires explicit primary ID"))?.checked_add(1).ok_or(Error::Invalid("auto ID exhausted"))?};
+    if let Some(h)=high.as_mut(){*h=(*h).max(id);}Ok(Row{id,values})
+}
+/// Stream adjacent INSERTs, even with different column lists and row counts,
+/// retaining the private ID high-water mark and each statement's affected event.
+fn execute_insert_run(
+    tx:&mut RelTx<'_>,first:Stmt,
+    rest:&mut std::iter::Peekable<std::vec::IntoIter<Stmt>>,
+    control:&mut QueryControl,out:&mut dyn FnMut(Event)->Result<()>,remote:bool,
+)->Result<()>{
+    control.check()?;
+    let Stmt::Insert(table,names,rows)=first else{unreachable!()};
+    if !matches!(rest.peek(),Some(Stmt::Insert(next,_,_)) if next==&table){
+        if remote{control.charge()?;}return execute(tx,Stmt::Insert(table,names,rows),control,out);
+    }
+    if remote{control.charge()?;}
+    let t=tx.table(&table)?;let mut high=t.auto_high_water;
+    let mut active=Some((insert_positions(&t,names)?,rows.into_iter()));
+    let items=std::iter::from_fn(||loop{
+        if let Some((positions,rows))=active.as_mut(){
+            if let Some(r)=rows.next(){
+                return Some((||{control.charge()?;materialize_insert_row(&t,positions,r,&mut high).map(Some)})());
+            }
+            active=None;return Some(Ok(None));
+        }
+        if !matches!(rest.peek(),Some(Stmt::Insert(next,_,_)) if next==&table){return None;}
+        let Some(Stmt::Insert(_,names,rows))=rest.next()else{unreachable!()};
+        let prepared=(||{control.check()?;if remote{control.charge()?;}
+            Ok::<_,Error>((insert_positions(&t,names)?,rows.into_iter()))
+        })();
+        match prepared{Ok(next)=>active=Some(next),Err(e)=>return Some(Err(e))}
+    });
+    tx.insert_many_events(&table,items,|count|out(Event::Affected(count)))?;
+    control.check()
+}
+/// Coalesce adjacent point DELETE statements without crossing statement,
+/// savepoint, table or query boundaries; preserve original work/affected events.
+fn execute_delete_run(
+    tx:&mut RelTx<'_>,first:Stmt,
+    rest:&mut std::iter::Peekable<std::vec::IntoIter<Stmt>>,
+    control:&mut QueryControl,out:&mut dyn FnMut(Event)->Result<()>,remote:bool,
+)->Result<()>{
+    control.check()?;
+    let Stmt::Delete(table,id)=first else{unreachable!()};
+    if matches!(rest.peek(),Some(Stmt::Delete(next,_)) if next==&table){
+        if remote{control.charge()?;}control.charge()?;
+        let grouped=std::iter::once(Ok(id)).chain(std::iter::from_fn(||{
+            if !matches!(rest.peek(),Some(Stmt::Delete(next,_)) if next==&table){return None;}
+            match rest.next(){Some(Stmt::Delete(_,id))=>Some(id),_=>unreachable!()}
+        }).map(|id|{if remote{control.charge()?;}control.charge()?;Ok(id)}));
+        tx.delete_many_mapped(&table,grouped,|removed|out(Event::Affected(u64::from(removed))))?;
+        control.check()
+    }else{
+        if remote{control.charge()?;}execute(tx,Stmt::Delete(table,id),control,out)
+    }
+}
 pub fn execute_script(
     db: &mut RelDb,
     sql: &str,
@@ -1293,6 +1344,8 @@ pub fn execute_script_controlled(
             Stmt::RollbackTo(name)=>tx.rollback_to_savepoint(&name)?,
             Stmt::ReleaseSavepoint(name)=>tx.release_savepoint(&name)?,
             update@Stmt::Update(..)=>execute_update_run(&mut tx,update,&mut stmts,control,&mut out,false)?,
+            delete@Stmt::Delete(..)=>execute_delete_run(&mut tx,delete,&mut stmts,control,&mut out,false)?,
+            insert@Stmt::Insert(..)=>execute_insert_run(&mut tx,insert,&mut stmts,control,&mut out,false)?,
             other=>execute(&mut tx,other,control,&mut out)?,
         }
         control.check()?;
@@ -1519,6 +1572,8 @@ pub(crate) fn execute_remote_batch(
     while let Some(stmt)=stmts.next(){
         match stmt{
             update@Stmt::Update(..)=>execute_update_run(&mut tx,update,&mut stmts,control,&mut out,true)?,
+            delete@Stmt::Delete(..)=>execute_delete_run(&mut tx,delete,&mut stmts,control,&mut out,true)?,
+            insert@Stmt::Insert(..)=>execute_insert_run(&mut tx,insert,&mut stmts,control,&mut out,true)?,
             other=>{control.charge()?;execute(&mut tx,other,control,&mut out)?;}
         }
     }

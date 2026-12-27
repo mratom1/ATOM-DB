@@ -1,0 +1,1 @@
+{"dataset": "nyc", "mode": "new", "rows": 3475226, "exact_changed_rows": 1000, "delete_seconds": 1.6122582560000183, "insert_seconds": 2.166982616000041, "before_bytes": 513500904, "after_bytes": 638838248, "growth_bytes": 125337344, "source_unchanged": true, "reopened_integrity": true}

@@ -1,0 +1,1 @@
+{"dataset": "lahman", "mode": "sqlite", "rows": 112184, "exact_changed_rows": 1000, "delete_seconds": 0.1053356720000238, "insert_seconds": 0.07176823600002535, "before_bytes": 6586368, "after_bytes": 6610944, "growth_bytes": 24576, "source_unchanged": true, "reopened_integrity": true}

@@ -232,3 +232,46 @@ fn indexed_update_run_shared_snapshot_keeps_previous_indexed_rows(){
  assert_eq!(old.get("t",1).unwrap().unwrap().values,vec![Value::Unsigned(1),Value::Text("old".into())]);
  assert_eq!(shared.get("t",1).unwrap().unwrap().values,vec![Value::Unsigned(3),Value::Text("new".into())]);assert_eq!(shared.check().unwrap(),(1,2));
 }
+
+#[test]
+fn indexed_insert_delete_runs_auto_defaults_fk_and_boundaries(){
+ let d=tempfile::tempdir().unwrap();let p=d.path().join("dml");let mut db=RelDb::create_encrypted(&p,4096,b"fixture",None).unwrap();
+ script(&mut db,"CREATE TABLE p(id UNSIGNED PRIMARY KEY,v TEXT); INSERT INTO p VALUES(1,'one'),(2,'two'); CREATE TABLE t(id UNSIGNED PRIMARY KEY AUTOINCREMENT,v TEXT NOT NULL,n INTEGER DEFAULT 7,pid UNSIGNED REFERENCES p(id)); CREATE UNIQUE INDEX iu ON t(v); CREATE INDEX inum ON t(n); CREATE FULLTEXT INDEX ft ON t(v); CREATE TABLE c(id UNSIGNED PRIMARY KEY,child UNSIGNED REFERENCES t(id));");
+ let mut affected=Vec::new();
+ sql::execute_script(&mut db,"INSERT INTO t(v,pid) VALUES('a',1),('b',2); INSERT INTO t(id,v,n,pid) VALUES(100,'c',8,1),(DEFAULT,'d',DEFAULT,2); INSERT INTO t(v,pid) VALUES('e',1);",|e|{if let Event::Affected(n)=e{affected.push(n);}Ok(())}).unwrap();
+ assert_eq!(affected,vec![2,2,1]);assert_eq!(db.get("t",101).unwrap().unwrap().values[1],Value::Integer(7));
+ assert!(db.get("t",102).unwrap().is_some());
+ script(&mut db,"INSERT INTO c VALUES(1,100)");
+ let generation=db.stats().unwrap().generation;
+ for bad in ["INSERT INTO t(v,pid) VALUES('f',1); INSERT INTO t(v,pid) VALUES('a',1)", "INSERT INTO t(v,pid) VALUES('f',1); INSERT INTO t(v,pid) VALUES('g',99)", "DELETE FROM t WHERE id=1; DELETE FROM t WHERE id=100"] {
+  assert!(sql::execute_script(&mut db,bad,|_|Ok(())).is_err());assert_eq!(db.stats().unwrap().generation,generation);
+ }
+ let mut tx=db.transaction().unwrap();
+ assert!(tx.insert_many("t",[Ok(Row{id:103,values:vec![Value::Text("f".into()),Value::Integer(7),Value::Unsigned(1)]}),Err(Error::Invalid("iterator failed"))]).is_err());assert!(tx.commit().is_err());
+ assert!(db.get("t",103).unwrap().is_none());
+ let mut events=Vec::new();
+ sql::execute_script(&mut db,"BEGIN; SAVEPOINT s; DELETE FROM t WHERE id=1; DELETE FROM t WHERE id=1; DELETE FROM t WHERE id=999; ROLLBACK TO s; DELETE FROM t WHERE id=2; DELETE FROM t WHERE id=102; INSERT INTO t(v,pid) VALUES('f',1); INSERT INTO t(v,pid) VALUES('g',1); COMMIT",|e|{if let Event::Affected(n)=e{events.push(n);}Ok(())}).unwrap();
+ assert_eq!(events,vec![1,0,0,1,1,1,1]);assert!(db.get("t",1).unwrap().is_some());assert!(db.get("t",2).unwrap().is_none());assert!(db.get("t",102).unwrap().is_none());assert!(db.get("t",103).unwrap().is_some());assert!(db.get("t",104).unwrap().is_some());assert_eq!(db.check().unwrap(),(3,8));
+ drop(db);let mut db=RelDb::open_encrypted(p,b"fixture",None).unwrap();assert_eq!(db.check().unwrap(),(3,8));
+}
+
+#[test]
+fn insert_delete_runs_callback_budget_and_unindexed_noop(){
+ let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("dml"),4096).unwrap();
+ script(&mut db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,v INTEGER); INSERT INTO t VALUES(1,1),(2,2);");
+ for indexed in [false,true]{
+  if indexed{script(&mut db,"CREATE INDEX ix ON t(v)");}
+  let generation=db.stats().unwrap().generation;
+  let mut events=Vec::new();
+  sql::execute_script(&mut db,"DELETE FROM t WHERE id=99; DELETE FROM t WHERE id=999",|e|{if let Event::Affected(n)=e{events.push(n);}Ok(())}).unwrap();
+  assert_eq!(events,vec![0,0]);assert_eq!(db.stats().unwrap().generation,generation);
+  for q in ["INSERT INTO t VALUES(3,3); INSERT INTO t VALUES(4,4)","DELETE FROM t WHERE id=1; DELETE FROM t WHERE id=2"]{
+   let mut ctl=QueryControl::new(None,Some(1),None).unwrap();let mut events=0;
+   assert!(sql::execute_script_controlled(&mut db,q,&mut ctl,|e|{if matches!(e,Event::Affected(1)){events+=1;}Ok(())}).is_err());assert_eq!(events,1);assert_eq!(ctl.work(),1);
+   let cancel=Arc::new(AtomicBool::new(false));let mut ctl=QueryControl::new(None,None,Some(cancel.clone())).unwrap();
+   assert!(sql::execute_script_controlled(&mut db,q,&mut ctl,|e|{if matches!(e,Event::Affected(1)){cancel.store(true,Ordering::Release);}Ok(())}).is_err());
+   assert!(sql::execute_script(&mut db,q,|e|{if matches!(e,Event::Affected(1)){Err(Error::Invalid("callback refused"))}else{Ok(())}}).is_err());
+   assert_eq!(db.stats().unwrap().generation,generation);assert_eq!(db.check().unwrap(),(1,2));
+  }
+ }
+}

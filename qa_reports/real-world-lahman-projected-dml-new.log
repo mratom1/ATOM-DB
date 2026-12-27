@@ -1,0 +1,1 @@
+{"dataset": "lahman", "mode": "new", "rows": 112184, "exact_changed_rows": 1000, "delete_seconds": 0.7757731990000138, "insert_seconds": 1.0548816259999967, "before_bytes": 19273720, "after_bytes": 101365048, "growth_bytes": 82091328, "source_unchanged": true, "reopened_integrity": true}

@@ -1,0 +1,1 @@
+{"dataset": "lahman", "projected_columns": ["playerid", "yearid", "stint", "teamid"], "rows": 112184, "source_sha256": "d688f51113bfce19d7314f9824ea0d080c074b5d106493bfea2ac8d3bfb8d3e2", "source_unchanged": true, "exact_all_rows": true, "native_indexes": ["teamid", "playerid,yearid"], "native_bytes": 19273720, "sqlite_bytes": 6586368}

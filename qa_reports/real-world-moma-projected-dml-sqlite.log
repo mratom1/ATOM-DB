@@ -1,0 +1,1 @@
+{"dataset": "moma", "mode": "sqlite", "rows": 176922, "exact_changed_rows": 1000, "delete_seconds": 0.3882765239999344, "insert_seconds": 0.21947474000000966, "before_bytes": 6672384, "after_bytes": 6676480, "growth_bytes": 4096, "source_unchanged": true, "reopened_integrity": true}

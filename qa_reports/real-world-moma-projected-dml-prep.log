@@ -1,0 +1,1 @@
+{"dataset": "moma", "projected_columns": ["artwork_id", "artist_id"], "rows": 176922, "source_sha256": "b9ac5a7b600fe6735d954bc6c52dd00b8be445831412f9ab45ef5c3c11cfabb2", "source_unchanged": true, "exact_all_rows": true, "native_indexes": ["artwork_id", "artist_id"], "native_bytes": 26532400, "sqlite_bytes": 6672384}

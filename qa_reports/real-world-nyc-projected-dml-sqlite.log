@@ -1,0 +1,1 @@
+{"dataset": "nyc", "mode": "sqlite", "rows": 3475226, "exact_changed_rows": 1000, "delete_seconds": 0.2279968220000228, "insert_seconds": 0.26045287500005543, "before_bytes": 205193216, "after_bytes": 205193216, "growth_bytes": 0, "source_unchanged": true, "reopened_integrity": true}
