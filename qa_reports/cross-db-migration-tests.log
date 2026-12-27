@@ -59,3 +59,5 @@ PostgreSQL synthetic 100000 typed rows: exact reopened, 19538424 bytes.
 
 Portable MySQL TLS capability check rerun on real MariaDB 11.8.9 after test change: 7 passed / 0 failed (12.453s).
 Windows package CI actual Rust tests/build passed; ZIP packaging failed on pre-1980 dependency timestamps. New strict_timestamps=False ZIP regression checked exact content and clamped date; Windows artifact revalidation pending.
+
+Cross-database GitHub run 52120843685: MariaDB 11.8.10 fixture reached native tests, but server rejected construction of oversized source row (default max_allowed_packet 16 MiB, test requires >16 MiB), 1 fixture error / 1 TLS-path skip; Oracle MySQL and MongoDB did not execute. CI correction: 64 MiB disposable source packet bound, separate independently executed steps with real authenticated readiness and cleanup. Native ATOM DB bounds unchanged. YAML/bash syntax checked. Real rerun pending.
