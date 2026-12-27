@@ -138,3 +138,10 @@ The exact default local targeted release test ran 15 passes and one deliberately
 Final server-pq affected release gate: 18 suites, 111 actual passed, zero failed, one intentionally ignored crash helper. Together with the separate default targeted gate (15 passed, one deliberately ignored helper), this is 126 executed passes. The reproducible three-data public DML first acceptance gate is achieved; full read timing and 64KiB overflow-row growth remain open. No claim of production completion or independent certification.
 
 မြန်မာ။ Server-pq final regression suite 18 ခုတွင် test 111 ခု အောင်၊ တမင် crash child helper တစ်ခုသာ ignore လုပ်သည်။ Default targeted test 15 ခုနှင့် ပေါင်း၍ 126 ခု တကယ်အောင်သည်။ Public projected data သုံးခုအတွက် write space/time target အောင်ပြီး 64KB overflow row file-growth နှင့် read timing အားနည်းချက်များ ဆက်ပြင်ရန် ရှိသည်။ Production-ready ဖြစ်ပြီဟု မဆိုပါ။
+
+
+### Adaptive encrypted group counts
+
+General single-column COUNT(*) group keys and partial counts spill through the existing encrypted sorter when group accounting approaches the in-memory limit. No database format changes or scan repetition. Numeric indexed and unindexed, Unicode/NULL, exact duplicate aggregates, checked count, ordering, HAVING, LIMIT/OFFSET, work budget, callback rollback and encrypted reopen are exercised. Default targeted release 14 passed/0 failed (analytics 6 + sql_sort 8), separately repeated under server-pq together with query_control and relational_tls_server: 36 passed/0 failed, including 19 actual TLS/PQ ACL tests. Total 50 executed passes across the two gates. Actual test and benchmark reports are in qa_reports/group-count-spill-public.json. This does not implement spilling for all aggregate shapes or production certification.
+
+မြန်မာ။ High-cardinality COUNT(*) အတွက် row များ ထပ်ဖတ်စရာမလိုဘဲ encrypted partial run အသုံးပြုသည်။ Numeric index၊ index မပါသော query၊ မြန်မာစာနှင့် NULL၊ cancellation၊ rollback၊ reopen နှင့် integrity စစ်သည်။ Default release test 14 ခု၊ server-pq suite 36 ခု (TLS/PQ ACL 19 ခု အပါအဝင်) အောင်သည်။ General aggregate spill နှင့် production certification မပြီးသေးပါ။

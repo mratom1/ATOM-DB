@@ -281,6 +281,20 @@ impl Sorter{
         Ok(())
     }
 }
+/// Authenticated bounded spill for partial GROUP BY COUNT(*) results.
+pub(super) struct GroupCountSorter(Sorter);
+impl GroupCountSorter{
+    pub(super) fn new(descending:bool)->Self{Self(Sorter::new(Order::single(0,descending),RUN_BYTES,DISK_BYTES))}
+    pub(super) fn push(&mut self,key:Value,count:u64)->Result<()>{
+        self.0.push(SortRow{id:count,values:vec![key]})
+    }
+    pub(super) fn finish(self,control:&mut QueryControl,mut visit:impl FnMut(Value,u64,&mut QueryControl)->Result<()>)->Result<()>{
+        self.0.finish_controlled(control,|mut row,c|{
+            if row.values.len()!=1||row.id==0{return Err(Error::Corrupt("group count sort shape"));}
+            visit(row.values.pop().unwrap(),row.id,c)
+        })
+    }
+}
 /// Internal bounded encrypted external sort of unsigned hash/row-ID pairs.
 /// Keeps no row payload or original key text in spill runs.
 pub(crate) struct IndexPairSorter(Sorter);

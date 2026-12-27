@@ -50,14 +50,48 @@ fn bounded_group_memory_rejects_large_state_and_rolls_back_script(){
     assert_eq!(rows(&mut db,"SELECT COUNT(*) FROM t"),vec![vec![Value::Unsigned(6)]]);
 }
 #[test]
-fn group_budget_rejects_high_cardinality_without_partial_rows(){
+fn high_cardinality_group_count_merges_exact_encrypted_spills(){
     use atomdb::relational::{Column,Schema,Type};
     let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("groups.atomdb"),4096).unwrap();
     let mut t=db.transaction().unwrap();t.create_table("g",Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false}]}).unwrap();
-    t.bulk_insert_sorted("g",(0..60_000).map(|i|Ok(Row{id:i,values:vec![Value::Unsigned(i)]}))).unwrap();t.commit().unwrap();
-    let mut out=0;let err=sql::execute_script(&mut db,"SELECT n,COUNT(*) FROM g GROUP BY n",|e|{if matches!(e,Event::Row(_)){out+=1;}Ok(())}).unwrap_err();
-    assert!(err.to_string().contains("aggregation memory budget exceeded"));assert_eq!(out,0);
-    assert_eq!(rows(&mut db,"SELECT COUNT(*) FROM g"),vec![vec![Value::Unsigned(60000)]]);
+    t.bulk_insert_sorted("g",(0..120_000).map(|i|Ok(Row{id:i,values:vec![Value::Unsigned(i%60_000)]}))).unwrap();t.commit().unwrap();
+    let mut out=0u64;
+    sql::execute_script(&mut db,"SELECT n,COUNT(*) FROM g GROUP BY n",|e|{
+        if let Event::Row(v)=e{assert_eq!(v,vec![Value::Unsigned(out),Value::Unsigned(2)]);out+=1;}Ok(())
+    }).unwrap();
+    assert_eq!(out,60_000);
+    assert_eq!(rows(&mut db,"SELECT n,COUNT(*) FROM g GROUP BY n HAVING COUNT(*)=2 ORDER BY n DESC LIMIT 2 OFFSET 1"),vec![vec![Value::Unsigned(59_998),Value::Unsigned(2)],vec![Value::Unsigned(59_997),Value::Unsigned(2)]]);
+    assert_eq!(rows(&mut db,"SELECT COUNT(*) FROM g"),vec![vec![Value::Unsigned(120_000)]]);
+    let mut control=sql::QueryControl::new(None,Some(110_000),None).unwrap();let mut partial=0;
+    let generation=db.stats().unwrap().generation;
+    assert!(sql::execute_script_controlled(&mut db,"SELECT n,COUNT(*) FROM g GROUP BY n",&mut control,|e|{if matches!(e,Event::Row(_)){partial+=1;}Ok(())}).is_err());
+    assert_eq!(partial,0);assert_eq!(db.stats().unwrap().generation,generation);
+    sql::execute_script(&mut db,"CREATE INDEX ix_n ON g(n)",|_|Ok(())).unwrap();
+    let mut out=0u64;
+    sql::execute_script(&mut db,"SELECT n,COUNT(*) FROM g GROUP BY n",|e|{
+        if let Event::Row(v)=e{assert_eq!(v,vec![Value::Unsigned(out),Value::Unsigned(2)]);out+=1;}Ok(())
+    }).unwrap();assert_eq!(out,60_000);assert_eq!(db.check().unwrap(),(1,120_000));
+}
+#[test]
+fn count_spill_unicode_null_and_repeated_projection_are_exact(){
+    use atomdb::relational::{Column,Schema,Type};
+    let dir=tempfile::tempdir().unwrap();let path=dir.path().join("unicode.atomdb");
+    let mut db=RelDb::create_encrypted(&path,4096,b"test fixture",None).unwrap();
+    let mut tx=db.transaction().unwrap();tx.create_table("g",Schema{columns:vec![Column{name:"s".into(),data_type:Type::Text,nullable:true}]}).unwrap();
+    tx.bulk_insert_sorted("g",(0..100_002).map(|id|Ok(Row{id,values:vec![if id>=100_000{Value::Null}else{Value::Text(format!("မြန်မာ_{:05}",id%50_000))}]}))).unwrap();tx.commit().unwrap();
+    let mut groups=0usize;
+    sql::execute_script(&mut db,"SELECT s,COUNT(*),COUNT(*) FROM g GROUP BY s",|e|{
+        if let Event::Row(v)=e{
+            let key=if groups==0{Value::Null}else{Value::Text(format!("မြန်မာ_{:05}",groups-1))};
+            assert_eq!(v,vec![key,Value::Unsigned(2),Value::Unsigned(2)]);groups+=1;
+        }Ok(())
+    }).unwrap();assert_eq!(groups,50_001);
+    let generation=db.stats().unwrap().generation;
+    assert!(sql::execute_script(&mut db,"INSERT INTO g VALUES(100002,'rollback'); SELECT s,COUNT(*) FROM g GROUP BY s",|e|{
+        if matches!(e,Event::Row(_)){return Err(atomdb::Error::Invalid("callback refused"));}Ok(())
+    }).is_err());
+    assert_eq!(db.stats().unwrap().generation,generation);assert!(db.get("g",100002).unwrap().is_none());
+    drop(db);let mut db=RelDb::open_encrypted(&path,b"test fixture",None).unwrap();assert_eq!(db.check().unwrap(),(1,100_002));
 }
 
 #[test]

@@ -176,3 +176,10 @@ transport and signed commit receipts retain the same floor rules.
 ## မြန်မာလို အနှစ်ချုပ်
 
 Authenticated encryption၊ password နှင့် optional key file၊ encrypted backup/journal၊ TLS၊ role permission နှင့် audit တို့ကို သုံးထားသည်။ Plaintext password/production key ကို app source ထဲ မထားပါနှင့်။ Strict post-quantum mode သည် pinned certificate နှင့် hybrid cryptography ကို သုံးသော်လည်း မည်သည့်တိုက်ခိုက်မှုမဆို ရာနှုန်းပြည့်ခံနိုင်သည်ဟု မဆိုပါ။ External trusted floor ကို rollback ကာကွယ်ရန် သီးခြားထားပါ။ Self-hosted/embedded user data ကို ATOM DB ပိုင်ရှင်၏ server ဆီ မဖြစ်မနေ မပို့ပါ။
+
+
+### Encrypted group-count temporary data
+
+The adaptive single-column COUNT(*) grouping path reuses the authenticated ephemeral encrypted sorter; partial group keys/counts are never staged plaintext on disk. It uses the existing random per-query key, sequence/run-bound authenticated frames, bounded disk allocation and scoped temporary directory cleanup. A query error, malformed spill or cancellation fails explicitly; streamed outputs are provisional until successful query completion. No database storage format or credential policy changes.
+
+မြန်မာ။ GROUP BY COUNT(*) spill တွင် မူရင်း key နှင့် partial count ကို plaintext ဖိုင် မရေးပါ။ ယခင် authenticated temporary sorter၊ query တစ်ခုစီအတွက် random key၊ frame integrity စစ်ဆေးမှုနှင့် bounded disk usage ကို ဆက်သုံးသည်။ Error သို့မဟုတ် cancellation ဖြစ်လျှင် အောင်မြင်သည်ဟု မဆိုပါ။ Database storage format နှင့် credential policy မပြောင်းပါ။

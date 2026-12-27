@@ -174,27 +174,55 @@ fn simple_count_group(c:&Checked,a:&Analytics)->Option<usize>{
 }
 fn count_group_fast(tx:&mut RelTx<'_>,t:&crate::relational::TableInfo,a:&Analytics,c:&Checked,column:usize,control:&mut QueryControl,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
     let mut groups:BTreeMap<Key,u64>=BTreeMap::new();let mut bytes=0usize;
+    // Reserve space for the sorter's bounded run buffer; never retain an
+    // unbounded number of keys or revisit the source table to spill.
+    const GROUP_CHUNK_BYTES:usize=MAX_STATE_BYTES-4*1024*1024;
+    let mut spilled:Option<super::sorting::GroupCountSorter>=None;
+    let state=c.specs.len().checked_mul(128usize.max(std::mem::size_of::<State>()+32)).ok_or(Error::Invalid("aggregation memory overflow"))?;
+
     let mut add=|v:Value,n:u64|->Result<()>{
         control.charge()?;
         let key=Key(v);let len=groups.len();
         match groups.entry(key){
-            std::collections::btree_map::Entry::Occupied(mut e)=>{let total=e.get().checked_add(n).ok_or(Error::Invalid("group count overflow"))?;*e.get_mut()=total;},
+            std::collections::btree_map::Entry::Occupied(mut e)=>{
+                let total=e.get().checked_add(n).ok_or(Error::Invalid("group count overflow"))?;
+                *e.get_mut()=total;
+            },
             std::collections::btree_map::Entry::Vacant(e)=>{
-                if len>=MAX_GROUPS{return Err(Error::Invalid("aggregation group limit exceeded"));}
-                let state=c.specs.len().checked_mul(128usize.max(std::mem::size_of::<State>()+32)).ok_or(Error::Invalid("aggregation memory overflow"))?;
-                charge(&mut bytes,512+state+bounded_value(&e.key().0)?)?;e.insert(n);
+                let cost=512+state+bounded_value(&e.key().0)?;
+                if len>=MAX_GROUPS||bytes.checked_add(cost).is_none_or(|x|x>GROUP_CHUNK_BYTES){
+                    let key=e.into_key();
+                    let sorter=spilled.get_or_insert_with(||super::sorting::GroupCountSorter::new(c.descending));
+                    for (key,count) in std::mem::take(&mut groups){sorter.push(key.0,count)?;}
+                    bytes=0;charge(&mut bytes,cost)?;groups.insert(key,n);
+                }else{charge(&mut bytes,cost)?;e.insert(n);}
             }
-        }Ok(())
+        }
+        Ok(())
     };
     if !tx.group_numeric_index(t,column,&mut add)?{tx.scan_group_value(t,column,|v|{add(v,1)?;Ok(true)})?;}
     let mut skip=a.offset;let mut n=0u64;
-    let mut emit=|key:Key,count:u64|->Result<bool>{
+    let mut emit=|key:Key,count:u64,control:&mut QueryControl|->Result<bool>{
         control.check()?;
+        if a.limit.is_some_and(|limit|n>=limit){return Ok(false);}
         let row=c.outputs.iter().map(|p|match p{Output::Group=>key.0.clone(),Output::Agg(_)=>Value::Unsigned(count)}).collect::<Vec<_>>();
         if have(&row,c){if skip>0{skip-=1;}else{out(Event::Row(row))?;n=n.checked_add(1).ok_or(Error::Invalid("group result count overflow"))?;}}
         Ok(a.limit.is_none_or(|limit|n<limit))
     };
-    if c.descending{for (k,n) in groups.into_iter().rev(){if !emit(k,n)?{break;}}}else{for (k,n) in groups{if !emit(k,n)?{break;}}}
+    if let Some(mut sorter)=spilled{
+        for (key,count) in groups{sorter.push(key.0,count)?;}
+        let mut pending:Option<(Key,u64)>=None;
+        sorter.finish(control,|key,count,c|{
+            let key=Key(key);
+            if let Some((old,n))=&mut pending{
+                if *old==key{*n=n.checked_add(count).ok_or(Error::Invalid("group count overflow"))?;return Ok(());}
+            }
+            if let Some((old,n))=pending.take(){emit(old,n,c)?;}
+            pending=Some((key,count));Ok(())
+        })?;
+        if let Some((key,count))=pending{emit(key,count,control)?;}
+    }else if c.descending{for (k,n) in groups.into_iter().rev(){if !emit(k,n,control)?{break;}}}
+    else{for (k,n) in groups{if !emit(k,n,control)?{break;}}}
     Ok(())
 }
 pub(super) fn explain(tx:&mut RelTx<'_>,a:&Analytics,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
@@ -202,7 +230,7 @@ pub(super) fn explain(tx:&mut RelTx<'_>,a:&Analytics,out:&mut dyn FnMut(Event)->
     if let Some(column)=simple_count_group(&checked,a){
         let index=t.indexes.iter().find(|i|i.column as usize==column&&!i.unique&&i.predicate.is_none()&&i.included.is_empty()&&i.key_kind==crate::relational::IndexKeyKind::Numeric);
         out(Event::Columns(vec!["plan".into()]))?;
-        return out(Event::Row(vec![Value::Text(index.map_or("PROJECTED CHECKED ROW SCAN GROUP COUNT".into(),|i|format!("NUMERIC POSTING METADATA GROUP COUNT {}",i.name)))]));
+        return out(Event::Row(vec![Value::Text(index.map_or("PROJECTED CHECKED ROW SCAN GROUP COUNT (BOUNDED ENCRYPTED SPILL)".into(),|i|format!("NUMERIC POSTING METADATA GROUP COUNT {} (BOUNDED ENCRYPTED SPILL)",i.name)))]));
     }
     let plan=choose_plan(&t,&a.filter,false,false)?;
     out(Event::Columns(vec!["plan".into()]))?;

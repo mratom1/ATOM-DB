@@ -36,3 +36,7 @@ Exclusive native mode 5/6 can reuse unreachable pages after both superblocks per
 
 - Experimental opt-in relational page reuse is restricted to ordinary exclusive local handles; it excludes journal/PITR/shared/managed/rotatable use. It does a full integrity/census startup pass, uses a bounded pool and falls back to append when needed. It is not automatic truncation or a universal mutation/size/latency guarantee. Real mixed writes still have significant overhead compared with plaintext SQLite. Per-frame invalidation preserves the warm read cache, but the cost of maintaining multiple indexes and consecutive catalog rewrites remains a target.
 - မြန်မာ။ Ordinary exclusive relational အတွက် experimental opt-in page reuse ရှိသော်လည်း journal/PITR/shared mode မပါ၊ file အလိုအလျောက် မချုံ့ပါ။ Full integrity/census စစ်ဆေးချိန်နှင့် bounded pool ကန့်သတ်မှု ရှိနေသည်။ SQLite ထက် write workload တချို့နှေးနေသေးပြီး index/catalog maintenance တိုးတက်ရန် လိုသည်။
+
+
+- Encrypted group-count spill is restricted to one grouping column, COUNT(*) projections, and no WHERE; other aggregate shapes can still exceed their bounded in-memory budget. The spill uses the existing bounded sort-record and temporary disk limits. It does not imply universal speed or general OLAP/distributed aggregation.
+- မြန်မာ။ GROUP BY COUNT(*) spill သည် column တစ်ခု၊ WHERE မပါသော query အတွက်သာ ဖြစ်သည်။ အခြား aggregate query များသည် RAM budget ထိလျှင် error ပေးနိုင်သေးသည်။ သတ်မှတ်ထားသည့် disk budget နှင့် record အရွယ်အစား ကန့်သတ်ချက်များ ရှိဆဲဖြစ်သည်။
