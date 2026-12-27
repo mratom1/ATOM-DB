@@ -6,6 +6,7 @@ import os, platform, threading, math
 class AtomError(RuntimeError):
     def __init__(self,message,status=None):super().__init__(message);self.status=status
 class Unsigned(int): pass
+class TimestampMicros(int): """Explicit UTC microsecond timestamp value for sorted bulk import."""
 class Value(c.Structure):
     _fields_=[("tag",c.c_uint32),("reserved",c.c_uint32),("integer",c.c_int64),("unsigned_value",c.c_uint64),("real",c.c_double),("bytes",c.c_void_p),("len",c.c_size_t)]
 class Event(c.Structure):
@@ -140,6 +141,57 @@ class Database(_Handle):
         finally:self._mutex.release()
     def execute(self,sql,params=(),on_row=None):
         self._sql(sql,params,on_row,self.lib.atomdb_sql)
+    def bulk_insert_sorted(self,table,rows):
+        """Stream (unsigned_id, *column_values) in strictly ascending ID order.
+        Only empty unindexed tables. Iterator error/cancellation rolls back.
+        TimestampMicros is an explicit native timestamp, not an integer field.
+        """
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            try:fn=self.lib.atomdb_bulk_insert_sorted
+            except AttributeError:raise AtomError("native SDK lacks sorted bulk API; update native library")
+            callback_type=c.CFUNCTYPE(c.c_int32,c.c_void_p,c.POINTER(c.c_uint64),c.POINTER(Value),c.c_size_t)
+            fn.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.c_uint64,callback_type,c.c_void_p,c.POINTER(c.c_uint64)];fn.restype=c.c_int32
+            iterator=iter(rows);errors=[];keep=[]
+            def next_row(_,rid,slots,width):
+                keep.clear()
+                try:
+                    try:row=next(iterator)
+                    except StopIteration:return 1
+                    if len(row)!=width+1:raise AtomError("bulk row width mismatch")
+                    ident=row[0]
+                    if type(ident) not in (int,Unsigned) or not 0<=ident<2**64:raise AtomError("invalid unsigned bulk row ID")
+                    rid[0]=ident;total=0
+                    for i,x in enumerate(row[1:]):
+                        v=slots[i];v.reserved=0
+                        if x is None:v.tag=0
+                        elif isinstance(x,TimestampMicros):
+                            if not -(2**63)<=x<2**63:raise AtomError("timestamp overflow")
+                            v.tag=11;v.integer=x
+                        elif isinstance(x,Unsigned):
+                            if not 0<=x<2**64:raise AtomError("unsigned overflow")
+                            v.tag=2;v.unsigned_value=x
+                        elif isinstance(x,bool):v.tag=4;v.unsigned_value=int(x)
+                        elif isinstance(x,int):
+                            if not -(2**63)<=x<2**63:raise AtomError("integer overflow")
+                            v.tag=1;v.integer=x
+                        elif isinstance(x,float):
+                            if not math.isfinite(x):raise AtomError("nonfinite parameter")
+                            v.tag=3;v.real=x
+                        elif isinstance(x,(str,bytes)):
+                            b=x.encode("utf-8") if isinstance(x,str) else x;v.tag=5 if isinstance(x,str) else 6
+                            total+=len(b)
+                            if total>16*1024*1024:raise AtomError("bulk row byte bound")
+                            buf=c.create_string_buffer(b);keep.append(buf);v.bytes=c.cast(buf,c.c_void_p).value;v.len=len(b)
+                        else:raise AtomError(f"unsupported bulk value type: {type(x)}")
+                    return 0
+                except BaseException as e:errors.append(e);return -1
+            callback=callback_type(next_row);n=c.c_uint64();name=table.encode("utf-8")
+            status=fn(self.handle,name,len(name),BASE_MASK|(1<<11),callback,None,c.byref(n))
+            if errors:raise errors[0]
+            self._check(status);return n.value
+        finally:self._mutex.release()
     def each(self,sql,params,on_row,*,max_rows=None,max_bytes=None):
         # Embedded streaming; caller may return False to cancel.
         self._sql(sql,params,on_row,self.lib.atomdb_sql_read_only,(BASE_MASK,))

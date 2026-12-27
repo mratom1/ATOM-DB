@@ -40,17 +40,17 @@ fn insert(db: &mut RelDb) -> atomdb::Result<()> {
 
 The example value containing quotes/SQL is stored as data, not executed. This provides an injection-safe value binding API; do not build untrusted SQL identifiers or fragments through string interpolation.
 
-Numeric unique secondary B+ indexes now supported: CREATE UNIQUE INDEX name ON table(column), DROP INDEX name, REINDEX name, EXPLAIN SELECT. SQL equality and numeric single-column comparisons (<, <=, >, >=) use indexed lookup/range when appropriate; explicit ORDER BY id on secondary range uses table scan to preserve order. See SQL_DETAILS.md. CREATE INDEX now supports nonunique numeric posting trees; see SQL_DETAILS.md. Other secondary index types remain unsupported.
+Numeric unique secondary B+ indexes now supported: CREATE UNIQUE INDEX name ON table(column), DROP INDEX name, REINDEX name, EXPLAIN SELECT. SQL equality and numeric single-column comparisons (<, <=, >, >=) use indexed lookup/range when appropriate; explicit ORDER BY id on secondary range uses table scan to preserve order. See SQL_DETAILS.md. CREATE INDEX now supports nonunique numeric posting trees; see SQL_DETAILS.md. Other secondary index types added later are described in SQL_DETAILS.md.
 
 CREATE INDEX and CREATE UNIQUE INDEX also support TEXT exact UTF-8 hash equality with actual row verification (TEXT HASH B+ EQUALITY LOOKUP plan). Text prefix LIKE remains a scan; lexical range unsupported. No normalization/collation or ordered text search implied. See SQL_DETAILS.md.
 
 ### Bounded embedded SQL analytics
 
-Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-analytics). New analytical AST deliberately disabled for remote TLS. JOIN, DISTINCT, generalized ORDER BY, external spilling and full analytical engine remain pending.
+Implemented streaming single-table COUNT(column), SUM, AVG, MIN/MAX, aggregate projections, single-column GROUP BY, projected-expression HAVING, grouped-key ORDER BY ASC/DESC, LIMIT and EXPLAIN with existing index paths. Scope, checked arithmetic, null rules and group memory budget: [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-analytics). New analytical AST deliberately disabled for remote TLS. This was the initial analytics checkpoint; later bounded JOIN, DISTINCT, multi-key ordering and encrypted external sort are documented below. Full analytical engine remains pending.
 
 ### Bounded indexed embedded INNER JOIN
 
-Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-join). New join AST is remote-denied; broader joins, aliases, arbitrary ordering, composite and distributed join planning remain pending.
+Actual qualified-column two-table equi-join against right primary B+ ID, typed single WHERE, left.id ASC and LIMIT, bounded range batches and streamed results. See [SQL_DETAILS.md](SQL_DETAILS.md#doc-sql-join). The legacy two-table operator remains available; later expanded remote batches enforce all table ACLs and support bounded aliased joins as described below. Arbitrary/distributed joins remain pending.
 
 ### Bounded embedded ORDER BY / DISTINCT with encrypted spill
 
@@ -93,3 +93,9 @@ Explicit remote command 17 provides an atomic prepared DML/select batch and expa
 ## မြန်မာလို အနှစ်ချုပ်
 
 CREATE TABLE၊ INSERT/SELECT/UPDATE/DELETE၊ WHERE၊ index၊ join/aggregation နှင့် စမ်းသပ်ထားသည့် constraints/binding အပိုင်းများ ရှိသည်။ SQL standard အားလုံး၊ PostgreSQL/MySQL dialect အားလုံး ကိုက်ညီပြီးဟု မဆိုပါ။ Unsupported syntax ဖြစ်ပါက ဤစာမျက်နှာ၏ လက်ရှိထောက်ပံ့မှုကို စစ်ပြီး ကိုက်ညီသော SQL သုံးပါ။
+
+### Real-data compatibility checkpoint
+
+Multiple ORDER BY keys (up to eight) are accepted for non-aggregate SELECT, with mixed directions and the existing engine's documented NULL ordering. Aliased two-to-four-table INNER equijoins are supported through indexed equality routes where available, bounded to 4,096 rows and 16 MiB per intermediate/result batch. They still do not support arbitrary join predicates, outer joins, unbounded join materialization, or general aggregate joins. Expanded remote SQL authorization and snapshot dependencies resolve every referenced table before execution. The older unaliased two-table primary-ID join remains intact. Ordered descending numeric posting-index scans may stop early for nonnullable indexed `ORDER BY value DESC,id DESC LIMIT ...` queries; otherwise the ordinary bounded sorter is used.
+
+မြန်မာ။ ORDER BY တွင် အများဆုံး column ရှစ်ခုကို ASC/DESC သီးခြားသတ်မှတ်နိုင်သည်။ Alias ပါသော table နှစ်ခုမှ လေးခုအထိ INNER JOIN သုံးနိုင်ပြီး equality index ရှိပါက အသုံးပြုသည်။ Join အလယ်အလတ် data နှင့် result အတွက် သတ်မှတ်ထားသော memory/row ကန့်သတ်ချက် ရှိသည်။ Remote query တွင် table အားလုံး၏ ခွင့်ပြုချက်ကို စစ်သည်။ NULL မပါသော numeric သို့ timestamp index နှင့် `ORDER BY value DESC,id DESC LIMIT ...` ကိုက်ညီလျှင် index နောက်ဘက်မှ လိုသလောက်သာ ဖတ်နိုင်သည်။ SQL အားလုံး PostgreSQL နှင့်တူပြီဟု မဆိုလိုပါ။

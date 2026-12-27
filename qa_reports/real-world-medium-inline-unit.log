@@ -1,0 +1,35 @@
+    Blocking waiting for file lock on build directory
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/sql-fast-draft)
+warning: constant `MAX_HIST_FRAME` is never used
+  --> src/election_transport.rs:13:7
+   |
+13 | const MAX_HIST_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
+   |       ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: `atomdb` (lib test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 5m 55s
+     Running unittests src/lib.rs (target/release/deps/atomdb-77d16224adfae83a)
+
+running 17 tests
+test relational::tests::authenticated_posting_page_tampering_blocks_queries_and_compaction ... ok
+test relational::tests::authenticated_secondary_page_corruption_blocks_index_use_and_compaction ... ok
+test relational::tests::auto_id_catalog_bounds_and_semantic_watermark_corruption ... ok
+test relational::tests::catalog_history_encoding_corruption_and_retired_cap_fail_closed ... ok
+test relational::tests::composite_descriptor_and_semantic_bucket_corruption_rejected ... ok
+test relational::tests::covering_semantic_payload_corruption_and_descriptor_mutations_fail_closed ... ok
+test relational::tests::decimal_hash_collision_and_canonical_duplicate ... ok
+test relational::tests::forced_composite_hash_collision_exact_tuple_uniqueness_and_same_hash_update ... ok
+test relational::tests::forced_fulltext_collision_exact_membership_same_hash_update_and_corruption ... ok
+test relational::tests::forced_text_hash_collision_preserves_exact_unique_and_nonunique_equality ... ok
+test relational::tests::malformed_posting_count_detected_with_valid_page_crc ... ok
+test relational::tests::partial_semantic_corruption_and_predicate_descriptor_bounds ... ok
+test relational::tests::rejects_malformed_catalog_and_typed_rows ... ok
+test relational::tests::retained_snapshot_write_paths_cannot_modify_newer_file ... ok
+test relational::tests::retired_name_descriptor_and_global_collision_fail_closed ... ok
+test relational::tests::semantic_unique_index_corruption_detected_even_with_valid_page_checksums ... ok
+test relational::tests::uuid_hash_collision_preserves_exact_unique_values ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 86 filtered out; finished in 13.71s
+

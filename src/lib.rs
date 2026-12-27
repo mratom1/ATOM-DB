@@ -979,6 +979,33 @@ impl Db {
             _ => Err(Error::Corrupt("blob in tree")),
         }
     }
+    // Reverse range traversal retains the same depth/page budget and
+    // authenticated page/value reads as the forward walker.
+    fn walk_reverse(&mut self,id:u64,limit:u64,depth:usize,lo:u64,hi:u64,
+        f:&mut impl FnMut(u64,&[u8])->Result<bool>)->Result<bool>{
+        let mut remaining=limit;self.walk_reverse_budget(id,limit,depth,lo,hi,f,&mut remaining)
+    }
+    fn walk_reverse_budget(&mut self,id:u64,limit:u64,depth:usize,lo:u64,hi:u64,
+        f:&mut impl FnMut(u64,&[u8])->Result<bool>,remaining:&mut u64)->Result<bool>{
+        *remaining=remaining.checked_sub(1).ok_or(Error::Corrupt("reverse traversal exceeds committed pages"))?;
+        if depth>=MAX_DEPTH{return Err(Error::Corrupt("tree depth"));}
+        match self.read_page(id,limit)?{
+            Page::Leaf(e)=>{for v in e.into_iter().rev(){if v.key>=lo&&v.key<=hi{let b=self.read_value(&v.value,limit)?;if !f(v.key,&b)?{return Ok(false);}}}Ok(true)},
+            Page::DenseLeaf{base,width,count,data}=>{
+                if hi<base{return Ok(true);}
+                let width=width as usize;let start=lo.saturating_sub(base).min(count as u64)as usize;
+                let end=hi.saturating_sub(base).saturating_add(1).min(count as u64)as usize;
+                for i in (start..end).rev(){if !f(base+i as u64,&data[i*width..(i+1)*width])?{return Ok(false);}}Ok(true)
+            }
+            Page::Inner{first,slots}=>{
+                let start=slots.partition_point(|(k,_)|*k<=lo);let end=slots.partition_point(|(k,_)|*k<=hi);
+                for i in (start..=end).rev(){let child=if i==0{first}else{slots[i-1].1};
+                    if !self.walk_reverse_budget(child,limit,depth+1,lo,hi,f,remaining)?{return Ok(false);}
+                }Ok(true)
+            }
+            _=>Err(Error::Corrupt("blob in tree"))
+        }
+    }
     /// Ordered inclusive range; callback returning false cancels without collecting rows.
     pub fn scan(
         &mut self,
@@ -1296,7 +1323,16 @@ impl Tx<'_> {
         if v.len() > MAX_VALUE {
             return Err(Error::Invalid("value exceeds 16 MiB"));
         }
-        if v.len() <= 512 {
+        // Legacy relational leaf descriptors already support any bounded
+        // inline length. The old universal 512-byte threshold forced each
+        // ordinary medium metadata row onto a whole overflow page. Keep
+        // each inline entry at most half of one leaf payload budget, so
+        // two such entries fit and ordinary mutation splits remain valid.
+        // Packed/compressed raw and replicated formats retain old bounds.
+        let inline_limit=if self.m.version==REL_VERSION{
+            ((self.m.ps as usize-PAGE_HEADER)/2).saturating_sub(LEAF_SLOT)
+        }else{512};
+        if v.len()<=inline_limit{
             return Ok(if self.m.version==COMPRESSED_RAW_VERSION{packed_raw::compress(v)}else{Value::Inline(v.to_vec())});
         }
         let mut next = 0;

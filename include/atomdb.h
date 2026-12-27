@@ -34,6 +34,12 @@ typedef struct atomdb_event {
 } atomdb_event;
 typedef int32_t (*atomdb_raw_callback)(void *,uint64_t,const uint8_t *,size_t);
 typedef int32_t (*atomdb_sql_callback)(void *,const atomdb_event *);
+/* 0=row, 1=EOF, other=cancel. Fill ID and every slot; byte pointers
+   remain valid until the next callback or return from the bulk API.
+   Sorted unique IDs, empty unindexed relational table, atomic commit. */
+typedef int32_t (*atomdb_bulk_row_callback)(void *,uint64_t *,atomdb_value *,size_t);
+int32_t atomdb_bulk_insert_sorted(atomdb_handle,const uint8_t *,size_t,uint64_t,atomdb_bulk_row_callback,void *,uint64_t *);
+
 uint32_t atomdb_abi_version(void);
 /* Thread-local diagnostic; required length includes NUL. Null/0 queries size. */
 size_t atomdb_last_error(uint8_t *out,size_t capacity);

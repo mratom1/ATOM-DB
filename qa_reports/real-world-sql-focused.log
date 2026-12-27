@@ -1,0 +1,121 @@
+   Compiling libc v0.2.192
+   Compiling cfg-if v1.0.5
+   Compiling version_check v0.9.5
+   Compiling generic-array v0.14.7
+   Compiling typenum v1.20.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling shlex v2.0.1
+   Compiling getrandom v0.2.16
+   Compiling jobserver v0.1.36
+   Compiling cc v1.16.0
+   Compiling rand_core v0.6.4
+   Compiling zeroize v1.8.1
+   Compiling crypto-common v0.1.7
+   Compiling dunce v1.0.5
+   Compiling subtle v2.6.1
+   Compiling pkg-config v0.3.34
+   Compiling aws-lc-rs v1.20.0
+   Compiling semver v1.0.28
+   Compiling cpufeatures v0.2.17
+   Compiling block-buffer v0.10.4
+   Compiling cmake v0.1.58
+   Compiling rustc_version v0.4.1
+   Compiling inout v0.1.4
+   Compiling rustls-pki-types v1.16.0
+   Compiling untrusted v0.9.0
+   Compiling rustix v1.1.7
+   Compiling aws-lc-sys v0.48.0
+   Compiling ring v0.17.14
+   Compiling getrandom v0.3.4
+   Compiling cipher v0.4.4
+   Compiling crc32c v0.6.8
+   Compiling digest v0.10.7
+   Compiling universal-hash v0.5.1
+   Compiling base64ct v1.8.3
+   Compiling opaque-debug v0.3.1
+   Compiling rustls v0.23.49
+   Compiling linux-raw-sys v0.12.1
+   Compiling bitflags v2.13.2
+   Compiling once_cell v1.21.4
+   Compiling poly1305 v0.8.0
+   Compiling password-hash v0.5.0
+   Compiling blake2 v0.10.6
+   Compiling chacha20 v0.9.1
+   Compiling aead v0.5.2
+   Compiling fastrand v2.5.0
+   Compiling tempfile v3.20.0
+   Compiling chacha20poly1305 v0.10.1
+   Compiling argon2 v0.5.3
+   Compiling rustls-pemfile v2.2.0
+   Compiling lz4_flex v1.0.0
+   Compiling rustls-webpki v0.103.17
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/sql-fast-draft)
+warning: function `crc_table` is never used
+  --> src/lib.rs:84:10
+   |
+84 | const fn crc_table() -> [u32; 256] {
+   |          ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `CRC_TABLE` is never used
+   --> src/lib.rs:103:7
+    |
+103 | const CRC_TABLE: [u32; 256] = crc_table();
+    |       ^^^^^^^^^
+
+warning: function `slicing_tables` is never used
+   --> src/lib.rs:104:10
+    |
+104 | const fn slicing_tables() -> [[u32; 256]; 8] {
+    |          ^^^^^^^^^^^^^^
+
+warning: constant `CRC_SLICES` is never used
+   --> src/lib.rs:119:7
+    |
+119 | const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
+    |       ^^^^^^^^^^
+
+warning: function `crc_update_portable` is never used
+   --> src/lib.rs:121:4
+    |
+121 | fn crc_update_portable(mut c: u32, d: &[u8]) -> u32 {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `encode_page` is never used
+   --> src/lib.rs:366:4
+    |
+366 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:431:4
+    |
+431 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: constant `MAX_HIST_FRAME` is never used
+  --> src/election_transport.rs:13:7
+   |
+13 | const MAX_HIST_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
+   |       ^^^^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 8 warnings
+    Finished `release` profile [optimized] target(s) in 8m 01s
+     Running tests/sql_complex_join.rs (target/release/deps/sql_complex_join-a6f6268d8c744cec)
+
+running 1 test
+test aliases_three_tables_indexed_non_primary_and_order ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/sql_sort.rs (target/release/deps/sql_sort-bf0d57967d8eb53c)
+
+running 4 tests
+test actual_external_spill_sql_exact_reference_and_callback_rollback ... ok
+test checked_projected_row_budget_and_duplicate_amplification ... ok
+test exact_distinct_null_signed_zero_sort_deterministic_and_prepared ... ok
+test multiple_order_keys_mixed_directions_and_ties ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.75s
+

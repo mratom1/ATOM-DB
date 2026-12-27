@@ -414,6 +414,45 @@ unsafe fn convert_params(params:*const AtomValue,count:usize,mask:u64)->FResult<
     }
     Ok(values)
 }
+/// Streaming sorted input. Callback returns 0 for a row, 1 for EOF, any
+/// other value for cancellation. It must fill id and all value slots with
+/// buffers valid until the next callback or return from this API.
+pub type BulkRowCallback=Option<unsafe extern "C" fn(*mut c_void,*mut u64,*mut AtomValue,usize)->i32>;
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_bulk_insert_sorted(
+    handle:u64,table:*const u8,table_len:usize,mask:u64,callback:BulkRowCallback,user:*mut c_void,inserted:*mut u64
+)->i32{
+    boundary(||{
+        if inserted.is_null(){return Err(failure(INVALID,"missing bulk count output"));}
+        unsafe{inserted.write(0);}
+        let table=unsafe{read_utf8(table,table_len,63)?};
+        if table.is_empty()||mask&!SUPPORTED_TYPES!=0||mask&BASE_TYPES!=BASE_TYPES{return Err(failure(INVALID,"invalid bulk table or type capability mask"));}
+        let callback=callback.ok_or_else(||failure(INVALID,"bulk row callback required"))?;
+        with_rel(handle,|db|{
+            let mut tx=db.transaction()?;
+            let schema=tx.table(table)?;
+            if schema.rows!=0||!schema.indexes.is_empty(){return Err(failure(INVALID,"sorted bulk requires an empty unindexed table"));}
+            let width=schema.schema.columns.len();
+            let mut slots=vec![AtomValue::new(u32::MAX);width];
+            let mut callback_error=None;let mut done=false;
+            let rows=std::iter::from_fn(||{
+                if done{return None;}
+                slots.fill(AtomValue::new(u32::MAX));let mut id=0;
+                let status=unsafe{callback(user,&mut id,slots.as_mut_ptr(),width)};
+                if status==1{done=true;return None;}
+                if status!=0{done=true;callback_error=Some(failure(CANCELLED,"bulk source cancelled"));return Some(Err(Error::Invalid("bulk source cancelled")));}
+                match unsafe{convert_params(slots.as_ptr(),width,mask)}{
+                    Ok(values)=>Some(Ok(crate::relational::Row{id,values})),
+                    Err(e)=>{done=true;callback_error=Some(e);Some(Err(Error::Invalid("invalid bulk row")))}
+                }
+            });
+            let result=tx.bulk_insert_sorted(table,rows);
+            if let Some(e)=callback_error{return Err(e);}
+            let count=result?;tx.commit()?;
+            unsafe{inserted.write(count);}Ok(())
+        })
+    })
+}
 fn deliver_sql(callback:SqlCallback,user:*mut c_void,event:Event,cancelled:&mut bool,mask:u64)->crate::Result<()>{
     if matches!(&event,Event::Row(row) if row.iter().any(|v|!allowed(mask,AtomValue::from_value(v).tag))){return Err(Error::Invalid("SQL result type not negotiated"));}
     let Some(cb)=callback else{return Ok(());};

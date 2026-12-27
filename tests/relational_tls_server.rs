@@ -519,3 +519,23 @@ fn actual_remote_snapshot_multiple_requests_and_conflict_acl(){
     drop(reader); // disconnect discards snapshot, no writer transaction outstanding.
     f.shutdown();
 }
+
+#[test]
+fn aliased_multitable_join_authorizes_every_table_before_output(){
+    let mut f=Fixture::new();
+    let mut reader=f.client("reader",READ);
+    let mut writer=f.client("writer",WRITE);
+    let good="SELECT a.id,b.word,c.word FROM public_data a JOIN public_data b ON a.id=b.id JOIN public_data c ON b.id=c.id WHERE a.id=0 ORDER BY c.word";
+    let bad="SELECT a.id,b.word,c.word FROM public_data a JOIN public_data b ON a.id=b.id JOIN private_data c ON b.id=c.id WHERE a.id=0 ORDER BY c.word";
+    let mut seen=0;
+    assert_eq!(reader.execute_batch(good,&[],10,8192,|_|{seen+=1;Ok(true)}).unwrap(),server::OK);
+    assert!(seen>0);seen=0;
+    for q in [bad.to_owned(),format!("EXPLAIN {bad}"),format!("EXPLAIN ANALYZE {bad}")]{
+        assert_eq!(reader.execute_batch(&q,&[],10,8192,|_|{seen+=1;Ok(true)}).unwrap(),server::DENIED);
+        assert_eq!(seen,0);
+    }
+    assert_eq!(writer.begin_snapshot().unwrap(),server::OK);
+    assert_eq!(writer.snapshot_query(bad,&[],10,8192,|_|{seen+=1;Ok(true)}).unwrap(),server::DENIED);
+    assert_eq!(seen,0);
+    reader.quit().unwrap();writer.quit().unwrap();f.shutdown();
+}

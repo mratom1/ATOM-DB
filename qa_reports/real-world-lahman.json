@@ -1,0 +1,19 @@
+{
+  "source": "https://github.com/jknecht/baseball-archive-sqlite/releases/tag/2022",
+  "source_sha256": "d688f51113bfce19d7314f9824ea0d080c074b5d106493bfea2ac8d3bfb8d3e2",
+  "source_bytes": 69300224,
+  "source_unchanged": true,
+  "tables": 27,
+  "exact_rows": 610197,
+  "data_only_bytes": 120882832,
+  "data_and_verify_seconds": 287.9520126130001,
+  "index_result": {
+    "mapped": 78,
+    "source_indexes": 78,
+    "exact_reopened": 610197,
+    "bytes": 1489555544,
+    "seconds": 483.46176041499984
+  },
+  "fallback_columns": 1,
+  "index_semantics": "ordinary binary index mapping; text/composite exact equality only, not full source B-tree range semantics"
+}

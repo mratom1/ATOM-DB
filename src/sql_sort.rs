@@ -15,11 +15,11 @@ const FRAME_OVERHEAD:u64=21;
 #[derive(Debug)]
 pub(super) struct SortQuery{
     pub table:String,pub projection:Vec<String>,pub filter:Option<Filter>,pub distinct:bool,
-    pub order:Option<(String,bool)>,pub limit:Option<u64>,pub offset:u64,
+    pub order:Vec<(String,bool)>,pub limit:Option<u64>,pub offset:u64,
 }
 struct Checked{indices:Vec<Option<usize>>,names:Vec<String>,order:Order}
 #[derive(Clone,Copy)]
-struct Order{key:Option<usize>,descending:bool}
+struct Order{keys:[Option<(usize,bool)>;8]}
 #[derive(Debug,PartialEq)]
 struct SortRow{id:u64,values:Vec<Value>}
 fn compare_values(a:&[Value],b:&[Value])->Ordering{
@@ -27,9 +27,10 @@ fn compare_values(a:&[Value],b:&[Value])->Ordering{
     a.len().cmp(&b.len())
 }
 impl Order{
+    fn single(key:usize,descending:bool)->Self{let mut keys=[None;8];keys[0]=Some((key,descending));Self{keys}}
     fn compare(self,a:&SortRow,b:&SortRow)->Ordering{
-        if let Some(i)=self.key{
-            let mut o=analytics::cmp(&a.values[i],&b.values[i]);if self.descending{o=o.reverse();}
+        for (i,descending) in self.keys.into_iter().flatten(){
+            let mut o=analytics::cmp(&a.values[i],&b.values[i]);if descending{o=o.reverse();}
             if o!=Ordering::Equal{return o;}
         }
         compare_values(&a.values,&b.values).then_with(||a.id.cmp(&b.id))
@@ -40,10 +41,13 @@ fn check(q:&SortQuery,s:&Schema)->Result<Checked>{
     let names=if q.projection==["*"]{std::iter::once("id".into()).chain(s.columns.iter().map(|c|c.name.clone())).collect::<Vec<_>>()}else{q.projection.clone()};
     if names.is_empty()||names.len()>MAX_COLUMNS{return Err(Error::Invalid("sort projection limit"));}
     let indices=names.iter().map(|n|if n=="id"{Ok(None)}else{s.column_index(n).map(Some)}).collect::<Result<Vec<_>>>()?;
-    let order=if let Some((col,descending))=&q.order{
+    let mut keys=[None;8];
+    if q.order.len()>keys.len(){return Err(Error::Invalid("ORDER BY key limit"));}
+    for (i,(col,descending)) in q.order.iter().enumerate(){
         let key=names.iter().position(|n|n==col).ok_or(Error::Invalid("ORDER BY column must be projected"))?;
-        Order{key:Some(key),descending:*descending}
-    }else{Order{key:None,descending:false}};
+        keys[i]=Some((key,*descending));
+    }
+    let order=Order{keys};
     Ok(Checked{indices,names,order})
 }
 fn value_payload(v:&Value)->usize{match v{Value::Text(s)=>s.len(),Value::Blob(b)=>b.len(),Value::Json(j)=>j.as_bytes().len(),Value::Uuid(_)=>16,Value::Decimal(_)=>17,_=>0}}
@@ -281,7 +285,7 @@ impl Sorter{
 /// Keeps no row payload or original key text in spill runs.
 pub(crate) struct IndexPairSorter(Sorter);
 impl IndexPairSorter{
-    pub(crate) fn new()->Self{Self(Sorter::new(Order{key:Some(0),descending:false},RUN_BYTES,DISK_BYTES))}
+    pub(crate) fn new()->Self{Self(Sorter::new(Order::single(0,false),RUN_BYTES,DISK_BYTES))}
     pub(crate) fn push(&mut self,hash:u64,row_id:u64)->Result<()>{
         self.0.push(SortRow{id:row_id,values:vec![Value::Unsigned(hash)]})
     }
@@ -292,8 +296,18 @@ impl IndexPairSorter{
         })
     }
 }
+fn ordered_desc_index<'a>(t:&'a crate::relational::TableInfo,q:&SortQuery)->Option<&'a str>{
+    if q.distinct||q.limit.is_none()||q.order.len()!=2||q.order[1]!=("id".into(),true)||!q.order[0].1{return None;}
+    let col=t.schema.column_index(&q.order[0].0).ok()?;
+    if t.schema.columns[col].nullable{return None;}
+    t.indexes.iter().find(|i| i.column as usize==col&&i.entries==t.rows&&!i.unique&&i.predicate.is_none()&&i.included.is_empty()&&i.key_kind==crate::relational::IndexKeyKind::Numeric).map(|i|i.name.as_str())
+}
 pub(super) fn explain(tx:&mut RelTx<'_>,q:&SortQuery,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
     let t=tx.table(&q.table)?;check(&q,&t.schema)?;
+    if let Some(index)=ordered_desc_index(&t,q){
+        out(Event::Columns(vec!["plan".into()]))?;
+        return out(Event::Row(vec![Value::Text(format!("ORDERED DESCENDING POSTING INDEX {index} LIMIT EARLY STOP"))]));
+    }
     let plan=choose_plan(&t,&q.filter,false,false)?;
     out(Event::Columns(vec!["plan".into()]))?;
     out(Event::Row(vec![Value::Text(format!("BOUNDED EXTERNAL{} SORT (ENCRYPTED SPILL) -> {}",if q.distinct{" DISTINCT"}else{""},plan_label(&plan)))]))
@@ -303,6 +317,20 @@ pub(super) fn execute(tx:&mut RelTx<'_>,q:SortQuery,control:&mut QueryControl,ou
     let plan=choose_plan(&t,&q.filter,false,false)?;
     out(Event::Columns(checked.names))?;
     if q.limit==Some(0){return Ok(());}
+    if let Some(index)=ordered_desc_index(&t,&q){
+        let mut skip=q.offset;let mut emitted=0u64;let limit=q.limit.unwrap();
+        tx.scan_posting_desc(&q.table,index,|row|{
+            control.charge()?;
+            if predicate(&t.schema,&row,&q.filter)?{
+                if skip>0{skip-=1;}else{
+                    out(Event::Row(project(row,&checked.indices)?.values))?;
+                    emitted=emitted.checked_add(1).ok_or(Error::Invalid("sort result count overflow"))?;
+                }
+            }
+            Ok(emitted<limit)
+        })?;
+        return Ok(());
+    }
     let mut sorter=Sorter::new(checked.order,RUN_BYTES,DISK_BYTES).with_distinct(q.distinct);
     let mut visit=|row:Row|->Result<bool>{
         control.charge()?;
@@ -368,7 +396,7 @@ mod tests{
     }
     #[test]
     fn actual_multi_pass_merge_exact_and_cleanup_on_cancel_or_disk_bound(){
-        let order=Order{key:Some(0),descending:true};
+        let order=Order::single(0,true);
         let mut sorter=Sorter::new(order,512,1024*1024);
         let mut reference=vec![];
         for i in 0..100{
@@ -389,7 +417,7 @@ mod tests{
     }
     #[test]
     fn run_and_intermediate_distinct_pruning_exact_tuple_semantics(){
-        let order=Order{key:Some(0),descending:true};
+        let order=Order::single(0,true);
         let mut sorter=Sorter::new(order,512,1024*1024).with_distinct(true);
         for i in 0..100{sorter.push(row(i,&format!("{:03}",i%7))).unwrap();}
         assert!(sorter.runs.len()>FAN_IN);

@@ -52,3 +52,79 @@ fn checked_projected_row_budget_and_duplicate_amplification(){
     assert!(sql::execute_script(&mut db,"SELECT word,word FROM t ORDER BY word",|_|Ok(())).is_err());
     assert_eq!(query(&mut db,"SELECT COUNT(*) FROM t",&[]),vec![vec![Value::Unsigned(7)]]);
 }
+
+#[test]
+fn multiple_order_keys_mixed_directions_and_ties(){
+    use atomdb::{relational::{RelDb,Value},sql};
+    let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("multi.atomdb"),4096).unwrap();
+    sql::execute_script(&mut db,"CREATE TABLE items(id UNSIGNED PRIMARY KEY, group_id INTEGER, title TEXT); INSERT INTO items VALUES(1,2,'z'),(2,2,'a'),(3,1,'b'),(4,2,'a'),(5,1,'a')",|_|Ok(())).unwrap();
+    let mut rows=Vec::new();
+    sql::execute_script(&mut db,"SELECT id,group_id,title FROM items ORDER BY group_id DESC,title ASC,id DESC",|e|{if let Event::Row(v)=e{rows.push(v)}Ok(())}).unwrap();
+    assert_eq!(rows.iter().map(|r|r[0].clone()).collect::<Vec<_>>(),vec![Value::Unsigned(4),Value::Unsigned(2),Value::Unsigned(1),Value::Unsigned(5),Value::Unsigned(3)]);
+}
+
+#[test]
+fn ordered_desc_posting_early_limit_exact_ties_filter_offsets_reopen(){
+    let d=tempfile::tempdir().unwrap();let path=d.path().join("ordered.atomdb");
+    let mut db=RelDb::create_encrypted(&path,4096,b"fixture",None).unwrap();
+    sql::execute_script(&mut db,"CREATE TABLE time_rows(id UNSIGNED PRIMARY KEY, created INTEGER NOT NULL, active BOOLEAN NOT NULL, payload TEXT NOT NULL);",|_|Ok(())).unwrap();
+    let mut tx=db.transaction().unwrap();
+    tx.bulk_insert_sorted("time_rows",(0..5000u64).map(|i|Ok(Row{id:i,values:vec![Value::Integer((i/7)as i64),Value::Boolean(i%3!=0),Value::Text("payload".repeat(40))]}))).unwrap();
+    tx.commit().unwrap();
+    let q="SELECT id,created FROM time_rows WHERE active=true ORDER BY created DESC,id DESC LIMIT 20 OFFSET 7";
+    let expected=query(&mut db,q,&[]);
+    sql::execute_script(&mut db,"CREATE INDEX ix_created ON time_rows(created)",|_|Ok(())).unwrap();
+    assert_eq!(query(&mut db,q,&[]),expected);
+    let explain=query(&mut db,&format!("EXPLAIN {q}"),&[]);
+    assert!(matches!(&explain[0][0],Value::Text(p)if p.contains("ORDERED DESCENDING POSTING INDEX ix_created")));
+    assert_eq!(query(&mut db,"SELECT id,created FROM time_rows ORDER BY created DESC,id DESC LIMIT 0",&[]),Vec::<Vec<Value>>::new());
+    drop(db);let mut db=RelDb::open_encrypted(&path,b"fixture",None).unwrap();
+    assert_eq!(query(&mut db,q,&[]),expected);
+    assert_eq!(db.check().unwrap(),(1,5000));
+}
+
+#[test]
+fn singleton_posting_updates_reopen_and_compact(){
+    let d=tempfile::tempdir().unwrap();let path=d.path().join("singles.atomdb");let compact=d.path().join("compact.atomdb");
+    let mut db=RelDb::create_encrypted(&path,4096,b"fixture",None).unwrap();
+    sql::execute_script(&mut db,"CREATE TABLE numbers(id UNSIGNED PRIMARY KEY,n UNSIGNED NOT NULL);",|_|Ok(())).unwrap();
+    let mut tx=db.transaction().unwrap();
+    tx.bulk_insert_sorted("numbers",(0..10000u64).map(|id|Ok(Row{id,values:vec![Value::Unsigned(id)]}))).unwrap();tx.commit().unwrap();
+    sql::execute_script(&mut db,"CREATE INDEX ix_n ON numbers(n)",|_|Ok(())).unwrap();
+    // Previously 10k singleton posting trees consumed at least 40 MiB.
+    assert!(std::fs::metadata(&path).unwrap().len()<4*1024*1024);
+    assert_eq!(query(&mut db,"SELECT id FROM numbers WHERE n=5",&[]),vec![vec![Value::Unsigned(5)]]);
+    sql::execute_script(&mut db,"INSERT INTO numbers VALUES(10001,5); UPDATE numbers SET n=5 WHERE id=6; DELETE FROM numbers WHERE id=5; DELETE FROM numbers WHERE id=10001",|_|Ok(())).unwrap();
+    assert_eq!(query(&mut db,"SELECT id FROM numbers WHERE n=5",&[]),vec![vec![Value::Unsigned(6)]]);
+    assert_eq!(db.check().unwrap(),(1,9999));
+    drop(db);let mut db=RelDb::open_encrypted(&path,b"fixture",None).unwrap();
+    assert_eq!(query(&mut db,"SELECT id,n FROM numbers ORDER BY n DESC,id DESC LIMIT 2",&[]),vec![vec![Value::Unsigned(9999),Value::Unsigned(9999)],vec![Value::Unsigned(9998),Value::Unsigned(9998)]]);
+    atomdb::compact::encrypted_relational(&mut db,&compact,b"new",None).unwrap();
+    let mut c=RelDb::open_encrypted(&compact,b"new",None).unwrap();assert_eq!(c.check().unwrap(),(1,9999));
+    assert_eq!(query(&mut c,"SELECT id FROM numbers WHERE n=5",&[]),vec![vec![Value::Unsigned(6)]]);
+}
+
+#[test]
+fn relational_medium_inline_size_and_mutation_splits(){
+    let d=tempfile::tempdir().unwrap();let path=d.path().join("medium.atomdb");
+    let mut db=RelDb::create_encrypted(&path,4096,b"fixture",None).unwrap();
+    sql::execute_script(&mut db,"CREATE TABLE media_rows(id UNSIGNED PRIMARY KEY, payload TEXT NOT NULL)",|_|Ok(())).unwrap();
+    let mut tx=db.transaction().unwrap();
+    tx.bulk_insert_sorted("media_rows",(0..10000u64).map(|id|Ok(Row{id,values:vec![Value::Text(format!("{id:08}{}", "x".repeat(780)))]}))).unwrap();tx.commit().unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len()<14*1024*1024);
+    let mut tx=db.transaction().unwrap();
+    for id in (0..10000u64).step_by(41){tx.update("media_rows",Row{id,values:vec![Value::Text(format!("{id:08}{}","y".repeat(1900)))]}).unwrap();}
+    for id in (1..10000u64).step_by(43){tx.delete("media_rows",id).unwrap();}
+    tx.commit().unwrap();drop(db);
+    let mut db=RelDb::open_encrypted(&path,b"fixture",None).unwrap();
+    let mut count=0;
+    sql::execute_script(&mut db,"SELECT * FROM media_rows ORDER BY id",|e|{
+        if let Event::Row(r)=e{
+            let Value::Unsigned(id)=r[0] else{panic!()};
+            if (id>0&&(id-1)%43==0){panic!("deleted row");}
+            let text=if id%41==0{format!("{id:08}{}","y".repeat(1900))}else{format!("{id:08}{}","x".repeat(780))};
+            assert_eq!(r[1],Value::Text(text));count+=1;
+        }Ok(())
+    }).unwrap();
+    assert_eq!(db.check().unwrap(),(1,count));
+}

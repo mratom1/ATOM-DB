@@ -1,0 +1,9 @@
+EncryptedCompactReport {
+    source_generation: 1778,
+    records: 354029,
+    tables: 3,
+    source_logical_bytes: 1277169664,
+    destination_logical_bytes: 557744128,
+    source_physical_bytes: 1289646120,
+    destination_physical_bytes: 563194944,
+}

@@ -10,6 +10,8 @@ use analytics::{Aggregate,Analytics,Projection,Having};
 #[path="sql_join.rs"]
 mod join;
 use join::{Join,Qualified};
+#[path="sql_complex_join.rs"]
+mod complex_join;
 #[path="sql_sort.rs"]
 mod sorting;
 use sorting::SortQuery;
@@ -201,6 +203,7 @@ enum Stmt {
     },
     Analytics(Analytics),
     Join(Join),
+    ComplexJoin(complex_join::ComplexJoin),
     Sort(SortQuery),
     Update(String, Vec<(String, Literal)>, u64),
     Delete(String, u64),
@@ -361,6 +364,39 @@ impl Parser {
         let (limit,offset)=self.pagination()?;
         let names=projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("JOIN aggregate projection not supported"))}).collect::<Result<Vec<_>>>()?;
         Ok(Stmt::Join(Join{left,right,left_key,names,filter,limit,offset}))
+    }
+    fn optional_join_alias(&mut self,table:&str)->Result<String>{
+        if self.kw("as"){return self.ident();}
+        if matches!(self.peek(),Some(Tok::Word(w)) if !["where","group","having","order","limit","offset","join","inner","left","right","full","cross","on","union","intersect","except"].contains(&w.as_str())){
+            return self.ident();
+        }
+        Ok(table.into())
+    }
+    fn complex_join_statement(&mut self,first:String,alias:String,projections:Vec<Projection>)->Result<Stmt>{
+        use complex_join::{ComplexJoin,TableRef,Step};
+        let mut tables=vec![TableRef{table:first,alias}];let mut steps=Vec::new();
+        loop{
+            if tables.len()>=4{return Err(Error::Invalid("JOIN table limit"));}
+            let table=self.ident()?;let alias=self.optional_join_alias(&table)?;
+            if tables.iter().any(|t|t.alias==alias){return Err(Error::Invalid("duplicate JOIN alias"));}
+            self.need("on")?;let a=self.qualified()?;self.expect('=')?;let b=self.qualified()?;
+            let (left,right)=if b.table==alias&&tables.iter().any(|t|t.alias==a.table){(a,b)}
+            else if a.table==alias&&tables.iter().any(|t|t.alias==b.table){(b,a)}
+            else{return Err(Error::Invalid("JOIN ON must refer to new and prior table"));};
+            tables.push(TableRef{table,alias});steps.push(Step{left,right});
+            if self.kw("inner"){self.need("join")?;}else if !self.kw("join"){break;}
+        }
+        let filter=if self.kw("where"){let q=self.qualified()?;Some((q.table,self.filter_at(q.column)?))}else{None};
+        let mut order=Vec::new();
+        if self.kw("order"){self.need("by")?;loop{
+            if order.len()>=8{return Err(Error::Invalid("JOIN ORDER BY key limit"));}
+            let q=self.qualified()?;let desc=self.kw("desc");if !desc{self.kw("asc");}
+            order.push((format!("{}.{}",q.table,q.column),desc));
+            if !self.sym(','){break;}
+        }}
+        let (limit,offset)=self.pagination()?;
+        let names=projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("JOIN aggregate projection not supported"))}).collect::<Result<Vec<_>>>()?;
+        Ok(Stmt::ComplexJoin(ComplexJoin{tables,steps,names,filter,order,limit,offset}))
     }
     fn pagination(&mut self)->Result<(Option<u64>,u64)>{
         let limit=if self.kw("limit"){Some(self.literal()?.id()?)}else{None};
@@ -569,8 +605,15 @@ impl Parser {
             else{loop{projections.push(self.analytics_projection()?);if projections.len()>257{return Err(Error::Invalid("projection limit"));}if !self.sym(','){break;}}}
             self.need("from")?;
             let table=self.ident()?;
+            let alias=self.optional_join_alias(&table)?;
             let joined=if self.kw("inner"){self.need("join")?;true}else{self.kw("join")};
-            if joined{if distinct{return Err(Error::Invalid("DISTINCT JOIN not supported"));}return self.join_statement(table,projections);}
+            if joined{
+                if distinct{return Err(Error::Invalid("DISTINCT JOIN not supported"));}
+                let complex=alias!=table||!matches!(self.tokens.get(self.i+1),Some(Tok::Word(w)) if w=="on")||self.tokens[self.i..].iter().take_while(|t|**t!=Tok::Sym(';')).any(|t|matches!(t,Tok::Word(w) if w=="join"));
+                if complex{return self.complex_join_statement(table,alias,projections);}
+                return self.join_statement(table,projections);
+            }
+            if alias!=table{return Err(Error::Invalid("single-table alias not supported"));}
             let filter=if self.kw("where"){Some(self.filter()?)}else{None};
             let group=if self.kw("group"){self.need("by")?;Some(self.ident()?)}else{None};
             let having=if self.kw("having"){
@@ -580,23 +623,31 @@ impl Parser {
                 else{return Err(Error::Invalid("HAVING requires comparison"));};
                 Some(Having{expression,cmp,value:self.literal()?})
             }else{None};
-            let order=if self.kw("order"){
-                self.need("by")?;let col=self.ident()?;let descending=self.kw("desc");if !descending{self.kw("asc");}Some((col,descending))
-            }else{None};
+            let mut order=Vec::new();
+            if self.kw("order"){
+                self.need("by")?;
+                loop{
+                    if order.len()>=8{return Err(Error::Invalid("ORDER BY key limit"));}
+                    let col=self.ident()?;let descending=self.kw("desc");if !descending{self.kw("asc");}
+                    order.push((col,descending));
+                    if !self.sym(','){break;}
+                }
+            }
             let (limit,offset)=self.pagination()?;
             let count=projections==[Projection::Aggregate(Aggregate::Count,None)];
             let analytical=group.is_some()||having.is_some()||!count&&projections.iter().any(|p|matches!(p,Projection::Aggregate(..)));
             if analytical{
                 if distinct{return Err(Error::Invalid("DISTINCT aggregate not supported"));}
-                return Ok(Stmt::Analytics(Analytics{table,projections,filter,group,having,order,limit,offset}));
+                if order.len()>1{return Err(Error::Invalid("multiple aggregate ORDER BY keys not supported"));}
+                return Ok(Stmt::Analytics(Analytics{table,projections,filter,group,having,order:order.into_iter().next(),limit,offset}));
             }
-            let needs_sort=distinct||order.as_ref().is_some_and(|(col,desc)|col!="id"||*desc);
+            let needs_sort=distinct||order.len()>1||order.first().is_some_and(|(col,desc)|col!="id"||*desc);
             if needs_sort{
                 if count{return Err(Error::Invalid("DISTINCT/ORDER BY aggregate not supported"));}
                 let projection=projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("unsupported sort projection"))}).collect::<Result<Vec<_>>>()?;
                 return Ok(Stmt::Sort(SortQuery{table,projection,filter,distinct,order,limit,offset}));
             }
-            let order_by_id=order.is_some();
+            let order_by_id=!order.is_empty();
             let projection=if count{vec![]}else{projections.into_iter().map(|p|match p{Projection::Column(c)=>Ok(c),_=>Err(Error::Invalid("unsupported projection"))}).collect::<Result<Vec<_>>>()?};
             return Ok(Stmt::Select{table,projection,count,filter,limit,offset,order_by_id});
         }
@@ -852,6 +903,7 @@ fn explain_query(tx:&mut RelTx<'_>,stmt:&Stmt,out:&mut dyn FnMut(Event)->Result<
     match stmt{
         Stmt::Analytics(a)=>analytics::explain(tx,a,out),
         Stmt::Join(j)=>join::explain(tx,j,out),
+        Stmt::ComplexJoin(j)=>complex_join::explain(tx,j,out),
         Stmt::Sort(q)=>sorting::explain(tx,q,out),
         Stmt::Select{table,projection,filter,count,order_by_id,..}=>{
             let t=tx.table(table)?;validate_filter(&t.schema,filter)?;
@@ -970,11 +1022,12 @@ fn execute(
         Stmt::RebuildIndex(name)=>{tx.rebuild_index(&name)?;out(Event::Affected(0))}
         Stmt::Analytics(a)=>analytics::execute(tx,a,control,out),
         Stmt::Join(j)=>join::execute(tx,j,control,out),
+        Stmt::ComplexJoin(j)=>complex_join::execute(tx,j,control,out),
         Stmt::Sort(q)=>sorting::execute(tx,q,control,out),
         Stmt::Explain(stmt)=>explain_query(tx,&stmt,out),
         Stmt::ExplainAnalyze(stmt)=>{
             // Parser admits SELECT only; recheck here as a defense in depth.
-            if !matches!(*stmt,Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Join(_)|Stmt::Sort(_)){return Err(Error::Invalid("EXPLAIN ANALYZE requires SELECT"));}
+            if !matches!(*stmt,Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Join(_)|Stmt::ComplexJoin(_)|Stmt::Sort(_)){return Err(Error::Invalid("EXPLAIN ANALYZE requires SELECT"));}
             let mut label=None;
             explain_query(tx,&stmt,&mut |event|{
                 if let Event::Row(mut values)=event{if values.len()!=1||label.is_some(){return Err(Error::Corrupt("EXPLAIN plan output"));}label=values.pop();}
@@ -1374,7 +1427,7 @@ impl PreparedStatement {
     pub fn execute_read_only(&self,db:&mut RelDb,parameters:&[Value],control:&mut QueryControl,mut out:impl FnMut(Event)->Result<()>)->Result<()>{
         control.check()?;
         let stmt=self.bound_statement(parameters)?;
-        if !matches!(&stmt,Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Join(_)|Stmt::Sort(_)|Stmt::Explain(_)|Stmt::ExplainAnalyze(_)|Stmt::ShowTables(..)|Stmt::Describe(_)|Stmt::ShowIndexes(_)|Stmt::ShowChecks(_)|Stmt::ShowForeignKeys(_)|Stmt::ShowStatus){
+        if !matches!(&stmt,Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Join(_)|Stmt::ComplexJoin(_)|Stmt::Sort(_)|Stmt::Explain(_)|Stmt::ExplainAnalyze(_)|Stmt::ShowTables(..)|Stmt::Describe(_)|Stmt::ShowIndexes(_)|Stmt::ShowChecks(_)|Stmt::ShowForeignKeys(_)|Stmt::ShowStatus){
             return Err(Error::Invalid("read-only SQL operation required"));
         }
         let mut tx=db.transaction()?;
@@ -1414,10 +1467,11 @@ fn authorize_remote_statement(tx:&mut RelTx<'_>,stmt:&Stmt,authorize:&mut impl F
     // access or plan output (including EXPLAIN/EXPLAIN ANALYZE).
     if expanded {
         match stmt {
-            Stmt::Explain(inner)|Stmt::ExplainAnalyze(inner) if matches!(inner.as_ref(),Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Join(_)|Stmt::Sort(_)) =>
+            Stmt::Explain(inner)|Stmt::ExplainAnalyze(inner) if matches!(inner.as_ref(),Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Join(_)|Stmt::ComplexJoin(_)|Stmt::Sort(_)) =>
                 return authorize_remote_statement(tx,inner,authorize,true),
             Stmt::Analytics(a)=>return authorize_table(tx,&a.table,false,authorize).map(|_|()),
             Stmt::Sort(q)=>return authorize_table(tx,&q.table,false,authorize).map(|_|()),
+            Stmt::ComplexJoin(j)=>{for t in &j.tables{authorize_table(tx,&t.table,false,authorize)?;}return Ok(());},
             Stmt::Join(j)=>{
                 authorize_table(tx,&j.left,false,authorize)?;
                 authorize_table(tx,&j.right,false,authorize)?;
@@ -1503,8 +1557,8 @@ fn parse_bounded_batch(sql:&str,parameters:&[Value])->Result<Vec<Stmt>>{
 }
 fn snapshot_read_stmt(stmt:&Stmt)->bool{
     match stmt{
-        Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Sort(_)|Stmt::Join(_)=>true,
-        Stmt::Explain(inner)|Stmt::ExplainAnalyze(inner)=>matches!(inner.as_ref(),Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Sort(_)|Stmt::Join(_)),
+        Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Sort(_)|Stmt::Join(_)|Stmt::ComplexJoin(_)=>true,
+        Stmt::Explain(inner)|Stmt::ExplainAnalyze(inner)=>matches!(inner.as_ref(),Stmt::Select{..}|Stmt::Analytics(_)|Stmt::Sort(_)|Stmt::Join(_)|Stmt::ComplexJoin(_)),
         _=>false
     }
 }
