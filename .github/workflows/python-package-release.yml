@@ -1,0 +1,19 @@
+name: Append verified Python wheels to licensed release
+on:
+  push:
+    branches: [main]
+    paths: ['release/python-packages.json']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    if: github.repository == 'mratom1/ATOM-DB' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact runtime-tested wheels and append release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/prepare_python_distribution.py release/python-packages.json --output prepared-python --append-release

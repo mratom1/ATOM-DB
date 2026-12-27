@@ -1,13 +1,51 @@
 #!/usr/bin/env python3
 """Create and test an offline, native platform-specific Node-API npm tarball."""
-import argparse, hashlib, json, os, platform, shutil, subprocess, tarfile, tempfile, urllib.request
+import argparse, gzip, hashlib, json, os, platform, re, shutil, subprocess, sys, tarfile, tempfile, urllib.request
 from pathlib import Path
 from package_embedded_sdk import add_licenses
 ROOT = Path(__file__).resolve().parents[1]
 NODE_VERSION = '22.16.0'
 
 def checked(*args, cwd=None, env=None, capture=False):
-    return subprocess.run([str(x) for x in args], cwd=cwd, env=env, check=True, text=True, capture_output=capture)
+    try:
+        return subprocess.run([str(x) for x in args], cwd=cwd, env=env, check=True, text=True, encoding='utf-8', errors='replace', capture_output=capture)
+    except subprocess.CalledProcessError as e:
+        for name,data in [('stdout',e.stdout),('stderr',e.stderr)]:
+            if not data: continue
+            # Never echo URLs with userinfo or authorization/token-bearing lines.
+            safe=[]
+            for line in data.splitlines():
+                if re.search(r'(?i)(auth[_-]?token|authorization|npm_token|node_auth_token|password|_auth\s*[=:]|bearer\s)',line):
+                    safe.append('[redacted sensitive diagnostic line]')
+                else: safe.append(re.sub(r'(https?://)[^/\s@]+@',r'\1[redacted]@',line))
+            print(f'{name} from failed subprocess:\n'+'\n'.join(safe),file=sys.stderr,flush=True)
+        raise
+
+def package_tarball(stage, dest):
+    """npm-compatible deterministic gzip/tar; never rely on npm packlist or global config."""
+    with dest.open('xb') as raw, gzip.GzipFile(filename='',mode='wb',fileobj=raw,mtime=0) as gz, tarfile.open(fileobj=gz,mode='w',format=tarfile.PAX_FORMAT) as t:
+        for f in sorted(stage.rglob('*'),key=lambda x:x.relative_to(stage).as_posix()):
+            if f.is_symlink(): raise ValueError(f'unsafe staged symlink: {f}')
+            if f.is_dir(): continue
+            if not f.is_file(): raise ValueError(f'unsafe staged file: {f}')
+            name='package/'+f.relative_to(stage).as_posix()
+            i=tarfile.TarInfo(name);i.size=f.stat().st_size;i.mode=0o644;i.mtime=0;i.uid=0;i.gid=0
+            with f.open('rb') as content: t.addfile(i,content)
+
+def npm_command():
+    node=Path(checked('node','-p','process.execPath',capture=True).stdout.strip())
+    paths=[node.parent/'node_modules/npm/bin/npm-cli.js',node.parent.parent/'lib/node_modules/npm/bin/npm-cli.js']
+    npm=shutil.which('npm') or shutil.which('npm.cmd')
+    if npm: paths.append(Path(npm).resolve())
+    for path in paths:
+        if path.name=='npm-cli.js' and path.is_file(): return [str(node),str(path)]
+    raise FileNotFoundError('npm-cli.js missing from installed Node distribution')
+
+def npm_environment(work):
+    env={k:v for k,v in os.environ.items() if k.lower() not in ('atomdb_node_addon','node_path','node_auth_token','npm_token') and not k.lower().startswith('npm_config_')}
+    user=work/'npmrc'; global_=work/'npm-globalrc'; user.touch(); global_.touch()
+    env.update(npm_config_cache=str(work/'npm-cache'),npm_config_offline='true',npm_config_audit='false',npm_config_fund='false',npm_config_userconfig=str(user),npm_config_globalconfig=str(global_))
+    return env
 
 def sha(path):
     with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
@@ -56,27 +94,26 @@ def main():
         else:
             checked('c++','-std=c++17','-O2','-DNAPI_VERSION=8','-shared','-fPIC',f'-I{inc}',src,f'-L{native}','-latomdb','-Wl,-rpath,$ORIGIN','-o',addon)
         for name in ('index.js','index.d.ts','README.md','LICENSE','NOTICE','package.json'):
-            shutil.copy2(ROOT/'sdk/node'/name,stage/name)
+            (stage/name).write_bytes((ROOT/'sdk/node'/name).read_bytes().replace(b'\r\n',b'\n'))
         add_licenses(stage,'cargo')
         package=json.loads((stage/'package.json').read_text())
         package.update({'os':[system],'cpu':[arch],'files':['index.js','index.d.ts','README.md','LICENSE','NOTICE','native','third-party-licenses','PACKAGE.json','CHECKSUMS.sha256'],'scripts':{},'private':True})
-        (stage/'package.json').write_text(json.dumps(package,indent=2)+'\n',encoding='utf-8')
-        (stage/'PACKAGE.json').write_text(json.dumps({'commit':a.commit,'version':'0.4.0','node':node_version,'napi':8,'os':system,'arch':arch,'scope':'embedded only; synchronous native C ABI; no remote TLS, no license key, no online account required'},indent=2)+'\n',encoding='utf-8')
+        (stage/'package.json').write_text(json.dumps(package,indent=2)+'\n',encoding='utf-8',newline='\n')
+        (stage/'PACKAGE.json').write_text(json.dumps({'commit':a.commit,'version':'0.4.0','node':node_version,'napi':8,'os':system,'arch':arch,'scope':'embedded only; synchronous native C ABI; no remote TLS, no license key, no online account required'},indent=2)+'\n',encoding='utf-8',newline='\n')
         files=sorted(f for f in stage.rglob('*') if f.is_file())
-        (stage/'CHECKSUMS.sha256').write_text(''.join(f'{sha(f)}  {f.relative_to(stage).as_posix()}\n' for f in files),encoding='utf-8')
-        npm = shutil.which('npm.cmd' if system=='win32' else 'npm'); assert npm
-        env=os.environ.copy(); env.pop('ATOMDB_NODE_ADDON',None); env.pop('NODE_PATH',None); env['npm_config_cache']=str(work/'npm-cache'); env['npm_config_offline']='true'; env['npm_config_audit']='false'; env['npm_config_fund']='false'
-        packed=checked(npm,'pack','--ignore-scripts','--json',cwd=stage,env=env,capture=True)
-        pack=stage/json.loads(packed.stdout)[0]['filename']; assert pack.is_file()
+        (stage/'CHECKSUMS.sha256').write_text(''.join(f'{sha(f)}  {f.relative_to(stage).as_posix()}\n' for f in files),encoding='utf-8',newline='\n')
+        npm=npm_command(); env=npm_environment(work)
+        pack=work/'mratom-atomdb-0.4.0.tgz'; package_tarball(stage,pack)
         result=out/f'atomdb-embedded-0.4.0-{system}-{arch}-{a.commit[:7]}.tgz'
-        consumer=work/'consumer'; consumer.mkdir(); (consumer/'package.json').write_text('{"name":"atomdb-qa-consumer","version":"1.0.0","private":true}\n',encoding='utf-8')
-        checked(npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',pack,cwd=consumer,env=env)
+        consumer=work/'consumer'; consumer.mkdir(); (consumer/'package.json').write_text('{"name":"atomdb-qa-consumer","version":"1.0.0","private":true}\n',encoding='utf-8',newline='\n')
+        installed=checked(*npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',pack,cwd=consumer,env=env,capture=True)
+        print(installed.stdout,end='')
         shutil.copy2(ROOT/'sdk/node/consumer-test.js',consumer/'consumer-test.js')
         test=checked('node','consumer-test.js',cwd=consumer,env=env,capture=True)
-        print(test.stdout,end=''); (out/'PACKAGED_NODE_TEST_RESULT.txt').write_text(test.stdout+test.stderr,encoding='utf-8')
+        print(test.stdout,end=''); (out/'PACKAGED_NODE_TEST_RESULT.txt').write_text(test.stdout+test.stderr,encoding='utf-8',newline='\n')
         if result.exists(): raise FileExistsError(result)
         shutil.copy2(pack,result)
-        (out/(result.name+'.sha256')).write_text(f'{sha(result)}  {result.name}\n',encoding='utf-8')
+        (out/(result.name+'.sha256')).write_text(f'{sha(result)}  {result.name}\n',encoding='utf-8',newline='\n')
         print('Verified installed Node package:',result)
 
 if __name__=='__main__': main()

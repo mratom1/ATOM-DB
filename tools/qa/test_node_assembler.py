@@ -12,7 +12,7 @@ class Assembly(unittest.TestCase):
             def write(rel,value):
                 f=src/rel;f.parent.mkdir(exist_ok=True,parents=True);f.write_text(value)
             for rel in a.SHARED:write(rel,'unit fixture '+rel)
-            node={'name':'@atomdb/embedded','version':'0.4.0','license':'Apache-2.0','private':True,'scripts':{},'os':[os_],'cpu':[cpu]}
+            node={'name':'@mratom/atomdb','version':'0.4.0','license':'Apache-2.0','private':True,'scripts':{},'os':[os_],'cpu':[cpu]}
             write('package.json',json.dumps(node));write('PACKAGE.json',json.dumps({'commit':self.commit,'node':'v22.16.0','napi':8,'version':'0.4.0','scope':'embedded only; metadata fixture','os':os_,'arch':cpu}))
             write(f'native/{os_}-{cpu}/atomdb.node','fixture only');write(f'native/{os_}-{cpu}/{a.LIB[os_]}','fixture only')
             write('third-party-licenses/DEPENDENCY-LICENSES.txt',os_+' '+cpu+'\n');write('third-party-licenses/example/LICENSE','fixture license')

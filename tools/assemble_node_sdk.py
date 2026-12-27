@@ -2,6 +2,7 @@
 """Assemble six separately verified native npm tarballs. Never publishes."""
 import argparse, hashlib, json, os, shutil, subprocess, tarfile, tempfile
 from pathlib import Path, PurePosixPath
+from package_node_sdk import package_tarball, checked, npm_command, npm_environment
 ROOT=Path(__file__).resolve().parents[1]
 SYSTEMS=('darwin','linux','win32'); ARCHES=('arm64','x64')
 EXPECTED={(os_,cpu) for os_ in SYSTEMS for cpu in ARCHES}
@@ -36,7 +37,7 @@ def verify_tarball(tgz,dest,commit):
     for path,digest in expected.items():
         if sha(contents[path])!=digest: raise ValueError(f'package file checksum mismatch: {path}')
     meta=json.loads((pkg/'PACKAGE.json').read_text()); node=json.loads((pkg/'package.json').read_text())
-    if node.get('name')!='@atomdb/embedded' or node.get('version')!='0.4.0' or node.get('license')!='Apache-2.0' or node.get('private') is not True or node.get('scripts')!={} or node.get('dependencies') or node.get('optionalDependencies') or node.get('devDependencies'):
+    if node.get('name')!='@mratom/atomdb' or node.get('version')!='0.4.0' or node.get('license')!='Apache-2.0' or node.get('private') is not True or node.get('scripts')!={} or node.get('dependencies') or node.get('optionalDependencies') or node.get('devDependencies'):
         raise ValueError('unexpected native package metadata')
     os_,cpu=meta.get('os'),meta.get('arch')
     if (os_,cpu) not in EXPECTED or node.get('os')!=[os_] or node.get('cpu')!=[cpu] or meta.get('commit')!=commit or meta.get('node')!='v22.16.0' or meta.get('napi')!=8 or meta.get('version')!='0.4.0' or not meta.get('scope','').startswith('embedded only;'):
@@ -73,10 +74,10 @@ def assemble(packages,stage,commit,publishable):
     manifest=normalized[0]; manifest.update({'os':list(SYSTEMS),'cpu':list(ARCHES),'private':not publishable})
     if publishable: manifest['publishConfig']={'access':'public'}
     else: manifest.pop('publishConfig',None)
-    (stage/'package.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8')
-    (stage/'PACKAGE.json').write_text(json.dumps({'commit':commit,'version':'0.4.0','node':'v22.16.0','napi':8,'platforms':['-'.join(x) for x in sorted(EXPECTED)],'scope':'embedded only; no remote capability','source_tarball_sha256':artifact_hashes,'publication_metadata_enabled':publishable},indent=2)+'\n',encoding='utf-8')
-    (stage/'third-party-licenses/DEPENDENCY-LICENSES.txt').write_text('\n'.join(sorted(inventory))+'\n',encoding='utf-8')
-    (stage/'CHECKSUMS.sha256').write_text(''.join(f'{sha(f)}  {rel}\n' for rel,f in sorted(files(stage).items())),encoding='utf-8')
+    (stage/'package.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8',newline='\n')
+    (stage/'PACKAGE.json').write_text(json.dumps({'commit':commit,'version':'0.4.0','node':'v22.16.0','napi':8,'platforms':['-'.join(x) for x in sorted(EXPECTED)],'scope':'embedded only; no remote capability','source_tarball_sha256':artifact_hashes,'publication_metadata_enabled':publishable},indent=2)+'\n',encoding='utf-8',newline='\n')
+    (stage/'third-party-licenses/DEPENDENCY-LICENSES.txt').write_text('\n'.join(sorted(inventory))+'\n',encoding='utf-8',newline='\n')
+    (stage/'CHECKSUMS.sha256').write_text(''.join(f'{sha(f)}  {rel}\n' for rel,f in sorted(files(stage).items())),encoding='utf-8',newline='\n')
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--artifacts',type=Path,required=True); p.add_argument('--output',type=Path,required=True); p.add_argument('--commit',required=True); p.add_argument('--publishable',action='store_true',help='only prepare npm public metadata; does not publish'); a=p.parse_args()
@@ -85,18 +86,15 @@ def main():
     if len(packages)!=6: raise ValueError('exactly six native packages required')
     with tempfile.TemporaryDirectory(prefix='atomdb-node-universal-') as tmp:
         work=Path(tmp); stage=work/'package'; stage.mkdir(); assemble(packages,stage,a.commit,a.publishable)
-        system=subprocess.check_output(['node','-p','process.platform'],text=True).strip()
-        npm=shutil.which('npm.cmd' if system=='win32' else 'npm'); assert npm
-        env=os.environ.copy(); env.pop('ATOMDB_NODE_ADDON',None);env.pop('NODE_PATH',None);env.update(npm_config_cache=str(work/'npm-cache'),npm_config_offline='true',npm_config_audit='false',npm_config_fund='false')
-        result=subprocess.run([npm,'pack','--offline','--ignore-scripts','--json'],cwd=stage,env=env,check=True,text=True,capture_output=True)
-        pack=stage/json.loads(result.stdout)[0]['filename']
+        npm=npm_command();env=npm_environment(work)
+        pack=work/'mratom-atomdb-0.4.0.tgz'; package_tarball(stage,pack)
         consumer=work/'consumer';consumer.mkdir(); (consumer/'package.json').write_text('{"name":"atomdb-universal-consumer","version":"1.0.0","private":true}\n')
-        subprocess.run([npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',str(pack)],cwd=consumer,env=env,check=True)
+        checked(*npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',pack,cwd=consumer,env=env,capture=True)
         shutil.copy2(ROOT/'sdk/node/consumer-test.js',consumer/'consumer-test.js')
-        qa=subprocess.run(['node','consumer-test.js'],cwd=consumer,env=env,check=True,text=True,capture_output=True)
-        (out/'PACKAGED_NODE_TEST_RESULT.txt').write_text(qa.stdout+qa.stderr,encoding='utf-8');print(qa.stdout,end='')
+        qa=checked('node','consumer-test.js',cwd=consumer,env=env,capture=True)
+        (out/'PACKAGED_NODE_TEST_RESULT.txt').write_text(qa.stdout+qa.stderr,encoding='utf-8',newline='\n');print(qa.stdout,end='')
         dest=out/f'atomdb-embedded-0.4.0-universal-{a.commit[:7]}.tgz'
         if dest.exists(): raise FileExistsError(dest)
-        shutil.copy2(pack,dest); (out/(dest.name+'.sha256')).write_text(f'{sha(dest)}  {dest.name}\n',encoding='utf-8');print('Verified universal package:',dest)
+        shutil.copy2(pack,dest); (out/(dest.name+'.sha256')).write_text(f'{sha(dest)}  {dest.name}\n',encoding='utf-8',newline='\n');print('Verified universal package:',dest)
 
 if __name__=='__main__':main()

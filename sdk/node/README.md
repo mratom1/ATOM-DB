@@ -16,7 +16,7 @@ OS (Linux, macOS, Windows) and CPU (x64 or ARM64); do not infer availability
 from the CI configuration alone. Windows may require the matching Microsoft Visual C++ runtime. The universal tarball is assembled only after all six native packages pass and itself passes an isolated npm install and native consumer test on the assembler host. It contains all six architecture-specific native libraries. This preview is not published to npm.
 
 ```js
-const { Database } = require('@atomdb/embedded');
+const { Database } = require('@mratom/atomdb');
 const password = Buffer.from(process.env.MY_DB_PASSWORD || 'local-demo-password');
 const db = new Database('example.atomdb', { create: true, password, journaled: true });
 try {

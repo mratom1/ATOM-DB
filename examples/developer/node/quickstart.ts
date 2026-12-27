@@ -1,4 +1,4 @@
-import { Database } from "@atomdb/embedded";
+import { Database } from "@mratom/atomdb";
 const password=process.env.ATOMDB_DEMO_PASSWORD;
 if (!password || !process.argv[2]) throw new Error("Set demo password and NEW.atomdb");
 const db=new Database(process.argv[2],{create:true,password:Buffer.from(password)});

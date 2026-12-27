@@ -34,7 +34,7 @@ Use each() to stream large results; query collection is bounded. The packaged wh
     cp ../examples/developer/node/quickstart.js .
     node quickstart.js notes.atomdb
 
-    const {Database}=require('@atomdb/embedded');
+    const {Database}=require('@mratom/atomdb');
     const db=new Database('new.atomdb',{create:true,password:Buffer.from('...')});
     db.execute('CREATE TABLE notes(id UNSIGNED PRIMARY KEY,note TEXT)');
     db.execute('INSERT INTO notes VALUES(?,?)',[1n,'မြန်မာ']);
@@ -167,6 +167,6 @@ The source examples are in `examples/developer/` and `examples/sdk_quickstart.rs
 [dependencies]
 atomdb = { git = "https://github.com/mratom1/ATOM-DB.git", tag = "sdk-0.4.0-licensed-20261227" }
 ```
-The release includes the native C ABI header and library; Android uses the verified AAR and Java/Kotlin wrapper; iOS uses the XCFramework. For public Python and npm registry installs, the intended package names are `atomdb-sdk` and `@atomdb/embedded` (final npm scope depends on owner account). They are not published yet. Six desktop OS/CPU wheel and npm native-consumer CI gates are in progress; verified build artifacts can be installed locally before registry publishing. No mandatory ATOM service or internet is needed for embedded use once installed.
+The release includes the native C ABI header and library; Android uses the verified AAR and Java/Kotlin wrapper; iOS uses the XCFramework. For public Python and npm registry installs, the package names are `atomdb-sdk` and `@mratom/atomdb`. The Python wheels have all six native consumer gates passed, including manylinux_2_28 repair; the npm universal gate remains in progress. Registry publishing requires maintainer account trust. Verified local build artifacts and GitHub release assets can be installed before registry publishing. No mandatory ATOM service or internet is needed for embedded use once installed.
 
 မြန်မာ။ GitHub Release မှ OS/CPU ကိုက်ညီသည့် native SDK ရယူပါ။ Python wrapper ကို PYTHONPATH ထည့်၍ app ထဲမှာ တိုက်ရိုက် import လုပ်နိုင်သည်။ Linux x64 released SDK ကို download၊ SHA စစ်၊ သီးခြား consumer directory မှ native encrypted CRUD/reopen အမှန်တကယ် စမ်းအောင်ပြီးဖြစ်သည်။ Source code ကိုလည်း clone လုပ်၍ Rust build သို့မဟုတ် Git dependency အဖြစ် ခေါ်နိုင်သည်။ Python wheel/npm artifact များကို platform အလိုက် install runtime စစ်နေသည်။ Public registry ပေါ် မတင်ရသေးသရွေ့ public install command အောင်ပြီးဟု မဆိုလိုပါ။
