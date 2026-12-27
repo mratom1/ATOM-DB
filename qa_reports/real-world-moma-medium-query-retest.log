@@ -1,0 +1,1 @@
+{"exact": 3, "SQLite_ms": [1527.183007, 164.772925, 163.275777], "prior_native_ms": [19325.315142, 3799.394568, 6276.212744], "compact_medium_native_ms": [8183.170883, 2077.99388, 3276.546004], "scope": "three public department listing queries, concurrent compiles/verification, not isolated benchmark"}

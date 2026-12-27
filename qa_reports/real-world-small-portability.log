@@ -1,0 +1,23 @@
+    Checking atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/sql-fast-draft)
+warning: function `encode_page` is never used
+   --> src/lib.rs:366:4
+    |
+366 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` on by default
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:431:4
+    |
+431 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `posting_for` is never used
+    --> src/relational.rs:2411:4
+     |
+2411 | fn posting_for(db:&mut Db,m:Meta,i:&IndexInfo,key:u64)->Result<Option<Posting>>{
+     |    ^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 3 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.67s

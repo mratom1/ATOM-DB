@@ -128,3 +128,24 @@ fn relational_medium_inline_size_and_mutation_splits(){
     }).unwrap();
     assert_eq!(db.check().unwrap(),(1,count));
 }
+
+#[test]
+fn small_numeric_postings_promote_demote_exact_and_reverse_order(){
+    let d=tempfile::tempdir().unwrap();let p=d.path().join("small.atomdb");let compact=d.path().join("small-copy.atomdb");
+    let mut db=RelDb::create_encrypted(&p,4096,b"fixture",None).unwrap();
+    sql::execute_script(&mut db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY, k UNSIGNED NOT NULL);",|_|Ok(())).unwrap();
+    let mut tx=db.transaction().unwrap();
+    tx.bulk_insert_sorted("t",(0..16000u64).map(|id|Ok(Row{id,values:vec![Value::Unsigned(id/4)]}))).unwrap();tx.commit().unwrap();
+    sql::execute_script(&mut db,"CREATE INDEX ix ON t(k)",|_|Ok(())).unwrap();
+    assert!(std::fs::metadata(&p).unwrap().len()<4*1024*1024);
+    sql::execute_script(&mut db,"INSERT INTO t VALUES(16000,0),(16001,0),(16002,0),(16003,0),(18446744073709551615,0)",|_|Ok(())).unwrap();
+    assert_eq!(query(&mut db,"SELECT id FROM t WHERE k=0",&[]).len(),9);
+    sql::execute_script(&mut db,"DELETE FROM t WHERE id=1; DELETE FROM t WHERE id=16000",|_|Ok(())).unwrap();
+    let got=query(&mut db,"SELECT id,k FROM t WHERE k=0 ORDER BY k DESC,id DESC LIMIT 10",&[]);
+    let expected=[u64::MAX,16003,16002,16001,3,2,0].iter().map(|id|vec![Value::Unsigned(*id),Value::Unsigned(0)]).collect::<Vec<_>>();
+    assert_eq!(got,expected);assert_eq!(db.check().unwrap(),(1,16003));
+    atomdb::compact::encrypted_relational(&mut db,&compact,b"new",None).unwrap();drop(db);
+    let mut c=RelDb::open_encrypted(&compact,b"new",None).unwrap();
+    assert_eq!(query(&mut c,"SELECT id,k FROM t WHERE k=0 ORDER BY k DESC,id DESC LIMIT 10",&[]),expected);
+    assert_eq!(c.check().unwrap(),(1,16003));
+}

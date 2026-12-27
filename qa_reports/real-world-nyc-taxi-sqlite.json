@@ -1,0 +1,10 @@
+{
+  "rows": 3475226,
+  "sqlite_bytes": 351686656,
+  "bulk_seconds": 623.4991489610002,
+  "exact_reopen_seconds": 519.3637190179998,
+  "point_p95_ms": 0.189785,
+  "group_count_seconds": 3.5371583389996886,
+  "group_keys": 6,
+  "caveat": "SQLite unencrypted; timestamp microseconds stored as integer"
+}

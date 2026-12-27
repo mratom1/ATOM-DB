@@ -371,3 +371,25 @@ Lahman indexed real-data compaction using both storage changes: 1,489,555,544 by
 Lahman repeated real player/batting JOIN (50 sampled players; native alias join vs source SQLite) produced 50/50 exact ordered query results. Observed P95: SQLite 34.90 ms, ATOM DB 24.08 ms with concurrent background benchmarks, not an isolated ranking.
 
 မြန်မာ။ Lahman source player/batting JOIN query ကို 50 ကြိမ် စမ်းသပ်ရာ PostgreSQL မဟုတ်ဘဲ source SQLite နှင့် native ATOM DB ရလဒ် အစဉ်လိုက် အတိအကျတူသည်။
+
+### NYC TLC public yellow taxi January 2025
+
+Official source [NYC TLC Trip Record Data](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page), January 2025 Parquet: 3,475,226 trip records, 59,158,238-byte compressed columnar file. Native encrypted DB 738,979,080 bytes. Python callback/Parquet conversion + typed streaming bulk + source digest took 1,154.96 seconds; every-row typed reopen verification 567.98 seconds. Indexed 100 point lookups P95 6.18 ms; GROUP BY payment_type COUNT(*) 23.54 seconds and all six groups matched an independent source aggregation. Concurrent jobs affected timings. PyArrow direct projected Parquet column count on the same data took 0.97 seconds (columnar analytical read, not equivalent transactional storage). This identifies a real gap in analytical projection and SDK conversion overhead; no fastest-database claim. Source SHA-256 and measured exact counts are in qa_reports/real-world-nyc-taxi.json.
+
+မြန်မာ။ NYC TLC ရဲ့ public taxi ခရီးစဉ် 3,475,226 records အားလုံးကို native encrypted DB ထဲ ထည့်ပြီး ပိတ်ဖွင့်၊ တန်ဖိုးတိုင်းနှင့် payment type အလိုက် group ခြောက်ခုလုံး တူညီကြောင်း စစ်ထားသည်။ Python conversion အပါအဝင် 1,154.96s ကြာပြီး native point lookup P95 6.18ms၊ GROUP BY 23.54s ဖြစ်သည်။ Parquet column တစ်ခုကို projection သီးသန့်ဖတ်၍ aggregate လုပ်ရာ 0.97s ကြာသည်။ ထိုကွာဟမှုသည် analytical projection နှင့် conversion optimization လိုနေကြောင်း ပြသပြီး transactional DB နှစ်ခု တန်းတူ benchmark မဟုတ်ပါ။
+
+The next numeric 2–8-ID inline posting optimization reduced the same fully verified MoMA native file from 194,780,744 bytes to **139,561,008 bytes**, preserving all 354,029 logical rows and indexes. Relative to the original native 1,289,646,120 bytes this is an 89.2% reduction; the native encrypted database is now about 1.55× the unencrypted SQLite comparator. Three actual large-department ordered listing queries were exact in SQLite, the original native, and medium-inline compacted native; compacted native was faster than the original but still slower than SQLite, while background jobs were running.
+
+မြန်မာ။ Numeric posting 2–8 row IDs ကို inline သိမ်းနိုင်အောင် ထပ်တိုးပြီး MoMA native DB ကို 139.6 MB အထိ ထပ်မံသေးစေသည်။ 354,029 logical rows နှင့် index များ exact စစ်ထားသည်။ မူရင်းထက် 89.2% သက်သာပြီး SQLite ထက် 1.55 ဆခန့် ကြီးသည်။ ရွေးချယ်ထားသည့် listing queries သုံးခုတွင် result တူပြီး native compacted copy မြန်လာသော်လည်း SQLite ထက် နှေးနေသေးသည်။
+
+Lahman small numeric postings show little additional benefit: 510,522,984 → 510,506,440 bytes, still 610,197 logical rows and all recreated indexes exact. That contrasts with MoMA's 55.2 MB additional savings and shows that optimization benefit is data/index dependent. The majority of Lahman source index shapes use native text/composite equality routes; small hash buckets and broader relational row encoding still warrant profiling and separate work.
+
+မြန်မာ။ Lahman တွင် small numeric posting ပြောင်းလဲချက်က ထပ်မံသက်သာမှု အလွန်နည်းသည် (510.523 MB → 510.506 MB)။ MoMA မှာ အများကြီး သက်သာပေမဲ့ အခြား workload အားလုံးတွင် ထပ်တူ မဖြစ်နိုင်ပါ။ Text/composite index နှင့် row storage ကို ဆက်လက် profile လုပ်ရန် လိုသည်။
+
+Actual public MoMA copied database CRUD test: indexed field update, deletion, insertion, explicit rollback and exact reopen checks passed; native integrity totals still 354,029 rows. The copied source database SHA-256 remained unchanged. Measured mutation sequence 0.56 seconds under concurrent jobs (not pure single-operation latency).
+
+မြန်မာ။ Public MoMA data မိတ္တူဖြင့် indexed field update၊ delete၊ insert နှင့် rollback အစစ်အမှန် စမ်းသပ်မှု အောင်သည်။ မူရင်းဖိုင် hash မပြောင်းဘဲ ပြန်ဖွင့်ပြီးလည်း 354,029 rows နှင့် indexes တိကျကြောင်း စစ်ထားသည်။
+
+Equivalent full-data SQLite reference for the same public NYC data: 3,475,226 typed rows exact after reopen; SQLite unencrypted physical 351,686,656 bytes, source conversion/digest/import 623.50s, exact reopen verification 519.36s, point lookup P95 0.189785 ms, group count 3.537s (six buckets). Native encrypted comparison 738,979,080 bytes, 6.179ms point P95, 23.544s group count. Both include Python source conversion/digest; CPU load differed over long concurrent runs. They are actual observed results, not security-equivalent controlled benchmarks. Native remains slower for this workload.
+
+မြန်မာ။ NYC Taxi 3,475,226 records တူတူကို SQLite နှင့် ATOM DB နှစ်မျိုးလုံး exact စစ်သည်။ SQLite 351.7MB၊ lookup P95 0.19ms၊ group 3.54s ဖြစ်ပြီး encrypted native 739MB၊ P95 6.18ms၊ group 23.54s ဖြစ်သည်။ မတူသော encryption နှင့် concurrent workload အခြေအနေများကို ဖော်ပြထားပြီး native အပိုင်းမှ ဆက်တိုးတက်ရန်လိုသေးသည်။

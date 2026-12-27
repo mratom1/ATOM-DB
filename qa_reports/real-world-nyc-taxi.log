@@ -1,0 +1,13 @@
+bulk rows streamed 500000
+bulk rows streamed 1000000
+bulk rows streamed 1500000
+bulk rows streamed 2000000
+bulk rows streamed 2500000
+bulk rows streamed 3000000
+exact reopen rows scanned 500000
+exact reopen rows scanned 1000000
+exact reopen rows scanned 1500000
+exact reopen rows scanned 2000000
+exact reopen rows scanned 2500000
+exact reopen rows scanned 3000000
+{"rows": 3475226, "source_parquet_bytes": 59158238, "encrypted_atomdb_bytes": 738979080, "bulk_seconds": 1154.9642570659998, "exact_reopen_seconds": 567.9751574640004, "point_p95_ms": 6.179057, "group_count_seconds": 23.54447858599997, "verified_group_keys": 6, "source_sha256": "9af277e4c0d3f9deb30644da822981e1e7df6af58313170fd3aa8a474485488a"}

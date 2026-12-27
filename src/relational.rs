@@ -1581,12 +1581,26 @@ mod tests {
         fn compact_collision(db:&mut RelDb,path:&Path){crate::compact::encrypted_relational(db,path,b"output",None).unwrap();}
     }
     #[test]
+    fn malformed_small_posting_with_valid_page_crc_fails_closed(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("small-corrupt.atomdb");
+        let mut db=RelDb::create(&path,4096).unwrap();let mut tx=db.transaction().unwrap();
+        tx.create_table("t",Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false}]}).unwrap();
+        for id in 1..=2{tx.insert("t",Row{id,values:vec![Value::Unsigned(5)]}).unwrap();}
+        tx.create_index("ix","t","n").unwrap();tx.commit().unwrap();
+        let mut t=db.table("t").unwrap();
+        let mut invalid=vec![2];invalid.extend_from_slice(&1u64.to_le_bytes());invalid.extend_from_slice(&1u64.to_le_bytes());
+        let mut tx=db.db.transaction().unwrap();let cat=tx.m;tx.m=index_meta(cat,&t.indexes[0]);
+        tx.put(5,&invalid).unwrap();tx.flush_staged().unwrap();
+        t.indexes[0].root=tx.m.root;tx.m=Meta{pages:tx.m.pages,..cat};tx.put(t.id,&cat_encode(&t).unwrap()).unwrap();tx.commit().unwrap();
+        assert!(matches!(db.check(),Err(Error::Corrupt(_))));
+        assert!(matches!(db.scan_posting_range("t","n",&Value::Unsigned(5),&Value::Unsigned(5),|_|Ok(true)),Err(Error::Corrupt(_))));
+    }
+    #[test]
     fn malformed_posting_count_detected_with_valid_page_crc(){
         let dir=tempfile::tempdir().unwrap();let p=dir.path().join("posting.atomdb");
         let mut db=RelDb::create(&p,4096).unwrap();let mut tx=db.transaction().unwrap();
         tx.create_table("t",Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false}]}).unwrap();
-        tx.insert("t",Row{id:1,values:vec![Value::Unsigned(5)]}).unwrap();
-        tx.insert("t",Row{id:2,values:vec![Value::Unsigned(5)]}).unwrap();
+        for id in 1..=9{tx.insert("t",Row{id,values:vec![Value::Unsigned(5)]}).unwrap();}
         tx.create_index("ix","t","n").unwrap();tx.commit().unwrap();
         let mut t=db.table("t").unwrap();let m=db.db.m;
         let mut posting=posting_for(&mut db.db,m,&t.indexes[0],5).unwrap().unwrap();posting.count=1;
@@ -1602,8 +1616,7 @@ mod tests {
         let mut db=RelDb::create_encrypted(&p,4096,b"fixture",None).unwrap();
         let mut tx=db.transaction().unwrap();
         tx.create_table("t",Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false}]}).unwrap();
-        tx.insert("t",Row{id:1,values:vec![Value::Unsigned(8)]}).unwrap();
-        tx.insert("t",Row{id:2,values:vec![Value::Unsigned(8)]}).unwrap();
+        for id in 1..=9{tx.insert("t",Row{id,values:vec![Value::Unsigned(8)]}).unwrap();}
         tx.create_index("ix","t","n").unwrap();tx.commit().unwrap();
         let t=db.table("t").unwrap();let m=db.db.m;
         let root=posting_for(&mut db.db,m,&t.indexes[0],8).unwrap().unwrap().root;drop(db);
@@ -1694,7 +1707,7 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
                     for (key,p) in items{
                         tx.m=Meta{pages:tx.m.pages,root:0,count:0,..catalog};
                         let n=p.count();
-                        let new=if n==1{NumericBucket::Single(numeric_single_id(&mut source.db,source_meta,p)?)}else{
+                        let new=if n<=INLINE_POSTING_MAX as u64{numeric_inline(&numeric_small_ids(&mut source.db,source_meta,p)?)?}else{
                             let NumericBucket::Tree(tree)=p else{return Err(Error::Corrupt("numeric posting shape"));};
                             let actual=tx.bulk_load_sorted(source.db.cursor_at(posting_meta(source_meta,tree))?)?;
                             if actual!=n{return Err(Error::Corrupt("compacted posting count mismatch"));}
@@ -1795,8 +1808,8 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
                     if xs.len()!=ys.len()||xnext!=ynext{return Err(Error::Corrupt("compacted posting stream length mismatch"));}
                     for ((kx,px),(ky,py)) in xs.into_iter().zip(ys){
                         if kx!=ky||px.count()!=py.count(){return Err(Error::Corrupt("compacted posting descriptor mismatch"));}
-                        if px.count()==1{
-                            if numeric_single_id(&mut source.db,source_meta,px)?!=numeric_single_id(&mut destination.db,dest_meta,py)?{return Err(Error::Corrupt("compacted singleton mismatch"));}
+                        if px.count()<=INLINE_POSTING_MAX as u64{
+                            if numeric_small_ids(&mut source.db,source_meta,px)?!=numeric_small_ids(&mut destination.db,dest_meta,py)?{return Err(Error::Corrupt("compacted inline posting mismatch"));}
                         }else{
                             let (NumericBucket::Tree(a),NumericBucket::Tree(b))=(px,py)else{return Err(Error::Corrupt("numeric posting shape"));};
                             crate::compact::compare_cursors(source.db.cursor_at(posting_meta(source_meta,a))?,destination.db.cursor_at(posting_meta(dest_meta,b))?)?;
@@ -2398,36 +2411,59 @@ fn posting_meta(m:Meta,p:Posting)->Meta{Meta{root:p.root,count:p.count,..m}}
 fn posting_for(db:&mut Db,m:Meta,i:&IndexInfo,key:u64)->Result<Option<Posting>>{
     db.get_at(index_meta(m,i),key)?.map(|b|posting_decode(&b,m,i)).transpose()
 }
+const INLINE_POSTING_MAX:usize=8;
 #[derive(Clone,Copy,Debug)]
-enum NumericBucket{Single(u64),Tree(Posting)}
-impl NumericBucket{fn count(self)->u64{match self{Self::Single(_)=>1,Self::Tree(p)=>p.count}}}
+enum NumericBucket{Single(u64),Small{len:u8,ids:[u64;INLINE_POSTING_MAX]},Tree(Posting)}
+impl NumericBucket{fn count(self)->u64{match self{Self::Single(_)=>1,Self::Small{len,..}=>u64::from(len),Self::Tree(p)=>p.count}}}
+fn numeric_inline(ids:&[u64])->Result<NumericBucket>{
+    if ids.is_empty()||ids.len()>INLINE_POSTING_MAX||ids.windows(2).any(|w|w[0]>=w[1]){return Err(Error::Corrupt("invalid inline posting IDs"));}
+    if ids.len()==1{return Ok(NumericBucket::Single(ids[0]));}
+    let mut out=[0;INLINE_POSTING_MAX];out[..ids.len()].copy_from_slice(ids);
+    Ok(NumericBucket::Small{len:ids.len()as u8,ids:out})
+}
 fn numeric_bucket_decode(b:&[u8],m:Meta,i:&IndexInfo)->Result<NumericBucket>{
     if b.len()==8{
         if i.entries==0{return Err(Error::Corrupt("singleton in empty numeric index"));}
         Ok(NumericBucket::Single(u64::from_le_bytes(b.try_into().unwrap())))
-    }else{Ok(NumericBucket::Tree(posting_decode(b,m,i)?))}
+    }else if b.len()==16{Ok(NumericBucket::Tree(posting_decode(b,m,i)?))}
+    else{
+        let len=b.first().copied().ok_or(Error::Corrupt("missing posting length"))?as usize;
+        if !(2..=INLINE_POSTING_MAX).contains(&len)||b.len()!=1+len*8||len as u64>i.entries{return Err(Error::Corrupt("small numeric posting descriptor"));}
+        let ids=b[1..].chunks_exact(8).map(|x|u64::from_le_bytes(x.try_into().unwrap())).collect::<Vec<_>>();
+        numeric_inline(&ids)
+    }
 }
 fn numeric_bucket_encode(b:NumericBucket)->Vec<u8>{
-    match b{NumericBucket::Single(id)=>id.to_le_bytes().to_vec(),NumericBucket::Tree(p)=>posting_encode(p).to_vec()}
+    match b{
+        NumericBucket::Single(id)=>id.to_le_bytes().to_vec(),
+        NumericBucket::Tree(p)=>posting_encode(p).to_vec(),
+        NumericBucket::Small{len,ids}=>{let mut out=Vec::with_capacity(1+len as usize*8);out.push(len);for id in &ids[..len as usize]{out.extend_from_slice(&id.to_le_bytes());}out}
+    }
 }
 fn numeric_bucket_for(db:&mut Db,m:Meta,i:&IndexInfo,key:u64)->Result<Option<NumericBucket>>{
     db.get_at(index_meta(m,i),key)?.map(|b|numeric_bucket_decode(&b,m,i)).transpose()
 }
-fn numeric_single_id(db:&mut Db,m:Meta,b:NumericBucket)->Result<u64>{
+fn numeric_small_ids(db:&mut Db,m:Meta,b:NumericBucket)->Result<Vec<u64>>{
     match b{
-        NumericBucket::Single(id)=>Ok(id),
-        NumericBucket::Tree(p) if p.count==1=>{
+        NumericBucket::Single(id)=>Ok(vec![id]),
+        NumericBucket::Small{len,ids}=>Ok(ids[..len as usize].to_vec()),
+        NumericBucket::Tree(p) if p.count<=INLINE_POSTING_MAX as u64=>{
             let mut cursor=db.cursor_at(posting_meta(m,p))?;
-            let (id,bytes)=cursor.next().transpose()?.ok_or(Error::Corrupt("missing legacy singleton"))?;
-            if !bytes.is_empty()||cursor.next().transpose()?.is_some(){return Err(Error::Corrupt("legacy singleton payload/count"));}
-            Ok(id)
+            let mut out=Vec::with_capacity(p.count as usize);
+            while let Some(item)=cursor.next(){let (id,bytes)=item?;
+                if !bytes.is_empty()||out.len()>=p.count as usize{return Err(Error::Corrupt("legacy small posting payload/count"));}
+                out.push(id);
+            }
+            if out.len()!=p.count as usize{return Err(Error::Corrupt("legacy small posting count"));}
+            Ok(out)
         }
-        _=>Err(Error::Corrupt("not a numeric singleton"))
+        _=>Err(Error::Corrupt("not a small numeric posting"))
     }
 }
 fn check_posting_member(db:&mut Db,m:Meta,i:&IndexInfo,key:u64,id:u64)->Result<()>{
     match numeric_bucket_for(db,m,i,key)?.ok_or(Error::Corrupt("missing posting for indexed value"))?{
         NumericBucket::Single(existing)=>if existing!=id{return Err(Error::Corrupt("singleton posting missing row ID"));},
+        NumericBucket::Small{len,ids}=>if ids[..len as usize].binary_search(&id).is_err(){return Err(Error::Corrupt("small posting missing row ID"));},
         NumericBucket::Tree(p)=>{let member=db.get_at(posting_meta(m,p),id)?.ok_or(Error::Corrupt("posting missing row ID"))?;if !member.is_empty(){return Err(Error::Corrupt("posting row payload must be empty"));}}
     }
     Ok(())
@@ -2444,19 +2480,17 @@ fn mutate_posting(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:O
             }
             for id in adds{tx.insert(*id,&[])?;}
             tx.flush_staged()?;
-            if tx.m.count==0{None}else if tx.m.count==1{
-                let p=Posting{root:tx.m.root,count:1};Some(NumericBucket::Single(numeric_single_id(tx.db,tx.m,NumericBucket::Tree(p))?))
+            if tx.m.count==0{None}else if tx.m.count<=INLINE_POSTING_MAX as u64{
+                let p=Posting{root:tx.m.root,count:tx.m.count};Some(numeric_inline(&numeric_small_ids(tx.db,tx.m,NumericBucket::Tree(p))?)?)
             }else{Some(NumericBucket::Tree(Posting{root:tx.m.root,count:tx.m.count}))}
         }
         existing=>{
-            let mut ids=Vec::new();
-            if let Some(NumericBucket::Single(id))=existing{
-                if let Some(r)=remove{if r!=id{return Err(Error::Corrupt("singleton delete missing ID"));}}else{ids.push(id);}
-            }
+            let mut ids=if let Some(b)=existing{numeric_small_ids(tx.db,*cat,b)?}else{Vec::new()};
+            if let Some(r)=remove{let pos=ids.binary_search(&r).map_err(|_|Error::Corrupt("inline delete missing ID"))?;ids.remove(pos);}
             ids.extend_from_slice(adds);ids.sort_unstable();
             if ids.windows(2).any(|w|w[0]==w[1]){return Err(Error::Exists);}
             match ids.len(){
-                0=>None,1=>Some(NumericBucket::Single(ids[0])),
+                0=>None,n if n<=INLINE_POSTING_MAX=>Some(numeric_inline(&ids)?),
                 _=>{tx.m=Meta{pages:tx.m.pages,root:0,count:0,..*cat};let n=tx.bulk_load_sorted(ids.into_iter().map(|id|Ok((id,[] as [u8;0]))))?;tx.flush_staged()?;Some(NumericBucket::Tree(Posting{root:tx.m.root,count:n}))}
             }
         }
@@ -2485,7 +2519,8 @@ impl RelTx<'_>{
         }
         let mut parent=crate::PackedBuilder::new();
         let mut child=crate::PackedBuilder::new();
-        let mut pending=None;
+        let mut pending=Vec::with_capacity(INLINE_POSTING_MAX);
+        let mut tree_group=false;
         let mut current=None;
         let mut last=None;
         let mut total=0u64;
@@ -2495,24 +2530,27 @@ impl RelTx<'_>{
             last=Some((key,id));
             if let Some(k)=current{
                 if k!=key{
-                    let bucket=if let Some(id)=pending.take(){NumericBucket::Single(id)}else{
+                    let bucket=if tree_group{
                         let n=std::mem::replace(&mut child,crate::PackedBuilder::new()).finish(&mut self.tx)?;
                         NumericBucket::Tree(Posting{root:self.tx.m.root,count:n})
-                    };
+                    }else{numeric_inline(&pending)?};
+                    pending.clear();tree_group=false;
                     parent.push(&mut self.tx,k,&numeric_bucket_encode(bucket))?;
                     self.tx.m=Meta{pages:self.tx.m.pages,root:0,count:0,..source};
                 }
             }
-            if current!=Some(key){pending=Some(id);}else{
-                if let Some(first)=pending.take(){child.push(&mut self.tx,first,&[])?;}
-                child.push(&mut self.tx,id,&[])?;
+            if tree_group{child.push(&mut self.tx,id,&[])?;}
+            else if pending.len()<INLINE_POSTING_MAX{pending.push(id);}
+            else{
+                for first in pending.drain(..){child.push(&mut self.tx,first,&[])?;}
+                child.push(&mut self.tx,id,&[])?;tree_group=true;
             }
             current=Some(key);
             total=total.checked_add(1).ok_or(Error::Corrupt("posting entry count overflow"))?;
             Ok(())
         })?;
         if let Some(k)=current{
-            let bucket=if let Some(id)=pending.take(){NumericBucket::Single(id)}else{let n=child.finish(&mut self.tx)?;NumericBucket::Tree(Posting{root:self.tx.m.root,count:n})};
+            let bucket=if tree_group{let n=child.finish(&mut self.tx)?;NumericBucket::Tree(Posting{root:self.tx.m.root,count:n})}else{numeric_inline(&pending)?};
             parent.push(&mut self.tx,k,&numeric_bucket_encode(bucket))?;
         }
         self.tx.m=Meta{pages:self.tx.m.pages,root:0,count:0,..source};
@@ -2596,7 +2634,7 @@ fn verify_postings(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo)->Result<()>{
     while let Some(lo)=next{
         let(items,following)=posting_batch(db,m,i,lo,u64::MAX)?;
         for (_,p) in items{
-            let n=match p{NumericBucket::Single(_)=>1,NumericBucket::Tree(p)=>{
+            let n=match p{NumericBucket::Single(_)=>1,NumericBucket::Small{len,..}=>u64::from(len),NumericBucket::Tree(p)=>{
                 let n=db.verify_tree(p.root,0,None,None,&mut|_,b|if b.is_empty(){Ok(())}else{Err(Error::Corrupt("posting row payload must be empty"))})?.0;
                 if n!=p.count{return Err(Error::Corrupt("posting tree count mismatch"));}n
             }};
@@ -2640,11 +2678,14 @@ fn visit_posting(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,p:Posting,v
 fn visit_numeric_bucket(db:&mut Db,m:Meta,t:&TableInfo,i:&IndexInfo,key:u64,p:NumericBucket,visit:&mut impl FnMut(Row)->Result<bool>)->Result<bool>{
     match p{
         NumericBucket::Tree(p)=>visit_posting(db,m,t,i,key,p,visit),
-        NumericBucket::Single(id)=>{
-            let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("singleton points to missing row"))?;
-            let r=decode_checked_row(t,id,&b)?;
-            if row_key(t,i,Some(&r))?!=Some(key){return Err(Error::Corrupt("singleton row key mismatch"));}
-            visit(r)
+        inline=>{
+            for id in numeric_small_ids(db,m,inline)?{
+                let b=db.get_at(table_meta(m,t),id)?.ok_or(Error::Corrupt("inline posting points to missing row"))?;
+                let r=decode_checked_row(t,id,&b)?;
+                if row_key(t,i,Some(&r))?!=Some(key){return Err(Error::Corrupt("inline posting row key mismatch"));}
+                if !visit(r)?{return Ok(false);}
+            }
+            Ok(true)
         }
     }
 }
@@ -2694,10 +2735,18 @@ impl RelTx<'_>{
             upper=if items.len()==INDEX_BATCH{items.last().and_then(|(key,_)|key.checked_sub(1))}else{None};
             for (key,bucket) in items{
                 let p=match bucket{
-                    NumericBucket::Single(_)=>{all_seen=all_seen.checked_add(1).ok_or(Error::Corrupt("index count overflow"))?;
-                        if all_seen>i.entries{return Err(Error::Corrupt("ordered singleton count mismatch"));}
-                        if !visit_numeric_bucket(db,m,&t,i,key,bucket,&mut visit)?{return Ok(());}continue;},
-                    NumericBucket::Tree(p)=>p
+                    NumericBucket::Tree(p)=>p,
+                    inline=>{
+                        for id in numeric_small_ids(db,m,inline)?.into_iter().rev(){
+                            let raw=db.get_at(table_meta(m,&t),id)?.ok_or(Error::Corrupt("ordered inline posting row missing"))?;
+                            let row=decode_checked_row(&t,id,&raw)?;
+                            if row_key(&t,i,Some(&row))?!=Some(key){return Err(Error::Corrupt("ordered inline posting key mismatch"));}
+                            all_seen=all_seen.checked_add(1).ok_or(Error::Corrupt("index count overflow"))?;
+                            if all_seen>i.entries{return Err(Error::Corrupt("ordered inline count mismatch"));}
+                            if !visit(row)?{return Ok(());}
+                        }
+                        continue;
+                    }
                 };
                 let mut id_upper=Some(u64::MAX);let mut seen=0u64;
                 while let Some(hi)=id_upper{
