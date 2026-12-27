@@ -13,6 +13,7 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.UUID;
 
 /**
  * Disposable, app-private real JNI runtime smoke. No network permissions,
@@ -101,7 +102,12 @@ public final class MainActivity extends Activity {
     }
 
     private String smoke(String run) throws Exception {
-        File path = new File(getFilesDir(), "atomdb-qa-" + run + ".atomdb");
+        // Android may recreate the Activity while an earlier worker is still
+        // starting. Allocate each attempt its own directory atomically; do not
+        // race on the external run ID or delete a previous attempt's files.
+        File fixtureDir = new File(getFilesDir(), "atomdb-qa-" + run + "-" + UUID.randomUUID());
+        require(fixtureDir.mkdir(), "could not allocate exclusive QA directory");
+        File path = new File(fixtureDir, "relational.atomdb");
         require(!path.exists(), "fixture name already exists; refusing overwrite");
         System.loadLibrary("atomdb");
         System.loadLibrary("atomdb_qa_caps");
@@ -136,7 +142,7 @@ public final class MainActivity extends Activity {
         }
 
         // Independent raw JNI CRUD and full unsigned key range.
-        File raw = new File(getFilesDir(), "atomdb-qa-raw-" + run + ".atomdb");
+        File raw = new File(fixtureDir, "raw.atomdb");
         require(!raw.exists(), "raw fixture name already exists; refusing overwrite");
         try (AtomDatabase db = AtomDatabase.open(raw.getAbsolutePath(),
                 true, false, true, 4096, PASSWORD, KEY)) {
