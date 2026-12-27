@@ -1,0 +1,26 @@
+name: Publish verified licensed native SDK preview
+on:
+  push:
+    branches: [main]
+    paths: ['release/verified-preview.json']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: atomdb-verified-preview-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    if: github.repository == 'mratom1/ATOM-DB' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify package evidence, publish, verify download, retire approved old releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/publish_verified_sdk_release.py release/verified-preview.json
