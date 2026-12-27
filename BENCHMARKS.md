@@ -534,3 +534,26 @@ Final cache-corrected allocator retest from the same two already-mutated copies 
 Reuse counts remained 1,926 and 2,719, without incremental relational promotion. The file-growth improvement is reproduced exactly; write latency is mixed (Lahman faster than native append-only observed; MoMA slower); neither is generally faster than SQLite's unencrypted configuration. The initial enable cost is separate and substantial. Native and SQLite timings were sequential on a shared VM, and SQLite's WAL file size is measured after checkpoint. Source checks passed, no customer data touched. Evidence: qa_reports/real-world-{moma,lahman}-final-{append,reuse}-reuse.json.
 
 မြန်မာ။ Final cache ပြင်ထားသော engine ဖြင့် တူညီသော DB မိတ္တူနှစ်ခုကို 300 writes ထပ်စမ်းရာ growth လျော့မှု နှစ်ခုလုံး တိကျစွာပြန်ရသည်။ MoMA native append 0.331s၊ reuse 0.495s ဖြစ်၍ write latency ပိုနှေးနေသော်လည်း file growth 13.59→5.62MB လျော့သည်။ Lahman native append 0.757s၊ reuse 0.570s ဖြစ်ပြီး growth 19.82→8.58MB လျော့သည်။ SQLite နှင့် encryption မတူသလို initial enable cost 3.68/9.97s ကို သီးခြားတိုင်းထားသည်။ Source မပြောင်း၊ အားလုံး exact ဖြစ်သည်။
+
+### Contiguous indexed UPDATE runs (real public databases)
+
+Compare 1,000 same-ID point updates in one durable transaction against identical untouched source copies. The native per-row method and grouped native method use the same encryption and indexes; SQL grouped mode performs the same point changes. All updated rows were checked exactly after reopen and the full table/index integrity check passed; the source hashes were unchanged. SQLite results use the same logical updates, plain database, WAL and synchronous FULL, checked after checkpoint; this is not encryption-equivalent.
+
+| Dataset | Native per-row | Native grouped | SQL grouped | SQLite plain | Native growth per-row → grouped |
+|---|---:|---:|---:|---:|---:|
+| MoMA links | 4.323752s | 1.355214s | 1.649071s | 0.079266s | 46,054,360 → 41,922,496 B |
+| Lahman batting | 1.896149s | 1.429898s | 1.038427s | 0.184729s | 52,944,936 → 44,681,208 B |
+| NYC Taxi trips | 1.785702s | 1.786729s | 0.853522s | 0.176637s | 49,048,824 → 44,916,960 B |
+
+The timings are single sequential runs in a shared VM; do not infer a deterministic cross-machine speedup or convert these to an overall ranking. Catalog coalescing removes repeated catalog writes, not all per-row index/tree writes. SQLite remains substantially faster/smaller in these mutation runs.
+
+The same mixed 300-write durable workload (100 updates, 100 deletes, 100 inserts), starting from the previous mixed copies, had the following results. Exact changed index matches, full native integrity, rollback and original source hashes passed.
+
+| Dataset | Append time | Reuse time | SQLite time (reuse trial) | Append growth | Reuse growth | Reuse enable |
+|---|---:|---:|---:|---:|---:|---:|
+| moma | 1.400587s | 0.639033s | 0.130141s | 13,177,296 B | 5,211,360 B | 6.143786s |
+| lahman | 0.521008s | 1.106692s | 0.082280s | 19,004,920 B | 7,759,136 B | 10.264660s |
+
+Compared to the preceding allocator phase, exact file growth declined further for both datasets. Mixed-write elapsed time fluctuated and was not consistently improved, including the reuse mode. Per-index COW and repeated insert/delete catalog writes remain bottlenecks. Evidence: qa_reports/real-world-{moma,lahman,nyc}-indexed-update-{native,sqlite}.log and corresponding indexed-batch reports. Runner: examples/indexed_update_run_bench.rs and benchmarks/real_world/indexed_update_sqlite.py.
+
+မြန်မာ။ MoMA၊ Lahman နှင့် NYC Taxi (3,475,226 rows) မူရင်း public DB ကို လူအများသုံးနိုင်မည့် တူညီသော engine ဖြင့် 1,000 UPDATE စီ စမ်းသည်။ Native တစ်ခုချင်းနှင့် native/SQL အစုလိုက်တို့ကြား encryption၊ index မတူခြင်း မရှိပါ။ ပြောင်း row အတိအကျ၊ reopen၊ full integrity၊ မူရင်း SHA စစ်ဆေးမှု အောင်သည်။ SQLite သည် plaintext WAL FULL ဖြစ်၍ encryption တူညီမှုမရှိပါ။ File growth လျော့သော်လည်း SQLite နှင့်ယှဉ်လျှင် နှေးနေသေးသည်။ 300 mixed writes အတွက် reuse ဖွင့်ချိန်ကို သီးခြားပြထားပြီး အချိန်ပိုင်း mixed results ဖြစ်သည်။ ကျန် index တစ်ခုချင်း COW နှင့် insert/delete catalog writes အားနည်းချက်ကို ဖုံးကွယ်မထားပါ။

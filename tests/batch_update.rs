@@ -155,3 +155,80 @@ fn native_and_sql_batches_reduce_real_file_growth_equivalent_to_row_updates(){
     }
     println!("verified physical growth: row={row_delta}, native_batch={native_delta}, SQL_batch={sql_delta}");
 }
+
+#[test]
+fn indexed_runs_preserve_sequential_keys_callback_savepoint_and_fk(){
+ let d=tempfile::tempdir().unwrap();let p=d.path().join("batch-index");let mut db=RelDb::create_encrypted(&p,4096,b"fixture",None).unwrap();
+ script(&mut db,"CREATE TABLE p(id UNSIGNED PRIMARY KEY,v TEXT); INSERT INTO p VALUES(1,'p'),(2,'q'); CREATE TABLE t(id UNSIGNED PRIMARY KEY,n UNSIGNED,word TEXT,pid UNSIGNED REFERENCES p(id),active BOOLEAN); INSERT INTO t VALUES(1,1,'old',1,true),(2,2,'two',2,true); CREATE UNIQUE INDEX iu ON t(n); CREATE INDEX it ON t(word); CREATE INDEX ic ON t(word,n); CREATE FULLTEXT INDEX ift ON t(word); CREATE INDEX ip ON t(pid) WHERE active=true;");
+ let mut affected=0;let mut actual=Vec::new();
+ sql::execute_script(&mut db,"BEGIN; UPDATE t SET n=3,word='new' WHERE id=1; UPDATE t SET n=1,word='other' WHERE id=2; UPDATE t SET word='final',pid=2 WHERE id=1; SELECT id,n,word FROM t WHERE word='final'; SAVEPOINT s; UPDATE t SET word='rollback' WHERE id=1; UPDATE t SET active=false WHERE id=2; ROLLBACK TO s; SELECT id,n,word FROM t WHERE word='final'; COMMIT;",|e|{
+  if let Event::Affected(1)=e{affected+=1;}else if let Event::Row(v)=e{actual.push(v);}
+  Ok(())
+ }).unwrap();
+ assert_eq!(affected,5);assert_eq!(actual,vec![vec![Value::Unsigned(1),Value::Unsigned(3),Value::Text("final".into())];2]);assert_eq!(db.check().unwrap(),(2,4));
+ let generation=db.stats().unwrap().generation;let old=db.get("t",1).unwrap();
+ for invalid in ["UPDATE t SET n=9 WHERE id=1; UPDATE t SET n=9 WHERE id=2","UPDATE t SET word='changed' WHERE id=1; UPDATE t SET pid=99 WHERE id=2","UPDATE t SET word='changed' WHERE id=1; UPDATE t SET n=5 WHERE id=99"]{
+  assert!(sql::execute_script(&mut db,invalid,|_|Ok(())).is_err());
+  assert_eq!(db.stats().unwrap().generation,generation);assert_eq!(db.get("t",1).unwrap(),old);
+ }
+ let mut work=QueryControl::new(None,Some(1),None).unwrap();let mut calls=0;
+ assert!(sql::execute_script_controlled(&mut db,"UPDATE t SET n=4 WHERE id=1; UPDATE t SET n=5 WHERE id=2",&mut work,|e|{if matches!(e,Event::Affected(1)){calls+=1;}Ok(())}).is_err());assert_eq!(calls,1);
+ assert!(sql::execute_script(&mut db,"UPDATE t SET n=4 WHERE id=1; UPDATE t SET n=5 WHERE id=2",|_|Err(Error::Invalid("callback refused"))).is_err());
+ assert_eq!(db.stats().unwrap().generation,generation);assert_eq!(db.get("t",1).unwrap(),old);assert_eq!(db.check().unwrap(),(2,4));
+ drop(db);let mut db=RelDb::open_encrypted(&p,b"fixture",None).unwrap();assert_eq!(db.get("t",1).unwrap(),old);assert_eq!(db.check().unwrap(),(2,4));
+}
+
+#[test]
+fn indexed_native_and_sql_runs_save_one_catalog_descriptor_and_reduce_growth(){
+ let d=tempfile::tempdir().unwrap();let n=5000u64;let updates=200u64;let base=d.path().join("base");
+ let mut db=RelDb::create(&base,4096).unwrap();
+ script(&mut db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,n UNSIGNED,word TEXT)");
+ let row=|id:u64,updated:bool|Row{id,values:vec![Value::Unsigned(if updated{id+20000}else{id}),Value::Text(if updated{"changed".into()}else{format!("word{}",id%20)})]};
+ let mut tx=db.transaction().unwrap();tx.bulk_insert_sorted("t",(0..n).map(|id|Ok(row(id,false)))).unwrap();tx.commit().unwrap();
+ script(&mut db,"CREATE UNIQUE INDEX iu ON t(n); CREATE INDEX iw ON t(word); CREATE INDEX ic ON t(word,n); CREATE FULLTEXT INDEX ift ON t(word);");assert_eq!(db.check().unwrap(),(1,n));drop(db);
+ let mut results=vec![];
+ for name in ["row","native","sql"]{
+  let p=d.path().join(name);std::fs::copy(&base,&p).unwrap();let mut db=RelDb::open(&p).unwrap();let before=db.stats().unwrap().physical_file_bytes;
+  if name=="sql"{
+   let commands=(0..updates).map(|id|format!("UPDATE t SET n={},word='changed' WHERE id={id};",id+20000)).collect::<String>();
+   let mut affected=0;sql::execute_script(&mut db,&commands,|e|{if matches!(e,Event::Affected(1)){affected+=1;}Ok(())}).unwrap();assert_eq!(affected,updates);
+  }else{
+   let mut tx=db.transaction().unwrap();
+   if name=="row"{for id in 0..updates{tx.update("t",row(id,true)).unwrap();}}
+   else{assert_eq!(tx.update_many("t",(0..updates).map(|id|Ok(row(id,true)))).unwrap(),updates);}
+   tx.commit().unwrap();
+  }
+  results.push(db.stats().unwrap().physical_file_bytes-before);assert_eq!(db.check().unwrap(),(1,n));
+  let mut seen=0;db.scan("t",0,u64::MAX,|r|{assert_eq!(r,row(seen,seen<updates));seen+=1;Ok(true)}).unwrap();assert_eq!(seen,n);drop(db);
+ }
+ assert!(results[1]<results[0]&&results[2]<results[0],"row/native/sql={results:?}");
+ println!("indexed catalog growth: per-row={} native-run={} SQL-run={}",results[0],results[1],results[2]);
+}
+#[cfg(unix)]
+#[test]
+fn indexed_update_run_pitr_recovery_and_failed_conflict_preserves_archive(){
+ use atomdb::pitr;
+ let dir=tempfile::tempdir().unwrap();let p=dir.path().join("source");let arc=dir.path().join("archive");let key=[0x73;32];let pw=b"journal fixture";
+ let mut d=RelDb::create_encrypted_journaled(&p,4096,pw,None).unwrap();
+ script(&mut d,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,n UNSIGNED,word TEXT); INSERT INTO t VALUES (1,1,'old'),(2,2,'other'),(3,3,'old'); CREATE UNIQUE INDEX iu ON t(n); CREATE INDEX iw ON t(word); CREATE INDEX ic ON t(word,n); CREATE FULLTEXT INDEX ift ON t(word);");
+ let old=pitr::create_relational_archive(&mut d,&arc,&key).unwrap();
+ script(&mut d,"BEGIN; UPDATE t SET n=4,word='new' WHERE id=1; UPDATE t SET n=1,word='new' WHERE id=2; UPDATE t SET word='final' WHERE id=1; COMMIT;");
+ let head=pitr::relational_checkpoint(&d).unwrap();assert!(head.generation>old.generation);
+ assert!(sql::execute_script(&mut d,"UPDATE t SET n=8 WHERE id=1; UPDATE t SET n=8 WHERE id=3",|_|Ok(())).is_err());
+ assert_eq!(pitr::relational_checkpoint(&d).unwrap(),head);assert_eq!(d.check().unwrap(),(1,3));drop(d);
+ for (point,expected) in [(old,vec![Value::Unsigned(1),Value::Text("old".into())]),(head,vec![Value::Unsigned(4),Value::Text("final".into())])]{
+  let out=dir.path().join(format!("out-{}",point.generation));pitr::recover(&arc,&out,point.generation,&key,Some(head),b"recovered",None).unwrap();
+  let mut d=RelDb::open_encrypted(&out,b"recovered",None).unwrap();assert_eq!(d.check().unwrap(),(1,3));assert_eq!(d.get("t",1).unwrap().unwrap().values,expected);
+  let mut found=Vec::new();sql::execute_script(&mut d,if point.generation==old.generation{"SELECT id FROM t WHERE word='old'"}else{"SELECT id FROM t WHERE word='final'"},|e|{if let Event::Row(v)=e{found.push(v);}Ok(())}).unwrap();
+  assert_eq!(found,if point.generation==old.generation{vec![vec![Value::Unsigned(1)],vec![Value::Unsigned(3)]]}else{vec![vec![Value::Unsigned(1)]]});
+ }
+}
+#[test]
+fn indexed_update_run_shared_snapshot_keeps_previous_indexed_rows(){
+ let dir=tempfile::tempdir().unwrap();let mut d=RelDb::create_encrypted(dir.path().join("s"),4096,b"fixture",None).unwrap();
+ script(&mut d,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,n UNSIGNED,word TEXT); INSERT INTO t VALUES(1,1,'old'),(2,2,'two'); CREATE UNIQUE INDEX iu ON t(n);CREATE INDEX iw ON t(word);");
+ let shared=SharedRelDb::new(d).unwrap();let old=shared.snapshot().unwrap();
+ shared.write(|tx|{tx.update_many("t",[Ok(Row{id:1,values:vec![Value::Unsigned(3),Value::Text("new".into())]}),Ok(Row{id:2,values:vec![Value::Unsigned(1),Value::Text("new".into())]})])?;Ok(())}).unwrap();
+ assert_eq!(old.get("t",1).unwrap().unwrap().values,vec![Value::Unsigned(1),Value::Text("old".into())]);
+ assert_eq!(shared.get("t",1).unwrap().unwrap().values,vec![Value::Unsigned(3),Value::Text("new".into())]);assert_eq!(shared.check().unwrap(),(1,2));
+}

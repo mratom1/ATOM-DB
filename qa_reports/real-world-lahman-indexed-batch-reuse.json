@@ -1,0 +1,25 @@
+{
+  "dataset": "lahman",
+  "update": 100,
+  "delete": 100,
+  "insert": 100,
+  "matched_changed_index_rows": 397,
+  "native_seconds": 1.1066920689991093,
+  "sqlite_seconds": 0.08228001499992388,
+  "native_before_bytes": 117346552,
+  "native_after_bytes": 125105688,
+  "sqlite_before_bytes": 69386240,
+  "sqlite_after_bytes": 69435392,
+  "native_total_rows": 610197,
+  "rollback_checked": true,
+  "source_unchanged": true,
+  "reuse_enabled": true,
+  "reuse_enable_seconds": 10.264659686999948,
+  "reuse_stats": {
+    "available": 712,
+    "reused_allocations": 2719,
+    "refreshes": 1,
+    "promoted_after_commit": 0,
+    "bitmap_limited": 0
+  }
+}

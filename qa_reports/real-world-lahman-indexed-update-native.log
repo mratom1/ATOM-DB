@@ -1,0 +1,3 @@
+table=batting mode=per_row exact=1000 tables=27 rows=610197 mutation_s=1.896149 before_bytes=98904128 after_bytes=151849064 growth_bytes=52944936
+table=batting mode=native_run exact=1000 tables=27 rows=610197 mutation_s=1.429898 before_bytes=98904128 after_bytes=143585336 growth_bytes=44681208
+table=batting mode=sql_run exact=1000 tables=27 rows=610197 mutation_s=1.038427 before_bytes=98904128 after_bytes=143585336 growth_bytes=44681208

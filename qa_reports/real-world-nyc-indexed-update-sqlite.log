@@ -1,0 +1,1 @@
+{"table": "trips", "exact": 1000, "mutation_s": 0.1766366800002288, "before_bytes": 383545344, "after_bytes": 383590400, "growth_bytes": 45056, "synchronous": "FULL", "mode": "WAL", "encrypted": false}

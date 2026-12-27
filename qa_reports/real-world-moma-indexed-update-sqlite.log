@@ -1,0 +1,1 @@
+{"table": "links", "exact": 1000, "mutation_s": 0.07926611499897263, "before_bytes": 89788416, "after_bytes": 89997312, "growth_bytes": 208896, "synchronous": "FULL", "mode": "WAL", "encrypted": false}

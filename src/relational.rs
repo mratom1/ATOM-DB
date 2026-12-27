@@ -1193,7 +1193,8 @@ impl RelTx<'_> {
     /// the transaction; repeated IDs have normal sequential update semantics.
     /// Unindexed tables keep the row root staged across the batch, subject to
     /// the existing dirty-page budget, then publish one catalog descriptor.
-    /// Indexed tables deliberately retain ordinary per-row index maintenance.
+    /// Indexed tables retain per-row index maintenance and exact sequential
+    /// constraint checks, while publishing one catalog descriptor per run.
     pub fn update_many(
         &mut self,
         name: &str,
@@ -1204,12 +1205,13 @@ impl RelTx<'_> {
         if rows.peek().is_none() { return Ok(0); }
         if indexed {
             let result=(|| {
-                let mut n=0u64;
-                for row in rows {
-                    self.update(name,row?)?;
+                let mut t=self.find(name)?;let mut n=0u64;
+                for row in rows{
+                    let row=row?;let id=row.id;let old=self.read_batch_row(&t,id)?;
+                    self.indexed_change_resolved(&mut t,id,Some(row),old,Change::Update)?;
                     n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
                 }
-                Ok(n)
+                if n>0{self.save_table(&t)?;}Ok(n)
             })();
             return self.fail(result);
         }
@@ -1229,7 +1231,7 @@ impl RelTx<'_> {
             Ok(n)
         })
     }
-    /// Consecutive point SQL UPDATE statements on the same unindexed table.
+    /// Consecutive point SQL UPDATE statements on the same table.
     /// The input iterator charges query work before each read; transform and
     /// per-statement affected event preserve ordered read-your-writes.
     /// Every intermediate row is checked and every output remains provisional.
@@ -1240,6 +1242,19 @@ impl RelTx<'_> {
         mut transform: impl FnMut(&Schema,&mut Row,T)->Result<()>,
         mut affected: impl FnMut()->Result<()>,
     )->Result<()> {
+        if self.is_indexed(name)?{
+            let result=(||{
+                let mut t=self.find(name)?;let mut n=0u64;
+                for entry in entries{
+                    let(id,change)=entry?;let old=self.read_batch_row(&t,id)?.ok_or(Error::NotFound)?;
+                    let mut row=old.clone();transform(&t.schema,&mut row,change)?;
+                    if row.id!=id{return Err(Error::Invalid("primary ID cannot be updated"));}
+                    self.indexed_change_resolved(&mut t,id,Some(row),Some(old),Change::Update)?;
+                    affected()?;n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
+                }
+                if n>0{self.save_table(&t)?;}Ok(())
+            })();return self.fail(result);
+        }
         self.with_table(name, |tx,schema,cat| {
             let targets=foreign_keys::targets(tx.db,cat,schema)?;
             let mut memo=foreign_keys::ReferenceMemo::new();
@@ -2463,16 +2478,30 @@ impl RelTx<'_>{
         self.ensure()?;
         let result=(||{
             let mut t=self.find(name)?;
-            let mut cat=self.tx.m;
-            let old=self.tx.db.get_at(table_meta(cat,&t),id)?.map(|b|decode_checked_row(&t,id,&b)).transpose()?;
+            let old=self.read_batch_row(&t,id)?;
+            let changed=self.indexed_change_resolved(&mut t,id,row,old,change)?;
+            if changed{self.save_table(&t)?;}
+            Ok(changed)
+        })();
+        self.fail(result)
+    }
+    fn read_batch_row(&mut self,t:&TableInfo,id:u64)->Result<Option<Row>>{
+        self.tx.db.get_at(table_meta(self.tx.m,t),id)?.map(|bytes|decode_checked_row(t,id,&bytes)).transpose()
+    }
+    /// Update the resolved descriptor and all its physical tree roots, but do
+    /// not publish the catalog descriptor until the enclosing contiguous run
+    /// ends. The descriptor is private to the same transaction. Current row
+    /// and unique/index lookups always use this updated descriptor.
+    fn indexed_change_resolved(&mut self,t:&mut TableInfo,id:u64,row:Option<Row>,old:Option<Row>,change:Change)->Result<bool>{
+        let mut cat=self.tx.m;
             match change{
                 Change::Insert if old.is_some()=>return Err(Error::Exists),
                 Change::Update if old.is_none()=>return Err(Error::NotFound),
                 Change::Delete if old.is_none()=>return Ok(false),
                 _=>{}
             }
-            let encoded=row.as_ref().map(|r|encode_checked_row(&t,&r.values)).transpose()?;
-            if let Some(r)=&row{let targets=foreign_keys::targets(self.tx.db,cat,&t)?;foreign_keys::enforce(self.tx.db,&targets,&r.values)?;}
+            let encoded=row.as_ref().map(|r|encode_checked_row(t,&r.values)).transpose()?;
+            if let Some(r)=&row{let targets=foreign_keys::targets(self.tx.db,cat,t)?;foreign_keys::enforce(self.tx.db,&targets,&r.values)?;}
             for idx in 0..t.indexes.len(){
                 let mut i=t.indexes[idx].clone();
                 if i.key_kind==IndexKeyKind::FullTextHash{
@@ -2482,14 +2511,14 @@ impl RelTx<'_>{
                     for key in b.difference(&a){mutate_text_bucket(&mut self.tx,&mut cat,&mut i,*key,None,&[id])?;}
                     t.indexes[idx]=i;continue;
                 }
-                let a=row_key(&t,&i,old.as_ref())?;
-                let b=row_key(&t,&i,row.as_ref())?;
+                let a=row_key(t,&i,old.as_ref())?;
+                let b=row_key(t,&i,row.as_ref())?;
                 if i.key_kind!=IndexKeyKind::Numeric{
                     if let Some(k)=a{check_text_member(self.tx.db,cat,&i,k,id)?;}
                     if i.unique{
                         if let Some(ref r)=row{
                             let expected=i.columns.iter().map(|c|&r.values[*c as usize]).collect::<Vec<_>>();
-                            ensure_hash_unique(self.tx.db,cat,&t,&i,&expected,id)?;
+                            ensure_hash_unique(self.tx.db,cat,t,&i,&expected,id)?;
                         }
                     }
                     if a!=b{
@@ -2509,8 +2538,8 @@ impl RelTx<'_>{
                     continue;
                 }
                 if !i.included.is_empty(){
-                    let old_payload=if a.is_some(){Some(cover_payload(&t,&i,old.as_ref().ok_or(Error::Corrupt("cover old row missing"))?)?)}else{None};
-                    let new_payload=if b.is_some(){Some(cover_payload(&t,&i,row.as_ref().ok_or(Error::Corrupt("cover new row missing"))?)?)}else{None};
+                    let old_payload=if a.is_some(){Some(cover_payload(t,&i,old.as_ref().ok_or(Error::Corrupt("cover old row missing"))?)?)}else{None};
+                    let new_payload=if b.is_some(){Some(cover_payload(t,&i,row.as_ref().ok_or(Error::Corrupt("cover new row missing"))?)?)}else{None};
                     if let Some(k)=a{
                         let found=self.tx.db.get_at(index_meta(cat,&i),k)?.ok_or(Error::Corrupt("covering old entry missing"))?;
                         if Some(found.as_slice())!=old_payload.as_deref(){return Err(Error::Corrupt("covering old payload mismatch"));}
@@ -2545,7 +2574,7 @@ impl RelTx<'_>{
                     t.indexes[idx]=i;
                 }
             }
-            self.tx.m=table_meta(cat,&t);
+            self.tx.m=table_meta(cat,t);
             self.tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{
                 match change{
                     Change::Insert=>{tx.insert(id,encoded.as_deref().unwrap())?;t.observe_insert_id(id);},
@@ -2556,9 +2585,7 @@ impl RelTx<'_>{
             })?;
             t.root=self.tx.m.root;t.rows=self.tx.m.count;
             cat.pages=self.tx.m.pages;self.tx.m=cat;
-            self.save_table(&t)?;Ok(true)
-        })();
-        self.fail(result)
+        Ok(true)
     }
     pub fn lookup_unique(&mut self,table:&str,column:&str,value:&Value)->Result<Option<Row>>{
         let t=self.find(table)?;unique_lookup(self.tx.db,self.tx.m,&t,column,value)

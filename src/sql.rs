@@ -1197,7 +1197,7 @@ fn execute_point_update(
 }
 
 /// Batch only adjacent, same-table point replacements with no intervening
-/// statement or savepoint and no secondary indexes. The parser already
+/// statement or savepoint. The parser already
 /// bounds script memory. The original authorization pass stays unchanged.
 fn execute_update_run(
     tx:&mut RelTx<'_>, first:Stmt,
@@ -1208,13 +1208,10 @@ fn execute_update_run(
     control.check()?;
     let Stmt::Update(table,assign,id)=first else{unreachable!()};
     if matches!(rest.peek(),Some(Stmt::Update(next,_,_)) if next==&table){
-        // Charge the first statement before its metadata or row access, as
-        // the original executor did. Indexed tables still execute individually.
+        // Preserve per-statement work charging and affected events. Indexed
+        // runs keep their catalog descriptor private until the group ends.
         if remote {control.charge()?;}
         control.charge()?;
-        if !tx.table(&table)?.indexes.is_empty(){
-            return execute_point_update(tx,&table,assign,id,out);
-        }
         let grouped=std::iter::once(Ok((id,assign))).chain(std::iter::from_fn(|| {
             if !matches!(rest.peek(),Some(Stmt::Update(next,_,_)) if next==&table){return None;}
             match rest.next(){Some(Stmt::Update(_,assign,id))=>Some((id,assign)),_=>unreachable!()}

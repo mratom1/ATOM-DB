@@ -1,0 +1,4 @@
+moma.sqlite: OK
+lahman.sqlite: OK
+moma-delta-hash.atomdb: OK
+lahman-delta-hash.atomdb: OK

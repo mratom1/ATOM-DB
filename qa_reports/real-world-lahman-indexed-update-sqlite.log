@@ -1,0 +1,1 @@
+{"table": "batting", "exact": 1000, "mutation_s": 0.18472855700019863, "before_bytes": 69300224, "after_bytes": 69959680, "growth_bytes": 659456, "synchronous": "FULL", "mode": "WAL", "encrypted": false}
