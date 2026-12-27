@@ -22,7 +22,8 @@ def run(*args, env=None):
 
 
 def archive(path, entries):
-    with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as z:
+    # Cargo registry notice files may have a pre-1980 mtime; only ZIP metadata is clamped.
+    with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
         for name, value in sorted(entries.items()):
             if isinstance(value, Path):
                 z.write(value, name)
