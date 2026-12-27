@@ -1,7 +1,7 @@
 //! Relational v2 container built on the independent immutable v1 page architecture.
 //! Catalog and each table have separate B+ roots, all published by one COW superblock.
 use crate::{Db, Error, MAX_VALUE, Meta, REL_VERSION, Result, Tx};
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::{BTreeMap,BTreeSet}, path::Path};
 const MAX_COLUMNS: usize = 256;
 const MAX_NAME: usize = 128;
 const MAX_TABLES: u64 = 65536;
@@ -65,6 +65,7 @@ const MAX_PREDICATE_BYTES:usize=4096;
 const MAX_COMPOSITE:usize=8;
 const INDEX_BATCH: usize = 1024;
 const ROW_MAGIC: &[u8; 8] = b"ATROW002";
+#[path="relational_packed_row.rs"] mod packed_row;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Integer,
@@ -556,12 +557,36 @@ fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Resu
     })
 }
 pub(crate) fn encode_checked_row(table:&TableInfo,values:&[Value])->Result<Vec<u8>>{
-    let bytes=encode_row(&table.schema,values)?;table.constraints.enforce(values)?;Ok(bytes)
+    let legacy_len=validated_row_size(&table.schema,values)?;table.constraints.enforce(values)?;
+    let packed=packed_row::encode(values);
+    if packed.len()<legacy_len{Ok(packed)}else{encode_row(&table.schema,values)}
 }
 pub(crate) fn decode_checked_row(table:&TableInfo,id:u64,bytes:&[u8])->Result<Row>{
     if table.auto_high_water.is_some_and(|high|id>high){return Err(Error::Corrupt("stored row exceeds auto ID high-water"));}
     let row=decode_row(&table.schema,id,bytes)?;
     table.constraints.enforce(&row.values).map_err(|_|Error::Corrupt("stored row violates CHECK constraint"))?;Ok(row)
+}
+/// The legacy encoding length is the original logical row-size bound.
+fn validated_row_size(schema:&Schema,values:&[Value])->Result<usize>{
+    if values.len()!=schema.columns.len(){return Err(Error::Invalid("column value count"));}
+    let mut size=ROW_MAGIC.len();
+    for (c,v) in schema.columns.iter().zip(values){
+        let len=match(c.data_type,v){
+            (_,Value::Null) if c.nullable=>0,
+            (_,Value::Null)=>return Err(Error::Invalid("NOT NULL constraint")),
+            (Type::Integer,Value::Integer(_))|(Type::Unsigned,Value::Unsigned(_))=>8,
+            (Type::Real,Value::Real(v)) if v.is_finite()=>8,
+            (Type::Boolean,Value::Boolean(_))=>1,
+            (Type::Uuid,Value::Uuid(_))=>16,(Type::Decimal,Value::Decimal(_))=>17,
+            (Type::Date,Value::Date(_))=>4,(Type::Time,Value::Time(_))|(Type::Timestamp,Value::Timestamp(_))=>8,
+            (Type::Text,Value::Text(v))=>v.len().checked_add(4).ok_or(Error::Invalid("row byte limit"))?,
+            (Type::Blob,Value::Blob(v))=>v.len().checked_add(4).ok_or(Error::Invalid("row byte limit"))?,
+            (Type::Json,Value::Json(v))=>{let n=v.as_bytes().len();if n>MAX_JSON_BYTES{return Err(Error::Invalid("row JSON byte limit"));}n.checked_add(4).ok_or(Error::Invalid("row JSON byte limit"))?},
+            _=>return Err(Error::Invalid("column type mismatch")),
+        };
+        size=size.checked_add(1).and_then(|n|n.checked_add(len)).ok_or(Error::Invalid("row byte limit"))?;
+        if size>MAX_VALUE{return Err(Error::Invalid("row byte limit"));}
+    }Ok(size)
 }
 fn encode_row(schema: &Schema, values: &[Value]) -> Result<Vec<u8>> {
     if values.len() != schema.columns.len() {
@@ -623,12 +648,16 @@ fn encode_row(schema: &Schema, values: &[Value]) -> Result<Vec<u8>> {
     }
     Ok(b)
 }
-pub(crate) fn decode_row(schema: &Schema, id: u64, mut b: &[u8]) -> Result<Row> {
+pub(crate) fn decode_row(schema:&Schema,id:u64,b:&[u8])->Result<Row>{decode_row_selection(schema,id,b,None)}
+fn decode_row_selection(schema:&Schema,id:u64,mut b:&[u8],selected:Option<usize>)->Result<Row>{
+    if selected.is_some_and(|i|i>=schema.columns.len()){return Err(Error::Invalid("projection column index"));}
+    if b.starts_with(packed_row::MAGIC){return packed_row::decode_selection(schema,id,b,selected);}
     if take(&mut b, 8)? != ROW_MAGIC {
         return Err(Error::Corrupt("row format"));
     }
-    let mut values = Vec::with_capacity(schema.columns.len());
-    for c in &schema.columns {
+    let mut values=Vec::with_capacity(if selected.is_some(){1}else{schema.columns.len()});
+    for (i,c) in schema.columns.iter().enumerate(){
+        let wanted=selected.is_none_or(|x|x==i);
         let v = match take(&mut b, 1)?[0] {
             0 if c.nullable => Value::Null,
             1 => match c.data_type {
@@ -661,19 +690,14 @@ pub(crate) fn decode_row(schema: &Schema, id: u64, mut b: &[u8]) -> Result<Row> 
                     }
                     let data = take(&mut b, n)?;
                     if c.data_type == Type::Text {
-                        Value::Text(
-                            std::str::from_utf8(data)
-                                .map_err(|_| Error::Corrupt("row UTF8"))?
-                                .to_owned(),
-                        )
-                    } else {
-                        Value::Blob(data.to_vec())
-                    }
+                        let s=std::str::from_utf8(data).map_err(|_|Error::Corrupt("row UTF8"))?;
+                        if wanted{Value::Text(s.to_owned())}else{Value::Null}
+                    }else if wanted{Value::Blob(data.to_vec())}else{Value::Null}
                 }
             },
             _ => return Err(Error::Corrupt("NULL marker or constraint")),
         };
-        values.push(v)
+        if wanted{values.push(v);}
     }
     if !b.is_empty() {
         return Err(Error::Corrupt("row trailing bytes"));
@@ -710,6 +734,9 @@ pub struct RelDb {
     pub(crate) db: Db,
     history_present:bool,
     journal_path:Option<std::path::PathBuf>,
+    // Only the exact committed generation/root is cacheable.
+    last_table:Option<(Meta,TableInfo)>,
+    pub(crate) cached_primary_sql:Option<(String,crate::sql::PreparedStatement)>,
 }
 impl RelDb {
     pub fn create(path: impl AsRef<Path>, ps: u32) -> Result<Self> {
@@ -722,7 +749,7 @@ impl RelDb {
         let m=db.m;let history_present=read_history(&mut db,m)?.is_some();
         let logical=m.count.checked_sub(u64::from(history_present)).ok_or(Error::Corrupt("catalog count"))?;
         if logical>MAX_TABLES{return Err(Error::Corrupt("catalog size"));}
-        Ok(Self{db,history_present,journal_path:None})
+        Ok(Self{db,history_present,journal_path:None,last_table:None,cached_primary_sql:None})
     }
     pub fn create_encrypted(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         Self::from_db(Db::create_encrypted_mode(path,ps,REL_VERSION,password,key)?)
@@ -793,10 +820,12 @@ impl RelDb {
     }
     pub fn table(&mut self, name: &str) -> Result<TableInfo> {
         self.db.usable()?;
-        {
-            let m = self.db.m;
-            lookup(&mut self.db, m, name)
+        let m=self.db.m;let normalized=ident(name)?;
+        if let Some((cached,t))=&self.last_table{
+            if *cached==m&&t.name==normalized{return Ok(t.clone());}
         }
+        let t=lookup(&mut self.db,m,&normalized)?;
+        self.last_table=Some((m,t.clone()));Ok(t)
     }
     pub fn list_tables(&mut self, mut f: impl FnMut(&TableInfo) -> Result<bool>) -> Result<()> {
         self.db.usable()?;
@@ -842,6 +871,7 @@ impl RelDb {
             pending_history,
             journal_path:self.journal_path.as_deref(),
             savepoints:Vec::new(),
+            last_table:&mut self.last_table,
         })
     }
     /// Internal SQL snapshot reader. Even a mistaken write path may not
@@ -852,7 +882,7 @@ impl RelDb {
         }
         let pending_history=read_history(&mut self.db,m)?.is_some();
         let mut tx=self.db.transaction()?;tx.m=m;tx.snapshot_only=true;
-        Ok(RelTx{tx,failed:false,history_present:&mut self.history_present,pending_history,journal_path:None,savepoints:Vec::new()})
+        Ok(RelTx{tx,failed:false,history_present:&mut self.history_present,pending_history,journal_path:None,savepoints:Vec::new(),last_table:&mut self.last_table})
     }
     pub fn check(&mut self) -> Result<(u64, u64)> {
         self.db.usable()?;
@@ -921,6 +951,7 @@ pub struct RelTx<'a> {
     pending_history:bool,
     journal_path:Option<&'a Path>,
     savepoints:Vec<(String,Meta,bool)>,
+    last_table:&'a mut Option<(Meta,TableInfo)>,
 }
 impl RelTx<'_> {
     fn ensure(&self) -> Result<()> {
@@ -946,8 +977,16 @@ impl RelTx<'_> {
     pub(crate) fn find(&mut self, name: &str) -> Result<TableInfo> {
         self.ensure()?;
         self.tx.flush_staged()?;
-        let m = self.tx.m;
-        lookup(self.tx.db, m, name)
+        let m=self.tx.m;let normalized=ident(name)?;
+        // Never cache a staged/rolled-back root or an old MVCC snapshot.
+        // Uncommitted page IDs may be reused after rollback.
+        if m==self.tx.db.m{
+            if let Some((cached,t))=&*self.last_table{
+                if *cached==m&&t.name==normalized{return Ok(t.clone());}
+            }
+            let t=lookup(self.tx.db,m,&normalized)?;
+            *self.last_table=Some((m,t.clone()));Ok(t)
+        }else{lookup(self.tx.db,m,&normalized)}
     }
     pub fn create_table(&mut self,name:&str,schema:Schema)->Result<u64>{self.create_table_with_constraints(name,schema,TableConstraints::default())}
     pub fn create_table_with_constraints(&mut self,name:&str,schema:Schema,constraints:TableConstraints)->Result<u64>{self.create_table_with_foreign_keys(name,schema,constraints,vec![])}
@@ -1235,6 +1274,23 @@ impl RelTx<'_> {
     pub fn committed_stats(&self)->Result<crate::Stats>{
         self.ensure()?;let mut stats=self.tx.db.stats()?;
         stats.record_count=stats.record_count.checked_sub(u64::from(*self.history_present)).ok_or(Error::Corrupt("catalog count"))?;Ok(stats)
+    }
+    /// Scan one grouping column while validating the entire row encoding.
+    /// CHECK-constrained tables use the full checked decode.
+    pub(crate) fn scan_group_value(&mut self,t:&TableInfo,column:usize,mut f:impl FnMut(Value)->Result<bool>)->Result<()>{
+        self.ensure()?;
+        if column>=t.schema.columns.len(){return Err(Error::Invalid("group column index"));}
+        let m=table_meta(self.tx.m,t);
+        if m.root!=0{self.tx.db.walk(m.root,m.pages,0,0,u64::MAX,&mut|id,raw|{
+            if t.auto_high_water.is_some_and(|high|id>high){return Err(Error::Corrupt("stored row exceeds auto ID high-water"));}
+            if t.constraints==TableConstraints::default()&&raw.starts_with(packed_row::MAGIC){
+                return f(packed_row::decode_column(&t.schema,raw,column)?);
+            }
+            let mut row=if t.constraints==TableConstraints::default(){decode_row_selection(&t.schema,id,raw,Some(column))?}
+                else{let mut r=decode_checked_row(t,id,raw)?;r.values=vec![r.values.swap_remove(column)];r};
+            f(row.values.pop().ok_or(Error::Corrupt("missing group value"))?)
+        })?;}
+        Ok(())
     }
     pub fn scan(
         &mut self,
@@ -1664,7 +1720,10 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
         let table = cat_decode(id, &bytes, source_meta.root, source_meta.pages)?;
         // One independently packed empty tree; carry only the global page allocator forward.
         tx.m = Meta { pages: tx.m.pages, root: 0, count: 0, ..catalog };
-        let count = tx.bulk_load_sorted(source.db.cursor_at(table_meta(source_meta, &table))?)?;
+        let count = tx.bulk_load_sorted(source.db.cursor_at(table_meta(source_meta, &table))?.map(|r|{
+            let (id,raw)=r?;let row=decode_checked_row(&table,id,&raw)?;
+            Ok((id,encode_checked_row(&table,&row.values)?))
+        }))?;
         if count != table.rows { return Err(Error::Corrupt("relational compaction row count mismatch")); }
         total = total.checked_add(count).ok_or(Error::Corrupt("relational compaction count overflow"))?;
         let table_root=tx.m.root;
@@ -1773,10 +1832,18 @@ pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Res
         if a.id != b.id || a.name != b.name || a.schema != b.schema || a.constraints!=b.constraints || a.foreign_keys!=b.foreign_keys || a.referenced_by!=b.referenced_by || a.retired_names!=b.retired_names || a.auto_high_water!=b.auto_high_water || a.rows != b.rows {
             return Err(Error::Corrupt("compacted table schema or identity mismatch"));
         }
-        crate::compact::compare_cursors(
-            source.db.cursor_at(table_meta(source_meta, &a))?,
-            destination.db.cursor_at(table_meta(dest_meta, &b))?,
-        )?;
+        // Canonical legacy serialization preserves exact bits (including
+        // -0.0) while allowing physical packed/legacy row representations.
+        let mut ac=source.db.cursor_at(table_meta(source_meta,&a))?;
+        let mut bc=destination.db.cursor_at(table_meta(dest_meta,&b))?;
+        loop{match(ac.next().transpose()?,bc.next().transpose()?){
+            (None,None)=>break,
+            (Some((x,rawx)),Some((y,rawy))) if x==y=>{
+                let xrow=decode_checked_row(&a,x,&rawx)?;let yrow=decode_checked_row(&b,y,&rawy)?;
+                if encode_row(&a.schema,&xrow.values)?!=encode_row(&b.schema,&yrow.values)?{return Err(Error::Corrupt("compacted logical row mismatch"));}
+            }
+            _=>return Err(Error::Corrupt("compacted row IDs/count mismatch"))
+        }}
         if a.indexes.len()!=b.indexes.len(){return Err(Error::Corrupt("compacted index count mismatch"));}
         for (x,y) in a.indexes.iter().zip(&b.indexes){
             if x.name!=y.name||x.column!=y.column||x.columns!=y.columns||x.predicate!=y.predicate||x.included!=y.included||x.entries!=y.entries||x.unique!=y.unique||x.distinct_values!=y.distinct_values||x.key_kind!=y.key_kind{return Err(Error::Corrupt("compacted index descriptor mismatch"));}
@@ -1888,6 +1955,14 @@ fn row_key_batch(db:&mut Db,m:Meta,t:&TableInfo,i:&UniqueIndex,start:u64)->Resul
     let mut last=None;let mut deferred=None;let mut n=0usize;
     if t.root!=0{
         db.walk(t.root,m.pages,0,start,u64::MAX,&mut |id,b|{
+            if i.key_kind==IndexKeyKind::Numeric&&i.predicate.is_none()&&i.included.is_empty()&&t.constraints==TableConstraints::default(){
+                if t.auto_high_water.is_some_and(|high|id>high){return Err(Error::Corrupt("stored row exceeds auto ID high-water"));}
+                let column=i.column as usize;
+                let value=if b.starts_with(packed_row::MAGIC){packed_row::decode_column(&t.schema,b,column)?}
+                    else{decode_row_selection(&t.schema,id,b,Some(column))?.values.pop().ok_or(Error::Corrupt("index projected value"))?};
+                if let Some(k)=numeric_key(&value,t.schema.columns[column].data_type)?{keys.push((k,id));}
+                last=Some(id);n+=1;return Ok(n<INDEX_BATCH&&keys.len()<INDEX_BATCH);
+            }
             let r=decode_checked_row(&t,id,b)?;
             if i.key_kind==IndexKeyKind::FullTextHash{
                 let hashes=fulltext_keys(i,Some(&r))?;
@@ -2505,9 +2580,56 @@ fn mutate_posting(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:O
     Ok(())
 }
 impl RelTx<'_>{
+    // For low-cardinality indexes, stream row-ID-ordered groups directly.
+    // Preflight does not write anything and abandons the fast path as soon
+    // as more than sixteen distinct keys are seen.
+    fn build_postings_low_cardinality(&mut self,t:&TableInfo,i:&mut IndexInfo,source:Meta)->Result<bool>{
+        const MAX_GROUP_BUILDERS:usize=16;
+        let mut keys=BTreeSet::new();let mut next=Some(0);
+        while let Some(start)=next{
+            let (batch,following)=row_key_batch(self.tx.db,source,t,i,start)?;
+            for (key,_) in batch{keys.insert(key);if keys.len()>MAX_GROUP_BUILDERS{return Ok(false);}}
+            next=following;
+        }
+        let mut groups:BTreeMap<u64,(Vec<u64>,Option<crate::PackedBuilder>)>=keys.into_iter().map(|k|(k,(Vec::with_capacity(INLINE_POSTING_MAX),None))).collect();
+        self.tx.m=Meta{pages:self.tx.m.pages,root:0,count:0,..source};
+        let mut total=0u64;let mut next=Some(0);
+        while let Some(start)=next{
+            let (batch,following)=row_key_batch(self.tx.db,source,t,i,start)?;
+            for (key,id) in batch{
+                let (small,builder)=groups.get_mut(&key).ok_or(Error::Corrupt("low cardinality preflight mismatch"))?;
+                if let Some(b)=builder{b.push(&mut self.tx,id,&[])?;}
+                else if small.len()<INLINE_POSTING_MAX{
+                    if small.last().is_some_and(|x|*x>=id){return Err(Error::Corrupt("unordered low cardinality posting IDs"));}
+                    small.push(id);
+                }else{
+                    let mut b=crate::PackedBuilder::new();
+                    for old in small.drain(..){b.push(&mut self.tx,old,&[])?;}
+                    b.push(&mut self.tx,id,&[])?;*builder=Some(b);
+                }
+                total=total.checked_add(1).ok_or(Error::Corrupt("posting total overflow"))?;
+            }next=following;
+        }
+        let mut buckets=Vec::with_capacity(groups.len());let mut verified=0u64;
+        for (key,(small,builder)) in groups{
+            let bucket=if let Some(b)=builder{
+                let count=b.finish(&mut self.tx)?;NumericBucket::Tree(Posting{root:self.tx.m.root,count})
+            }else{numeric_inline(&small)?};
+            verified=verified.checked_add(bucket.count()).ok_or(Error::Corrupt("posting total overflow"))?;
+            buckets.push((key,bucket));
+        }
+        if total!=verified{return Err(Error::Corrupt("low cardinality posting counts"));}
+        self.tx.m=Meta{pages:self.tx.m.pages,root:0,count:0,..source};
+        let mut parent=crate::PackedBuilder::new();
+        for (key,bucket) in buckets{parent.push(&mut self.tx,key,&numeric_bucket_encode(bucket))?;}
+        i.distinct_values=parent.finish(&mut self.tx)?;
+        self.tx.flush_staged()?;i.root=self.tx.m.root;i.entries=total;
+        self.tx.m=Meta{pages:self.tx.m.pages,..source};Ok(true)
+    }
     fn build_postings(&mut self,t:&TableInfo,i:&mut IndexInfo)->Result<()>{
         let source=self.tx.m;
         i.root=0;i.entries=0;i.distinct_values=0;
+        if self.build_postings_low_cardinality(t,i,source)?{return Ok(());}
         // Read from a stable table snapshot, spill only fixed-size key/id pairs
         // using the bounded authenticated sorter, and pack each posting tree once.
         let mut sorter=crate::sql::IndexPairSorter::new();
@@ -2720,6 +2842,37 @@ impl RelTx<'_>{
 /// descending value AND descending full row ID order. This enables a
 /// bounded top-N query to avoid scanning every large row.
 impl RelTx<'_>{
+    pub(crate) fn group_numeric_index(&mut self,t:&TableInfo,column:usize,mut visit:impl FnMut(Value,u64)->Result<()>)->Result<bool>{
+        self.ensure()?;
+        let Some(i)=t.indexes.iter().find(|i|i.column as usize==column&&!i.unique&&i.predicate.is_none()&&i.included.is_empty()&&i.key_kind==IndexKeyKind::Numeric)else{return Ok(false);};
+        let ty=t.schema.columns[column].data_type;
+        let m=self.tx.m;let mut next=Some(0);let mut total=0u64;let mut distinct=0u64;
+        if i.entries>t.rows||i.distinct_values>i.entries{return Err(Error::Corrupt("group index cardinality"));}
+        if i.root!=0{
+            while let Some(start)=next{
+                let (items,following)=posting_batch(self.tx.db,m,i,start,u64::MAX)?;
+                for (key,bucket) in items{
+                    let count=bucket.count();
+                    total=total.checked_add(count).ok_or(Error::Corrupt("group index count overflow"))?;
+                    distinct=distinct.checked_add(1).ok_or(Error::Corrupt("group index distinct overflow"))?;
+                    if total>i.entries||distinct>i.distinct_values{return Err(Error::Corrupt("group index count mismatch"));}
+                    let value=match ty{
+                        Type::Integer=>Value::Integer((key^(1u64<<63))as i64),
+                        Type::Unsigned=>Value::Unsigned(key),
+                        Type::Date=>Value::Date(Date::new(i32::try_from((key^(1u64<<63))as i64).map_err(|_|Error::Corrupt("index date"))?).map_err(|_|Error::Corrupt("index date"))?),
+                        Type::Time=>Value::Time(Time::new(key).map_err(|_|Error::Corrupt("index time"))?),
+                        Type::Timestamp=>Value::Timestamp(Timestamp::new((key^(1u64<<63))as i64).map_err(|_|Error::Corrupt("index timestamp"))?),
+                        _=>return Err(Error::Corrupt("index group type")),
+                    };
+                    visit(value,count)?;
+                }next=following;
+            }
+        }
+        if total!=i.entries||distinct!=i.distinct_values{return Err(Error::Corrupt("group index totals"));}
+        let nulls=t.rows-total;
+        if nulls!=0{if !t.schema.columns[column].nullable{return Err(Error::Corrupt("missing non-null indexed rows"));}visit(Value::Null,nulls)?;}
+        Ok(true)
+    }
     pub(crate) fn scan_posting_desc(&mut self,table:&str,index:&str,mut visit:impl FnMut(Row)->Result<bool>)->Result<()>{
         self.ensure()?;
         let t=self.find(table)?;let m=self.tx.m;let db=&mut *self.tx.db;

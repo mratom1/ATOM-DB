@@ -393,3 +393,24 @@ Actual public MoMA copied database CRUD test: indexed field update, deletion, in
 Equivalent full-data SQLite reference for the same public NYC data: 3,475,226 typed rows exact after reopen; SQLite unencrypted physical 351,686,656 bytes, source conversion/digest/import 623.50s, exact reopen verification 519.36s, point lookup P95 0.189785 ms, group count 3.537s (six buckets). Native encrypted comparison 738,979,080 bytes, 6.179ms point P95, 23.544s group count. Both include Python source conversion/digest; CPU load differed over long concurrent runs. They are actual observed results, not security-equivalent controlled benchmarks. Native remains slower for this workload.
 
 မြန်မာ။ NYC Taxi 3,475,226 records တူတူကို SQLite နှင့် ATOM DB နှစ်မျိုးလုံး exact စစ်သည်။ SQLite 351.7MB၊ lookup P95 0.19ms၊ group 3.54s ဖြစ်ပြီး encrypted native 739MB၊ P95 6.18ms၊ group 23.54s ဖြစ်သည်။ မတူသော encryption နှင့် concurrent workload အခြေအနေများကို ဖော်ပြထားပြီး native အပိုင်းမှ ဆက်တိုးတက်ရန်လိုသေးသည်။
+
+### NYC Taxi packed rows and checked aggregation — repeat on the same data
+
+A verified encrypted compaction of the original 738,979,080-byte relational database preserved **all 3,475,226 logical rows**, taking 82.903 seconds including the exact source/destination logical comparison. The new DB is **299,880,640 bytes**, 59.42% less than the original native DB and 14.73% smaller than the unencrypted SQLite reference (351,686,656 bytes). The source was not altered. Both earlier and current native readers must be distinguished: current code reads the legacy rows, but an old reader does not support ATROW003.
+
+The final Linux release benchmark used AMD EPYC 7763 (9 available virtual CPUs, ~9.7 GiB visible RAM), virtual 20 GB disk, the same January 2025 Parquet dataset and same SQLite input reference. No simultaneous build/index job was intentionally started during the point and scan retest. This is a shared VM, not an exclusive hardware reservation. The native DB is encrypted; SQLite isn't. The row comparisons were exact for every sampled lookup, and all six group counts matched. This is not a security-equivalent universal ranking.
+
+| Same workload | ATOM DB packed/encrypted | SQLite plain |
+|---|---:|---:|
+| Physical bytes, no payment_type secondary index | 299,880,640 | 351,686,656 |
+| Full row SELECT by ID, 1,000 requests, first pass P95 | 1.142439 ms | 0.476613 ms |
+| Full row SELECT by ID, same keys repeated, P95 | 0.335248 ms | 0.116298 ms |
+| Unindexed GROUP BY payment_type, COUNT(*) | 6.121302 s | 3.195631 s |
+
+The unchanged old native file, opened with the new code, took 10.604701 s on that same checked projected scan. A direct C API benchmark also compared 2,000 full-row results per pass, including the native SQL callback, against SQLite prepared SELECT with exact normalized digest: P95 native 0.569095/1.015912 ms and SQLite 0.317534/0.389199 ms for the two passes. Timings vary; the remaining lookup and scan gaps are real. Evidence: qa_reports/real-world-taxi-final-retest.json and real-world-taxi-C-point-final.log.
+
+မြန်မာ။ NYC ခရီးစဉ် 3,475,226 rows ကို exact values တစ်ခုချင်းစစ်ထားသော encrypted compact file သည် 739 MB မှ 299.88 MB သို့ လျော့ပြီး SQLite 351.69 MB ထက် 14.73% သေးသည်။ Index မပါသော group scan သည် 6.12s နှင့် SQLite 3.20s ဖြစ်သည်။ Full-row lookup ကို တူညီသော key 1,000 ကြိမ် ပြန်စမ်းရာ P95 0.335ms နှင့် SQLite 0.116ms ဖြစ်သဖြင့် SQLite ထက် မမြန်သေးပါ။ C API စမ်းသပ်မှု၏ row results လည်း exact ဖြစ်သည်။ SQLite file encryption မပါသဖြင့် နှစ်ဖက်၏ security အနေအထား မတူကြောင်း သတိပြုရမည်။ 
+
+With the **same payment_type secondary index** on both databases, the final streaming numeric-index build took **11.095 s** (prior native build 239.327 s; the measured SQLite build 11.042 s). Native physical size after indexing was 385,309,720 bytes vs SQLite 383,545,344 bytes. Full native integrity validation after index creation took 19.022 s and returned one table / 3,475,226 rows. Five alternating runs of the same GROUP BY returned all six exact counts: native median **0.181739 ms**, SQLite median **419.304 ms**. This is a specific query answered using native index cardinality metadata, not a generic aggregation speedup. See qa_reports/real-world-taxi-index-fast.json. Construction, integrity and query times are reported separately.
+
+မြန်မာ။ Database နှစ်ခုလုံးတွင် တူညီသော payment_type index ထည့်ထားပြီး build time သီးခြားတိုင်းခဲ့သည်။ ATOM DB 239.33s မှ 11.10s အထိ လျော့လာ၍ SQLite 11.04s နှင့် နီးပါးတူသည်။ Index ပါပြီးနောက် size 385.31 MB နှင့် SQLite 383.55 MB ဖြစ်သည်။ Full native integrity check 19.02s အောင်ပြီး rows 3,475,226 ခု၊ group ခြောက်ခု တိကျသည်။ တူညီသော query ငါးကြိမ်စီ median 0.182ms နှင့် 419.304ms ဖြစ်သည်။ ယင်းသည် group count ကို index metadata အသုံးချသော query သီးသန့်အတွက်သာ ဖြစ်သည်။

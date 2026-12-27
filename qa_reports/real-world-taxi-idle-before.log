@@ -1,0 +1,3 @@
+{"run": 0, "queries": 1000, "sqlite_p50_ms": 0.039935, "sqlite_p95_ms": 0.36374, "atom_p50_ms": 0.126487, "atom_p95_ms": 1.456908}
+{"run": 1, "queries": 1000, "sqlite_p50_ms": 0.0163, "sqlite_p95_ms": 0.083727, "atom_p50_ms": 0.054853, "atom_p95_ms": 0.3258}
+{"sqlite_group_seconds": 2.4544612050003707, "atom_group_seconds": 15.380062259000624, "groups": 6}

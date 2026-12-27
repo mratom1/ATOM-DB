@@ -59,3 +59,22 @@ fn group_budget_rejects_high_cardinality_without_partial_rows(){
     assert!(err.to_string().contains("aggregation memory budget exceeded"));assert_eq!(out,0);
     assert_eq!(rows(&mut db,"SELECT COUNT(*) FROM g"),vec![vec![Value::Unsigned(60000)]]);
 }
+
+#[test]
+fn projected_group_and_index_metadata_counts_exact_nulls_and_updates(){
+    use atomdb::{relational::{RelDb,Value},sql::{self,Event}};
+    let d=tempfile::tempdir().unwrap();let path=d.path().join("groups.atomdb");let mut db=RelDb::create_encrypted(&path,4096,b"group fixture",None).unwrap();
+    sql::execute_script(&mut db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY, k INTEGER, n REAL, label TEXT); INSERT INTO t VALUES(1,-1,0.0,'x'),(2,-1,1.25,'y'),(3,2,2.5,'z'),(4,NULL,3.0,'မြန်မာ'),(5,2,4.0,'x')",|_|Ok(())).unwrap();
+    let q="SELECT k,COUNT(*) FROM t GROUP BY k ORDER BY k DESC";
+    let mut get=|db:&mut RelDb,q:&str|{let mut rows=Vec::new();sql::execute_script(db,q,|e|{if let Event::Row(r)=e{rows.push(r)}Ok(())}).unwrap();rows};
+    let expected=vec![vec![Value::Integer(2),Value::Unsigned(2)],vec![Value::Integer(-1),Value::Unsigned(2)],vec![Value::Null,Value::Unsigned(1)]];
+    assert_eq!(get(&mut db,q),expected);
+    assert!(matches!(&get(&mut db,&format!("EXPLAIN {q}"))[0][0],Value::Text(s)if s.contains("PROJECTED CHECKED")));
+    sql::execute_script(&mut db,"CREATE INDEX ix_k ON t(k)",|_|Ok(())).unwrap();
+    assert_eq!(get(&mut db,q),expected);
+    assert!(matches!(&get(&mut db,&format!("EXPLAIN {q}"))[0][0],Value::Text(s)if s.contains("NUMERIC POSTING METADATA")));
+    sql::execute_script(&mut db,"UPDATE t SET k=2 WHERE id=1; DELETE FROM t WHERE id=4; INSERT INTO t VALUES(6,NULL,5.0,'new')",|_|Ok(())).unwrap();
+    assert_eq!(get(&mut db,q),vec![vec![Value::Integer(2),Value::Unsigned(3)],vec![Value::Integer(-1),Value::Unsigned(1)],vec![Value::Null,Value::Unsigned(1)]]);
+    assert_eq!(get(&mut db,"SELECT k,COUNT(*) FROM t GROUP BY k ORDER BY k DESC LIMIT 1 OFFSET 1"),vec![vec![Value::Integer(-1),Value::Unsigned(1)]]);
+    drop(db);let mut db=RelDb::open_encrypted(&path,b"group fixture",None).unwrap();assert_eq!(db.check().unwrap(),(1,5));
+}

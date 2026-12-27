@@ -1590,7 +1590,17 @@ pub fn execute_prepared(
     parameters: &[Value],
     out: impl FnMut(Event) -> Result<()>,
 ) -> Result<()> {
-    PreparedStatement::prepare(sql)?.execute(db, parameters, out)
+    // Keep one schema-independent primary-key template per local handle.
+    // Values are still freshly bound and table/schema resolution happens
+    // against the current transaction on every execution.
+    let cached=db.cached_primary_sql.take();
+    let (text,stmt)=match cached{
+        Some((text,stmt)) if text==sql=>(Some(text),stmt),
+        _=>(None,PreparedStatement::prepare(sql)?),
+    };
+    let result=stmt.execute(db,parameters,out);
+    if stmt.primary.is_some(){db.cached_primary_sql=Some((text.unwrap_or_else(||sql.to_owned()),stmt));}
+    result
 }
 
 #[cfg(test)]

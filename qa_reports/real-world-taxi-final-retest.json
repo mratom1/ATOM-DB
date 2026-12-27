@@ -1,0 +1,42 @@
+{
+  "lookup": [
+    {
+      "run": 0,
+      "queries": 1000,
+      "sqlite_p95_ms": 0.476613,
+      "native_p95_ms": {
+        "nyc-taxi.atomdb": 1.492655,
+        "nyc-taxi-packed.atomdb": 1.142439
+      }
+    },
+    {
+      "run": 1,
+      "queries": 1000,
+      "sqlite_p95_ms": 0.116298,
+      "native_p95_ms": {
+        "nyc-taxi.atomdb": 0.340768,
+        "nyc-taxi-packed.atomdb": 0.335248
+      }
+    }
+  ],
+  "groups": [
+    {
+      "sqlite_seconds": 3.1956308879998687,
+      "native": {
+        "nyc-taxi.atomdb": {
+          "seconds": 10.604700932999549,
+          "groups": 6,
+          "plan": "PROJECTED CHECKED ROW SCAN GROUP COUNT",
+          "file_bytes": 738979080
+        },
+        "nyc-taxi-packed.atomdb": {
+          "seconds": 6.1213022780002575,
+          "groups": 6,
+          "plan": "PROJECTED CHECKED ROW SCAN GROUP COUNT",
+          "file_bytes": 299880640
+        }
+      }
+    }
+  ],
+  "sqlite_bytes": 351686656
+}

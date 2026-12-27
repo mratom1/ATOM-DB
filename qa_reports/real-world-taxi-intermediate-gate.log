@@ -1,0 +1,151 @@
+    Blocking waiting for file lock on build directory
+   Compiling atomdb v0.4.0 (/workspace/scratch/6b847ae3edc3/sql-fast-draft)
+warning: function `crc_table` is never used
+  --> src/lib.rs:84:10
+   |
+84 | const fn crc_table() -> [u32; 256] {
+   |          ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `CRC_TABLE` is never used
+   --> src/lib.rs:103:7
+    |
+103 | const CRC_TABLE: [u32; 256] = crc_table();
+    |       ^^^^^^^^^
+
+warning: function `slicing_tables` is never used
+   --> src/lib.rs:104:10
+    |
+104 | const fn slicing_tables() -> [[u32; 256]; 8] {
+    |          ^^^^^^^^^^^^^^
+
+warning: constant `CRC_SLICES` is never used
+   --> src/lib.rs:119:7
+    |
+119 | const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
+    |       ^^^^^^^^^^
+
+warning: function `crc_update_portable` is never used
+   --> src/lib.rs:121:4
+    |
+121 | fn crc_update_portable(mut c: u32, d: &[u8]) -> u32 {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `encode_page` is never used
+   --> src/lib.rs:366:4
+    |
+366 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:431:4
+    |
+431 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `posting_for` is never used
+    --> src/relational.rs:2452:4
+     |
+2452 | fn posting_for(db:&mut Db,m:Meta,i:&IndexInfo,key:u64)->Result<Option<Posting>>{
+     |    ^^^^^^^^^^^
+
+warning: function `decode` is never used
+  --> src/relational_packed_row.rs:71:15
+   |
+71 | pub(super) fn decode(schema:&Schema,id:u64,b:&[u8])->Result<Row>{decode_selection(schema,id,b,None)}
+   |               ^^^^^^
+
+warning: constant `MAX_HIST_FRAME` is never used
+  --> src/election_transport.rs:13:7
+   |
+13 | const MAX_HIST_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
+   |       ^^^^^^^^^^^^^^
+
+warning: `atomdb` (lib) generated 10 warnings
+warning: variable does not need to be mutable
+  --> tests/analytics.rs:69:9
+   |
+69 |     let mut get=|db:&mut RelDb,q:&str|{let mut rows=Vec::new();sql::execute_script(db,q,|e|{if let Event::Row(r)=e{rows.push(r)}Ok(())})....
+   |         ----^^^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` on by default
+
+warning: `atomdb` (test "analytics") generated 1 warning (run `cargo fix --test "analytics"` to apply 1 suggestion)
+warning: unnecessary parentheses around `if` condition
+   --> tests/sql_sort.rs:124:16
+    |
+124 |             if (id>0&&(id-1)%43==0){panic!("deleted row");}
+    |                ^                  ^
+    |
+    = note: `#[warn(unused_parens)]` on by default
+help: remove these parentheses
+    |
+124 -             if (id>0&&(id-1)%43==0){panic!("deleted row");}
+124 +             if id>0&&(id-1)%43==0 {panic!("deleted row");}
+    |
+
+warning: `atomdb` (test "sql_sort") generated 1 warning (run `cargo fix --test "sql_sort"` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 6m 58s
+     Running tests/analytics.rs (target/release/deps/analytics-a3b22a33c683e5d7)
+
+running 5 tests
+test bounded_group_memory_rejects_large_state_and_rolls_back_script ... ok
+test group_budget_rejects_high_cardinality_without_partial_rows ... ok
+test grouped_having_order_limit_index_and_typed_parameters ... ok
+test projected_group_and_index_metadata_counts_exact_nulls_and_updates ... ok
+test streaming_aggregate_null_semantics_numeric_types_and_overflow ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.27s
+
+     Running tests/encrypted_compaction.rs (target/release/deps/encrypted_compaction-fb46eb2fca5642f9)
+
+running 4 tests
+test corrupt_reachable_blob_refuses_output_and_leaves_no_stage ... ok
+test empty_sources_existing_destination_and_plaintext_guard ... ok
+test raw_churn_compacts_and_rekeys_without_source_change ... ok
+test relational_preserves_all_table_ids_schemas_rows_empty_tables_and_types ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.38s
+
+     Running tests/nonunique_index.rs (target/release/deps/nonunique_index-cf159026adb04939)
+
+running 3 tests
+test encrypted_postings_compaction_backup_restore_and_selected_recovery ... ok
+test large_duplicate_postings_full_u64_ids_numeric_ranges_and_nulls ... ok
+test mixed_unique_posting_indexes_atomic_updates_rollback_rebuild_drop ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.68s
+
+     Running tests/relational.rs (target/release/deps/relational-4a4566d5b94c5542)
+
+running 8 tests
+test catalog_crash_preserves_previous_snapshot ... 
+running 1 test
+ok
+test committed_descriptor_cache_fenced_from_staged_rollback_and_schema_change ... ok
+test crash_table_writer ... ignored, child abort helper
+test invalid_type_duplicate_and_null_do_not_commit ... ok
+test multiple_roots_same_keys_utf8_rollback_reopen ... ok
+test multiple_table_bulk_bounded_range ... ok
+test raw_v1_unchanged_and_mode_separation ... ok
+test sql_real_crud_and_atomic_script ... ok
+
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.72s
+
+     Running tests/sql_sort.rs (target/release/deps/sql_sort-bf0d57967d8eb53c)
+
+running 8 tests
+test actual_external_spill_sql_exact_reference_and_callback_rollback ... ok
+test checked_projected_row_budget_and_duplicate_amplification ... ok
+test exact_distinct_null_signed_zero_sort_deterministic_and_prepared ... ok
+test multiple_order_keys_mixed_directions_and_ties ... ok
+test ordered_desc_posting_early_limit_exact_ties_filter_offsets_reopen ... ok
+test relational_medium_inline_size_and_mutation_splits ... ok
+test singleton_posting_updates_reopen_and_compact ... ok
+test small_numeric_postings_promote_demote_exact_and_reverse_order ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.09s
+

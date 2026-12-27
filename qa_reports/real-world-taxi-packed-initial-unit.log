@@ -1,0 +1,7 @@
+
+running 2 tests
+test relational::packed_row::tests::all_scalar_extremes_bitmap_and_exact_real_bits ... ok
+test relational::packed_row::tests::noncanonical_and_overflow_varint_rejected ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.01s
+

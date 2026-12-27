@@ -168,8 +168,42 @@ fn have(row:&[Value],c:&Checked)->bool{
 fn output_row(key:&Value,states:&[State],c:&Checked)->Result<Vec<Value>>{
     c.outputs.iter().map(|p|match p{Output::Group=>Ok(key.clone()),Output::Agg(i)=>states[*i].finish(c.specs[*i])}).collect()
 }
+fn simple_count_group(c:&Checked,a:&Analytics)->Option<usize>{
+    if a.filter.is_some()||!c.specs.iter().all(|s|s.fun==Aggregate::Count&&s.col.is_none()){return None;}
+    c.group?.index
+}
+fn count_group_fast(tx:&mut RelTx<'_>,t:&crate::relational::TableInfo,a:&Analytics,c:&Checked,column:usize,control:&mut QueryControl,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
+    let mut groups:BTreeMap<Key,u64>=BTreeMap::new();let mut bytes=0usize;
+    let mut add=|v:Value,n:u64|->Result<()>{
+        control.charge()?;
+        let key=Key(v);let len=groups.len();
+        match groups.entry(key){
+            std::collections::btree_map::Entry::Occupied(mut e)=>{let total=e.get().checked_add(n).ok_or(Error::Invalid("group count overflow"))?;*e.get_mut()=total;},
+            std::collections::btree_map::Entry::Vacant(e)=>{
+                if len>=MAX_GROUPS{return Err(Error::Invalid("aggregation group limit exceeded"));}
+                let state=c.specs.len().checked_mul(128usize.max(std::mem::size_of::<State>()+32)).ok_or(Error::Invalid("aggregation memory overflow"))?;
+                charge(&mut bytes,512+state+bounded_value(&e.key().0)?)?;e.insert(n);
+            }
+        }Ok(())
+    };
+    if !tx.group_numeric_index(t,column,&mut add)?{tx.scan_group_value(t,column,|v|{add(v,1)?;Ok(true)})?;}
+    let mut skip=a.offset;let mut n=0u64;
+    let mut emit=|key:Key,count:u64|->Result<bool>{
+        control.check()?;
+        let row=c.outputs.iter().map(|p|match p{Output::Group=>key.0.clone(),Output::Agg(_)=>Value::Unsigned(count)}).collect::<Vec<_>>();
+        if have(&row,c){if skip>0{skip-=1;}else{out(Event::Row(row))?;n=n.checked_add(1).ok_or(Error::Invalid("group result count overflow"))?;}}
+        Ok(a.limit.is_none_or(|limit|n<limit))
+    };
+    if c.descending{for (k,n) in groups.into_iter().rev(){if !emit(k,n)?{break;}}}else{for (k,n) in groups{if !emit(k,n)?{break;}}}
+    Ok(())
+}
 pub(super) fn explain(tx:&mut RelTx<'_>,a:&Analytics,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
-    let t=tx.table(&a.table)?;check(&a,&t.schema)?;
+    let t=tx.table(&a.table)?;let checked=check(&a,&t.schema)?;
+    if let Some(column)=simple_count_group(&checked,a){
+        let index=t.indexes.iter().find(|i|i.column as usize==column&&!i.unique&&i.predicate.is_none()&&i.included.is_empty()&&i.key_kind==crate::relational::IndexKeyKind::Numeric);
+        out(Event::Columns(vec!["plan".into()]))?;
+        return out(Event::Row(vec![Value::Text(index.map_or("PROJECTED CHECKED ROW SCAN GROUP COUNT".into(),|i|format!("NUMERIC POSTING METADATA GROUP COUNT {}",i.name)))]));
+    }
     let plan=choose_plan(&t,&a.filter,false,false)?;
     out(Event::Columns(vec!["plan".into()]))?;
     let stage=if a.group.is_some(){"BOUNDED B-TREE GROUP AGGREGATE"}else{"STREAMING AGGREGATE"};
@@ -177,7 +211,13 @@ pub(super) fn explain(tx:&mut RelTx<'_>,a:&Analytics,out:&mut dyn FnMut(Event)->
 }
 pub(super) fn execute(tx:&mut RelTx<'_>,a:Analytics,control:&mut QueryControl,out:&mut dyn FnMut(Event)->Result<()>)->Result<()>{
     let t=tx.table(&a.table)?;let schema=&t.schema;
-    let c=check(&a,schema)?;let plan=choose_plan(&t,&a.filter,false,false)?;
+    let c=check(&a,schema)?;
+    if let Some(column)=simple_count_group(&c,&a){
+        out(Event::Columns(c.names.clone()))?;
+        if a.limit==Some(0){return Ok(());}
+        return count_group_fast(tx,&t,&a,&c,column,control,out);
+    }
+    let plan=choose_plan(&t,&a.filter,false,false)?;
     let mut groups:BTreeMap<Key,Vec<State>>=BTreeMap::new();let mut bytes=0;
     let mut sole=if c.group.is_none(){state_new(c.specs.len(),&mut bytes,0)?}else{vec![]};
     out(Event::Columns(c.names.clone()))?;

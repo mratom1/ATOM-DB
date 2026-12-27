@@ -266,3 +266,18 @@ fn catalog_crash_preserves_previous_snapshot() {
     assert!(db.table("temp_table").is_err());
     assert_eq!(db.check().unwrap(), (1, 1));
 }
+
+#[test]
+fn committed_descriptor_cache_fenced_from_staged_rollback_and_schema_change(){
+    use atomdb::{relational::{RelDb,Value},sql::{self,Event}};
+    let d=tempfile::tempdir().unwrap();let mut db=RelDb::create_encrypted(d.path().join("cache.atomdb"),4096,b"fixture",None).unwrap();
+    sql::execute_script(&mut db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY, x TEXT); INSERT INTO t VALUES(1,'first')",|_|Ok(())).unwrap();
+    assert_eq!(db.get("t",1).unwrap().unwrap().values,vec![Value::Text("first".into())]);
+    sql::execute_script(&mut db,"BEGIN; UPDATE t SET x='rollback' WHERE id=1; SELECT * FROM t WHERE id=1; ROLLBACK;",|_|Ok(())).unwrap();
+    assert_eq!(db.get("t",1).unwrap().unwrap().values,vec![Value::Text("first".into())]);
+    sql::execute_script(&mut db,"UPDATE t SET x='second' WHERE id=1",|_|Ok(())).unwrap();
+    let mut rows=vec![];sql::execute_prepared(&mut db,"SELECT x FROM t WHERE id=?",&[Value::Unsigned(1)],|e|{if let Event::Row(r)=e{rows.push(r)}Ok(())}).unwrap();
+    assert_eq!(rows,vec![vec![Value::Text("second".into())]]);
+    sql::execute_script(&mut db,"ALTER TABLE t RENAME TO u",|_|Ok(())).unwrap();
+    assert!(db.get("t",1).is_err());assert_eq!(db.get("u",1).unwrap().unwrap().values,vec![Value::Text("second".into())]);
+}

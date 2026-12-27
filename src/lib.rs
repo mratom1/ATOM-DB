@@ -936,6 +936,22 @@ impl Db {
         let mut remaining=limit;
         self.walk_budget(id,limit,depth,lo,hi,f,&mut remaining)
     }
+    fn walk_rel_inline_leaf(&mut self,b:&[u8],id:u64,limit:u64,lo:u64,hi:u64,reverse:bool,f:&mut impl FnMut(u64,&[u8])->Result<bool>)->Result<bool>{
+        validate_page_header(b,id)?;
+        let mut entries=Vec::new();
+        decode_legacy_leaf(b,id,|entry|entries.push(entry))?;
+        let mut visit=|entry:PointEntry|->Result<bool>{
+            if entry.key<lo||entry.key>hi{return Ok(true);}
+            if entry.is_overflow(){
+                let v=descriptor_value(b,entry);let data=self.read_value(&v,limit)?;f(entry.key,&data)
+            }else{
+                let off=entry.offset();f(entry.key,&b[off..off+entry.len as usize])
+            }
+        };
+        if reverse{for entry in entries.into_iter().rev(){if !visit(entry)?{return Ok(false);}}}
+        else{for entry in entries{if !visit(entry)?{return Ok(false);}}}
+        Ok(true)
+    }
     fn walk_budget(
         &mut self,id:u64,limit:u64,depth:usize,lo:u64,hi:u64,
         f:&mut impl FnMut(u64,&[u8])->Result<bool>,remaining:&mut u64,
@@ -944,14 +960,17 @@ impl Db {
         if depth >= MAX_DEPTH {
             return Err(Error::Corrupt("tree depth"));
         }
-        match self.read_page(id, limit)? {
+        let raw=self.read_page_buffer(id,limit)?;
+        if self.m.version==REL_VERSION&&raw[4]==1{return self.walk_rel_inline_leaf(&raw,id,limit,lo,hi,false,f);}
+        match decode_page_for_mode(&raw,id,self.m.version)? {
             Page::Leaf(e) => {
                 for v in e {
                     if v.key >= lo && v.key <= hi {
-                        let b = self.read_value(&v.value, limit)?;
-                        if !f(v.key, &b)? {
-                            return Ok(false);
-                        }
+                        let keep=match &v.value{
+                            Value::Inline(b)=>f(v.key,b)?,
+                            other=>{let b=self.read_value(other,limit)?;f(v.key,&b)?}
+                        };
+                        if !keep{return Ok(false);}
                     }
                 }
                 Ok(true)
@@ -989,8 +1008,10 @@ impl Db {
         f:&mut impl FnMut(u64,&[u8])->Result<bool>,remaining:&mut u64)->Result<bool>{
         *remaining=remaining.checked_sub(1).ok_or(Error::Corrupt("reverse traversal exceeds committed pages"))?;
         if depth>=MAX_DEPTH{return Err(Error::Corrupt("tree depth"));}
-        match self.read_page(id,limit)?{
-            Page::Leaf(e)=>{for v in e.into_iter().rev(){if v.key>=lo&&v.key<=hi{let b=self.read_value(&v.value,limit)?;if !f(v.key,&b)?{return Ok(false);}}}Ok(true)},
+        let raw=self.read_page_buffer(id,limit)?;
+        if self.m.version==REL_VERSION&&raw[4]==1{return self.walk_rel_inline_leaf(&raw,id,limit,lo,hi,true,f);}
+        match decode_page_for_mode(&raw,id,self.m.version)?{
+            Page::Leaf(e)=>{for v in e.into_iter().rev(){if v.key>=lo&&v.key<=hi{let keep=match &v.value{Value::Inline(b)=>f(v.key,b)?,other=>{let b=self.read_value(other,limit)?;f(v.key,&b)?}};if !keep{return Ok(false);}}}Ok(true)},
             Page::DenseLeaf{base,width,count,data}=>{
                 if hi<base{return Ok(true);}
                 let width=width as usize;let start=lo.saturating_sub(base).min(count as u64)as usize;

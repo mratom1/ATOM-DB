@@ -1,0 +1,2 @@
+{"pass":0,"exact":2000,"sqlite_p50_ms":0.010540,"sqlite_p95_ms":0.317534,"atom_p50_ms":0.025638,"atom_p95_ms":0.569095}
+{"pass":1,"exact":2000,"sqlite_p50_ms":0.011161,"sqlite_p95_ms":0.389199,"atom_p50_ms":0.051797,"atom_p95_ms":1.015912}
