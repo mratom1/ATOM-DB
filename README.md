@@ -8,6 +8,21 @@ Independent, Rust-native database engine for embedded applications and experimen
 
 မြန်မာ။ 0.4.0 သည် Apache-2.0 အောက်ရှိ အများသုံး developer preview ဖြစ်သည်။ Desktop OS/architecture ၆ မျိုး၊ Android AAR နှင့် iOS XCFramework စုစုပေါင်း native SDK package ၈ မျိုးအတွက် CI အောင်ပြီး download ပြန်လုပ်၍ checksum အကုန်စစ်ထားသည်။ iOS iPhone simulator နှင့် Android x86_64 emulator အစစ်တွင် run စမ်းပြီးဖြစ်သည်။ ဖုန်းအစစ်၊ browser offline runtime၊ server/Studio နှင့် production security gate များကို [current matrix](CURRENT_FEATURE_MATRIX.md) တွင် အမှန်အတိုင်း ဖော်ပြထားသည်။
 
+## Official website & downloads / တရားဝင် Website နှင့် Download
+
+**[atomdb.asia](https://atomdb.asia/)** is the official ATOM DB download and documentation portal.
+
+| What you need / လိုအပ်သည့်အရာ | Official website | GitHub |
+|---|---|---|
+| Free native core & SDKs (Windows, Linux, macOS, Android, iOS) | [Download core SDKs](https://atomdb.asia/#downloads) | [SDK releases by OS/CPU](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) |
+| Developer integration and source | [Developer guide](https://atomdb.asia/guide) | [Core source](https://github.com/mratom1/ATOM-DB/tree/main) |
+| Studio Pro — optional commercial desktop application | [Downloads, plans, purchase and activation](https://atomdb.asia/studio-pro) | [Windows x64 installer (0.4.0)](https://github.com/mratom1/ATOM-DB/releases/tag/studio-pro-0.4.0-windows) |
+| Studio Pro for Linux and macOS | [Official installer catalog](https://atomdb.asia/studio-pro#installers) | Individual platform releases will be linked when verified and published. |
+
+Studio Pro is a separate paid application for managing your own ATOM DB files and connecting directly to your own authorized database server. The public repository contains the Apache-2.0 core and community tooling, not the private Studio Pro source. The Windows x64 installer is available now; Linux and macOS Studio Pro packages are being prepared. Only approved installers are listed in the live catalog. The core and SDKs remain free, including for commercial applications.
+
+မြန်မာ။ [တရားဝင် Website](https://atomdb.asia/) တွင် OS/CPU အလိုက် အခမဲ့ Core SDK များ၊ Developer Guide နှင့် Studio Pro installer များကို ရယူနိုင်ပါသည်။ Studio Pro ဝယ်ယူရန်၊ သက်တမ်းရွေးရန်နှင့် License Activate လုပ်ရန် [Studio Pro](https://atomdb.asia/studio-pro) ကို သုံးပါ။ Windows x64 installer ကို GitHub Releases မှလည်း ရယူနိုင်ပါသည်။ Studio Pro Linux နှင့် macOS installer များကို စစ်ဆေးပြီးမှ တင်ပါမည်။ Core နှင့် SDK သည် Apache-2.0 အောက်တွင် အခမဲ့ ဆက်လက်အသုံးပြုနိုင်ပါသည်။
+
 ## Start using ATOM DB — choose your language / အသုံးပြုမည့် နည်းလမ်း
 
 **Node.js/TypeScript is published on [npm](https://www.npmjs.com/package/@mratom/atomdb).** Run `npm install @mratom/atomdb`. The universal ~5.6 MB package bundles six native libraries and automatically selects the matching OS/CPU at runtime. Python instead downloads only its matching wheel. Both registry packages are embedded-only; remote server builds are separate.
@@ -157,7 +172,7 @@ ATOM DB သည် Rust ဖြင့် ကိုယ်ပိုင်တည်�
 - Server mode တွင် developer သည် ကိုယ်ပိုင် server မှာ ATOM DB တင်ပြီး client များနှင့် TLS ဖြင့် ချိတ်နိုင်သည်။
 - Distributed mode သည် သူတို့ကိုယ်ပိုင် node များကြား data များ ခွဲသိမ်း/အတည်ပြုခြင်း ဖြစ်သည်။ ATOM DB ပိုင်ရှင်၏ server ကို မဖြစ်မနေ ဖြတ်သန်းခြင်း၊ user data ကို ပိုင်ရှင်ဆီ ပို့ခြင်း မလိုအပ်ပါ။
 
-လက်ရှိသည် မထုတ်ရသေးသော development build ဖြစ်သည်။ [လုပ်ဆောင်မှု အခြေအနေ](IMPLEMENTATION_STATUS.md) နှင့် test မှတ်တမ်းများကို ကြည့်ပါ။
+လက်ရှိ Core SDK သည် အများသုံး 0.4.0 developer preview အဖြစ် ထုတ်ထားပြီးဖြစ်သည်။ [လုပ်ဆောင်မှု အခြေအနေ](IMPLEMENTATION_STATUS.md) နှင့် test မှတ်တမ်းများကို ကြည့်ပါ။
 
 
 Database migration uses one auto-detect entry point for SQLite files and PostgreSQL/MySQL/MariaDB/MongoDB connection strings. See [Migration guide](MIGRATION_GUIDE.md) for supported native mappings, explicit compatibility reports, encrypted no-clobber verification and connector requirements. Source database engines are never used as ATOM DB storage.
@@ -168,9 +183,9 @@ Database migration uses one auto-detect entry point for SQLite files and Postgre
 
 [Apache License 2.0](LICENSE) permits personal and commercial use, modification, bundling and redistribution under its conditions, including preserving applicable attribution and license notices. The license also includes a patent grant under its terms. Third-party software retains its own license. ATOM DB embedded and self-hosted core require no license key, paid account, internet connection or mandatory owner-operated server. No existing core feature is made paid by this license.
 
-Planned **optional** commercial offerings: supported deployments and migration assistance, paid management/automation tools, enterprise support, and optional managed hosting charged according to the resources/support purchased. These are proposed business offerings, not currently sold or promised services. Pricing and service terms will be separate; customer data remains under the customer's control. The Apache-licensed core remains available without requiring purchase.
+**Optional commercial offering:** [ATOM DB Studio Pro](https://atomdb.asia/studio-pro) is a separately licensed desktop management application with live subscription plans, verified Windows x64 download, manual payment confirmation, and device-bound activation. Linux and macOS packages are pending verification. Other offerings such as migration assistance, enterprise support, and managed hosting are proposed, not currently promised services. The Apache-licensed core remains available without purchase; customer databases stay on their own devices or servers.
 
-မြန်မာ။ Apache 2.0 အောက်တွင် ကိုယ်ပိုင်သုံးခြင်း၊ စီးပွားဖြစ် App တွင် ထည့်သုံးခြင်း၊ ပြင်ဆင်ခြင်း၊ ပြန်လည်ဖြန့်ချိခြင်းတို့ကို သတ်မှတ်ထားသည့် license နှင့် attribution စည်းကမ်းများအတိုင်း အခမဲ့ ပြုလုပ်နိုင်သည်။ Embedded/offline နှင့် ကိုယ်ပိုင် server တွင် အသုံးပြုရန် account၊ license key၊ internet၊ ATOM ပိုင် server သို့ မဖြစ်မနေ ချိတ်ဆက်ရန် မလိုပါ။ Third-party library များသည် ၎င်းတို့၏ မူရင်း license ကို ဆက်လက်လိုက်နာရမည်။ အနာဂတ်တွင် support၊ deployment/migration အကူအညီ၊ စီမံခန့်ခွဲမှု tool များနှင့် ရွေးချယ်နိုင်သော cloud hosting အတွက်သာ ဝင်ငွေရှာနိုင်သည်။ လက်ရှိဝယ်ယူနိုင်သော paid service ဟု မဆိုလိုပါ။
+မြန်မာ။ Apache 2.0 အောက်တွင် ကိုယ်ပိုင်သုံးခြင်း၊ စီးပွားဖြစ် App တွင် ထည့်သုံးခြင်း၊ ပြင်ဆင်ခြင်း၊ ပြန်လည်ဖြန့်ချိခြင်းတို့ကို သတ်မှတ်ထားသည့် license နှင့် attribution စည်းကမ်းများအတိုင်း အခမဲ့ ပြုလုပ်နိုင်သည်။ Embedded/offline နှင့် ကိုယ်ပိုင် server တွင် အသုံးပြုရန် account၊ license key၊ internet၊ ATOM ပိုင် server သို့ မဖြစ်မနေ ချိတ်ဆက်ရန် မလိုပါ။ Third-party library များသည် ၎င်းတို့၏ မူရင်း license ကို ဆက်လက်လိုက်နာရမည်။ [Studio Pro](https://atomdb.asia/studio-pro) ကို Windows x64 အတွက် သီးခြားဝယ်ယူအသုံးပြုနိုင်ပါသည်။ Linux/macOS Studio Pro များကို စစ်ဆေးပြီးမှ ထုတ်မည်။ Support၊ deployment/migration အကူအညီနှင့် cloud hosting ကဲ့သို့ အခြားဝန်ဆောင်မှုများသည် လက်ရှိ အာမခံရောင်းချပေးထားသည့် service မဟုတ်သေးပါ။
 
 ### Additional verified SDK downloads
 
