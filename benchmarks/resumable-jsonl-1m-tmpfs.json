@@ -1,0 +1,22 @@
+{
+  "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.16",
+  "records": 1000000,
+  "source_bytes": 68668887,
+  "abrupt_exit_code": 77,
+  "interrupted_after_native_committed_batches": 976,
+  "generate_seconds": 3.3918391570000495,
+  "before_resume_seconds": 12.029454880000003,
+  "resume_verify_publish_seconds": 29.12144410499991,
+  "total_import_seconds": 41.15089898499991,
+  "parent_peak_rss_kib": 80308,
+  "child_peak_rss_kib": 81096,
+  "source_sha256": "5882eca8e12583e400359b119ca0f01a64ba66a891f82140af5e3f6464d4a3af",
+  "output_digest": "77c51508d59f81bf7a82a8ae2ec723d8f25ab149f7ca9817af6a7851ca7ffe5c",
+  "checkpoint_sequence": 1956,
+  "bytes": 173960120,
+  "storage": "tmpfs",
+  "library_source": "published atomdb-sdk 0.4.0 Linux x64 wheel",
+  "native_sha256": "e5b31af0f40a2b567560a7479383b66c587af15a3f462a6bb96ad179af1d2da6",
+  "scope": "synthetic ordered variable-length JSONL, encrypted native ATOM DB, external authenticated checkpoint, abrupt child exit after committed batch; no controlled cold cache or real power-cut claim"
+}

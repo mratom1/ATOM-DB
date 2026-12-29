@@ -79,3 +79,83 @@ The benchmark generates a synthetic fixture, performs encrypted import and nativ
 The same `migrate.py` command recognizes and dispatches MySQL/MariaDB and MongoDB connections. Source-specific tests are `test_mysql_migration.py` (disposable, initially empty `migration_fixture` loopback server) and `test_mongodb_migration.py` (disposable loopback MongoDB 5+ replica set). MySQL/MariaDB preserves native mapped scalars and supported constraints; MongoDB preserves exact BSON bytes and IDs, not native MongoDB query semantics. Tests require explicit fixture DSNs; never point them to production.
 
 မြန်မာ။ MySQL/MariaDB နှင့် MongoDB ကို common migration entry point က detect လုပ်ပြီး သက်ဆိုင်ရာ connector ဖြင့် ပြောင်းပေးနိုင်သည်။ MongoDB query/index/validator semantics မပြည့်စုံသေးသောကြောင့် explicit mapped mode သုံးရန်လိုသည်။ Test fixture များကို live database မှာ မသုံးပါနှင့်။
+
+## Authenticated resumable JSONL snapshot import (opt-in)
+
+This Unix-only path uses the existing encrypted native ATOM DB engine. It
+does not change the storage format or the ordinary migration tools. It
+requires immutable UTF-8 JSON Lines plus an explicit validated schema,
+a private stage directory on the destination filesystem, and an independent
+32-byte secret checkpoint authentication key.
+
+```sh
+# Use private files, independently backed up. Do not reuse the DB password,
+# DB key file or any TLS/account key for the checkpoint authentication key.
+umask 077
+openssl rand -out /secure/import-checkpoint.key 32
+python tools/migration/resumable_jsonl.py source.jsonl new.atomdb \
+  --schema schema.json --stage-dir .import-stage \
+  --anchor /trusted-independent-storage/import.anchor \
+  --checkpoint-key-file /secure/import-checkpoint.key \
+  --password-file /secure/database.password
+# After interruption: identical arguments plus --resume.
+```
+
+The native SQL transaction atomically inserts a bounded batch and updates
+the encrypted checkpoint table. HMAC-SHA-256 binds the snapshot file digest
+and length, canonical schema, import identity, destination and staging
+identity, batch sequence, random attempt ID, committed byte offset and row
+count, raw batch digest, cumulative typed output digest, prior tag, order
+state and phase. External anchor replacement uses fsync and directory fsync.
+A crash after native commit but before anchor publication permits exactly
+one authenticated immediate successor; earlier, divergent, missing and
+unexpected multi-step checkpoints fail closed. Do not roll the external
+anchor back with the staging file. True hostile-storage rollback protection
+requires independently retained monotonic custody (not a second file on
+the same compromised filesystem); the local-file interface alone is not a
+remote monotonic service. Physical page generation/LSN is not exposed by
+this SDK checkpoint and is not claimed as an explicit binding.
+
+On restart the source snapshot is hashed again; reading resumes at its
+committed byte boundary, not by reinserting preceding rows. Publication is
+no-clobber only, after exact typed verification, schema/index checks and
+native integrity checks. The checkpoint table is dropped before publishing;
+the internal reserved table name is retired in the native catalog and not
+available to user schemas. After a crash following DROP, the importer
+re-verifies the final data against the independently authenticated state
+before publishing. A crash after publication can leave the private
+old stage hard link: do not reuse it; inspect the already-verified
+destination and remove only the importer-owned stage link. Successful
+publication unlinks the stage data name; the anchor remains for evidence.
+No blanket deletion of stage or original data is performed.
+
+This first resume boundary supports JSONL base ABI types only, with a
+conservative 768 KiB native atomic SQL script budget (a row over the
+budget must use ordinary import). Ordered input uses bounded ordered
+streaming verification; arbitrary order uses exact primary-key reads.
+Existing CSV/JSON/Parquet and live SQLite/PostgreSQL/MySQL/MongoDB connectors
+remain unchanged; remote snapshots must be persisted consistently before
+resume across process failure becomes possible. Pure SQL literal encoding
+uses the engine's bounded tokenizer, strict typed converter and doubled
+quote escaping; no arbitrary SQL from the source is executed. General
+large-row typed atomic batch API, online source snapshot custody, authenticated
+physical generation, independently monotonic anchor service and billion-row
+resume are still separate engineering gates.
+
+Verification:
+```sh
+ATOMDB_NATIVE_LIBRARY="$PWD/target/release/libatomdb.so" python tools/migration/test_resumable_jsonl.py -v
+ATOMDB_NATIVE_LIBRARY="$PWD/target/release/libatomdb.so" python tools/migration/benchmark_resumable_jsonl.py --records 1000000 --scratch /owned/scratch
+```
+
+မြန်မာ။ မူရင်း source file တစ်ခုလုံး၏ SHA-256 နှင့် schema ကို
+သီးခြား key ဖြင့် authenticate လုပ်သည့် checkpoint တွင် bind ထားသည်။
+Batch data နှင့် checkpoint update တို့ကို ATOM DB transaction တစ်ခုတည်းဖြင့်
+commit လုပ်သည်။ ရုတ်တရက် process ပိတ်သွားသည့်အခါ နောက်ဆုံးမှန်ကန်သော
+byte offset မှသာ ပြန်ဆက်သည်။ Source ပြောင်းခြင်း၊ checkpoint အဟောင်း
+ပြန်ထည့်ခြင်း၊ key မှားခြင်း၊ data တန်ဖိုးပြောင်းခြင်းတို့ကို ပယ်သည်။
+Import အပြီး exact typed rows နှင့် indexes/integrity ပြန်စစ်ပြီးမှ final
+database ကို ထုတ်ပေးသည်။ လက်ရှိ JSONL snapshot အတွက်သာ ဖြစ်ပြီး live DB
+connector များကို process ပြတ်သွားပြီး တိုက်ရိုက် resume လုပ်နိုင်သည်ဟု
+မဆိုလိုပါ။ Anchor ကို staging file နှင့်အတူ ပြန်လှည့်၍ မရအောင် သီးခြား
+ယုံကြည်ရသည့် monotonic storage တွင် သိမ်းထားရန်လိုသည်။

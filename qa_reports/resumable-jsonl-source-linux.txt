@@ -1,0 +1,20 @@
+test_after_anchor (__main__.Recovery.test_after_anchor) ... ok
+test_after_commit_before_anchor (__main__.Recovery.test_after_commit_before_anchor) ... ok
+test_after_drop (__main__.Recovery.test_after_drop) ... ok
+test_authenticated_checkpoint_does_not_hide_changed_target (__main__.Recovery.test_authenticated_checkpoint_does_not_hide_changed_target) ... ok
+test_before_commit (__main__.Recovery.test_before_commit) ... ok
+test_before_publish (__main__.Recovery.test_before_publish) ... ok
+test_corrupted_anchor (__main__.Recovery.test_corrupted_anchor) ... ok
+test_duplicate_rejected_without_publish (__main__.Recovery.test_duplicate_rejected_without_publish) ... ok
+test_empty_snapshot (__main__.Recovery.test_empty_snapshot) ... ok
+test_index_atomicity (__main__.Recovery.test_index_atomicity) ... ok
+test_ordered_unsigned_boundaries (__main__.Recovery.test_ordered_unsigned_boundaries) ... ok
+test_quote_injection_and_existing_destination (__main__.Recovery.test_quote_injection_and_existing_destination) ... ok
+test_source_change_and_wrong_key (__main__.Recovery.test_source_change_and_wrong_key) ... ok
+test_valid_prior_stage_replay (__main__.Recovery.test_valid_prior_stage_replay) ... ok
+test_verified_commit (__main__.Recovery.test_verified_commit) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 10.947s
+
+OK

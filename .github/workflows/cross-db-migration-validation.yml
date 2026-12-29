@@ -34,6 +34,11 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
+      - name: Authenticated native JSONL crash resume
+        if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
+        env:
+          ATOMDB_NATIVE_LIBRARY: ${{ github.workspace }}/target/release/libatomdb.so
+        run: python tools/migration/test_resumable_jsonl.py -v
       - name: Test real disposable MariaDB
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
         env:

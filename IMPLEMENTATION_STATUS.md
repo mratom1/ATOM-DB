@@ -229,3 +229,21 @@ User configured pending OIDC publisher; [52137442120](https://github.com/mratom1
 All six Node-API platform consumers and universal package passed [CI](https://github.com/mratom1/ATOM-DB/actions/runs/52139323293); fresh Linux consumer installed the published 0.4.0 from npm and verified encrypted CRUD, UINT64 max, Myanmar Unicode/emoji, blobs, savepoints, wrong password, reopen, and embedded-only remote rejection. Published universal tarball SHA-256: `b3c9f4de2bb8363c31d4be47c601463ed2ec1ea15f45e153e1534f4371627f4a`. The public package is embedded-only. GitHub release universal tarball was downloaded and separately installed/tested.
 
 မြန်မာ။ npm registry တင်ပြီး native platform ၆ မျိုးနှင့် public install အစစ်၊ encrypted CRUD၊ မြန်မာစာ၊ password မှားလျှင် ပယ်ချခြင်း၊ database ပြန်ဖွင့်ခြင်း စစ်အောင်သည်။ ပြည့်စုံသော production readiness သို့မဟုတ် mobile physical runtime ဟု မဆိုလိုပါ။
+
+### 2026-12-29 authenticated JSONL snapshot resume
+
+Native encrypted relational batch data and authenticated checkpoint are
+committed in one transaction; separate HMAC anchor pin, exact immediate
+successor repair after process death, independently verified immutable source
+and no-clobber final publication. Scoped Unix CLI and 15 actual published-SDK
+integration tests, including seven deliberate process termination boundaries,
+source/key/anchor corruption, valid old stage replay, changed target,
+SQL literal injection, duplicate ID, empty input and ordered/unordered
+unsigned boundary cases. Actual 1M synthetic variable-width ordered JSONL
+abrupt child resume verified on tmpfs and virtual ext4;
+[BENCHMARKS](BENCHMARKS.md#authenticated-jsonl-snapshot-resume--2026-12-29).
+The current source-built CI is distinct from the published wheel tests.
+No physical LSN binding, remote connector resume, general 1B or independent
+monotonic anchor service claim.
+
+Current checkout built with Rust 1.90.0, release locked native lib; 15/15 resumable tests and 8/8 preexisting record import/export tests passed against that source-built library. See qa_reports/resumable-jsonl-source-linux.txt and qa_reports/resumable-existing-records-source-linux.txt.

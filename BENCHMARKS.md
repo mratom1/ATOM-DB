@@ -657,3 +657,41 @@ Existing prepared SQL timing varied between runs; P50 on the new library remaine
 Reproducible synthetic fixture: `ATOMDB_NATIVE_LIBRARY=... python benchmarks/real_world/json_path_comparison.py --work-dir NEW_DIRECTORY --rows 100000 --repeat 9`. Actual encrypted native ATOM DB vs plaintext SQLite JSON1 on the same cloud host, 100k records and exact same logical results. Warm/mixed alternating paired reads, concurrent TLS compilation; speed varies and security settings differ. P50 ms: full JSON path scan 204.55 vs 120.22; indexed ordinary-column residual 8.29 vs 9.68; primary JSON projection 0.043 vs 0.014. P95 ms: 448.91 vs 335.93, 31.82 vs 20.03, 0.171 vs 0.101. Native encrypted 13,867,968 bytes vs SQLite 9,015,296 bytes. All count and projection results exact. Native path-specific indexes are not yet implemented; a path-only filter scans documents. Report and hardware: qa_reports/json-path-comparison.json. Do not infer a universal ranking.
 
 မြန်မာ။ JSON path scan၊ ordinary index နဲ့ JSON filter တွဲသုံးခြင်း၊ primary key ဖြင့် JSON value ထုတ်ခြင်းကို 100,000 records အစစ် fixture ဖြင့် တိုက်စစ်သည်။ Result တူသော်လည်း native encrypted DB နှင့် SQLite plaintext security setting မတူပါ။ Native path index မရှိသေး၍ path-only query သည် full scan ဖြစ်သည်။ P50/P95 တိုင်းတာချက်များကို report တွင် ထည့်ထားပြီး CPU concurrent build ကြောင့် အမြန်နှုန်း ပြောင်းနိုင်သည်။
+
+## Authenticated JSONL snapshot resume — 2026-12-29
+
+Native encrypted relational import using the public Linux x64 ATOM DB 0.4.0
+SDK wheel, not an existing underlying DB engine. One million ordered
+variable-length UTF-8 records, native atomic batches up to 512 rows,
+separate authenticated checkpoint, deliberate child process exit 77 after
+976 committed native batches (499,712 rows) before syncing the last external
+anchor; new process reopened and resumed without replaying committed rows.
+All 1,000,000 typed rows and native integrity checked before no-clobber
+publication. No physical power cut, remote-source snapshot or general SQL
+concurrency benchmark.
+
+| Storage | Before restart | Resume, verify, publish | Total | File | Exact |
+|--|--:|--:|--:|--:|--:|
+| tmpfs | 12.029 s | 29.121 s | 41.151 s | 173,960,120 B | 1M |
+| virtual ext4 /dev/vdb | 21.246 s | 37.205 s | 58.452 s | 173,960,120 B | 1M |
+
+Ext4 parent process peak RSS 80,308 KiB; child 81,176 KiB. OS page cache
+and total machine memory are excluded from RSS. Input file 68,668,887 B.
+Exact output SHA-256 chain identical across runs. Shared VM; no cold-cache
+control; 1B workload requires much more disk than available. The command
+checks conservative free space and refuses insufficient capacity.
+
+```sh
+ATOMDB_NATIVE_LIBRARY="$PWD/target/release/libatomdb.so" python tools/migration/benchmark_resumable_jsonl.py --records 1000000 --scratch /owned/scratch
+```
+
+Raw receipts: [ext4](benchmarks/resumable-jsonl-1m-ext4.json) and
+[tmpfs](benchmarks/resumable-jsonl-1m-tmpfs.json). Native wheel SHA in reports.
+No performance claim for unexecuted 1B resume. 
+
+မြန်မာ။ Record တစ်သန်းကို encrypted ATOM DB ထဲ ထည့်စဉ် record 499,712
+ခု native commit ပြီးနောက် process ကို အမှန်တကယ်ဖြတ်ခဲ့သည်။ Disk ပေါ်မှ
+authenticated checkpoint ပြန်ဖွင့်ပြီး ကျန် record များ ဆက်သွင်း၍
+တစ်သန်းလုံး exact စစ်ပြီး final database ထုတ်ခဲ့သည်။ ext4 တွင် စုစုပေါင်း
+58.452 စက္ကန့်၊ ဖိုင် 173.96 MB ဖြစ်သည်။ RAM disk နှင့် လက်တွေ့ virtual disk
+တိုင်းတာမှုတို့ကို သီးခြားပြထားသည်။ 1B general import ကို မစမ်းရသေးပါ။
