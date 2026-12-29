@@ -1,0 +1,3 @@
+NODE SDK: real encrypted create, UINT64 max, Unicode/blob CRUD, savepoint, cancellation, read-only gate, reopen and wrong password passed
+NODE SDK: offline npm consumer import and embedded-only remote gate passed
+NODE PQ-ONLY: native atomic/rollback/generation, exact reopen, ML-KEM owner rotation and downgrade denial PASS

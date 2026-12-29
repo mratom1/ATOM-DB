@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#include "atomdb.h"
 
 // Exercise the same public C API that external developers receive. No source
 // implementation is linked directly: the driver is linked to the packaged SDK.
@@ -23,9 +24,9 @@ extern int atomdb_sdk_smoke_main(int argc, char **argv);
             NSString *raw = [dir stringByAppendingPathComponent:@"raw.atomdb"];
             NSString *rel = [dir stringByAppendingPathComponent:@"rel.atomdb"];
             char *args[] = {(char *)"atomdb-smoke", (char *)raw.fileSystemRepresentation, (char *)rel.fileSystemRepresentation, NULL};
-            if (atomdb_sdk_smoke_main(3, args) != 0) abort();
+            if (atomdb_pq_owner_capability()!=3 || atomdb_sdk_smoke_main(3, args) != 0) abort();
             NSString *marker = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/atomdb-smoke.txt"];
-            if (![@"C ABI smoke passed\n" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
+            if (![@"C ABI smoke passed\nPQ-only owner C ABI smoke passed\n" writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:&error]) {
                 NSLog(@"Smoke marker error: %@", error); abort();
             }
             [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];

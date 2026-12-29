@@ -1,0 +1,2 @@
+C# embedded: encrypted Unicode/blob CRUD, UINT64 max, savepoint, cancellation, read-only and reopen verified
+C# native PQ-only create, atomic rollback, owner rotation and anchored reopen PASS

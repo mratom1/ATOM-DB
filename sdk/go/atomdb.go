@@ -251,20 +251,25 @@ func atomdbGoEvent(handle C.uintptr_t, p *C.atomdb_event) (ret C.int32_t) {
 // an atomic SQL script. Results are streamed; callback errors cancel before
 // commit. Final transaction event is informational and cannot undo a commit.
 func (d *DB) Execute(sql string, params []any, visit func(Event) error) error {
-	return d.execute(sql, params, visit, false, 1000, 4*1024*1024)
+	return d.execute(sql, params, visit, false, 1000, 4*1024*1024, false)
 }
 
 // ReadOnly runs a single native parsed read-only statement.
 func (d *DB) ReadOnly(sql string, params []any, visit func(Event) error) error {
-	return d.execute(sql, params, visit, true, 1000, 4*1024*1024)
+	return d.execute(sql, params, visit, true, 1000, 4*1024*1024, false)
 }
 
 // ExecuteBounded executes with custom remote row and byte limits; local calls
 // remain streaming, subject to the native local operator bounds.
 func (d *DB) ExecuteBounded(sql string, params []any, visit func(Event) error, readonly bool, maxRows, maxBytes uint32) error {
-	return d.execute(sql, params, visit, readonly, maxRows, maxBytes)
+	return d.execute(sql, params, visit, readonly, maxRows, maxBytes, false)
 }
-func (d *DB) execute(sql string, params []any, visit func(Event) error, readonly bool, maxRows, maxBytes uint32) error {
+
+// ExecuteAtomicBatch binds each statement inside one local native transaction.
+func (d *DB) ExecuteAtomicBatch(sql string, params []any, visit func(Event) error) error {
+	return d.execute(sql, params, visit, false, 1000, 4*1024*1024, true)
+}
+func (d *DB) execute(sql string, params []any, visit func(Event) error, readonly bool, maxRows, maxBytes uint32, atomic bool) error {
 	if len(sql) == 0 || len(sql) > 1024*1024 || len(params) > 100000 {
 		return errors.New("SQL or bind count outside limits")
 	}
@@ -361,7 +366,14 @@ func (d *DB) execute(sql string, params []any, visit func(Event) error, readonly
 	if d.remote {
 		remote = 1
 	}
-	rc := C.atomdb_go_sql(d.h, (*C.uint8_t)(text), C.size_t(len(sql)), values, C.size_t(len(params)), h, ro, remote, C.uint32_t(maxRows), C.uint32_t(maxBytes))
+	batch := C.int(0)
+	if atomic {
+		if d.remote || readonly {
+			return errors.New("atomic batch requires local writable database")
+		}
+		batch = 1
+	}
+	rc := C.atomdb_go_sql(d.h, (*C.uint8_t)(text), C.size_t(len(sql)), values, C.size_t(len(params)), h, ro, remote, C.uint32_t(maxRows), C.uint32_t(maxBytes), batch)
 	if rc != 0 && v != nil && v.err != nil {
 		if d.remote {
 			return fmt.Errorf("%w: callback: %v", nativeError(rc), v.err)

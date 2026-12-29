@@ -44,7 +44,7 @@ mkdir -p "$APP"
 SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
 CC=(xcrun --sdk iphonesimulator clang -target "$ARCH-apple-ios13.0-simulator" -isysroot "$SDK")
 "${CC[@]}" -std=c11 -Wall -Wextra -Werror -Dmain=atomdb_sdk_smoke_main -I"$FRAMEWORK/$SLICE/Headers" -c "$ROOT/sdk/c/smoke.c" -o "$WORK/smoke.o"
-"${CC[@]}" -fobjc-arc "$ROOT/tools/qa/apple_ios_smoke.m" "$WORK/smoke.o" "$FRAMEWORK/$SLICE/libatomdb.a" -framework UIKit -framework Foundation -framework Security -framework CoreFoundation -framework SystemConfiguration -liconv -o "$APP/AtomDbSmoke"
+"${CC[@]}" -fobjc-arc -I"$FRAMEWORK/$SLICE/Headers" "$ROOT/tools/qa/apple_ios_smoke.m" "$WORK/smoke.o" "$FRAMEWORK/$SLICE/libatomdb.a" -framework UIKit -framework Foundation -framework Security -framework CoreFoundation -framework SystemConfiguration -liconv -o "$APP/AtomDbSmoke"
 python3 - "$APP/Info.plist" "$BUNDLE" <<'PY'
 import plistlib,sys
 with open(sys.argv[1],'wb') as f:
@@ -62,6 +62,7 @@ xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE" | tee "$RESULT
 for i in $(seq 1 300); do
     if [[ -f "$MARKER" ]]; then
         grep -Fxq 'C ABI smoke passed' "$MARKER"
+        grep -Fxq 'PQ-only owner C ABI smoke passed' "$MARKER"
         cat "$MARKER" | tee "$RESULT/simulator-runtime.txt"
         printf 'Verified simulator: %s; architecture: %s\n' "$UDID" "$ARCH" | tee -a "$RESULT/simulator-runtime.txt"
         exit 0

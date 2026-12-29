@@ -42,7 +42,7 @@ def add_licenses(entries):
     for triple, _ in ABIS.values():
         meta = json.loads(subprocess.check_output(
             ["cargo", "+1.90.0", "metadata", "--offline", "--locked",
-             "--no-default-features", "--filter-platform", triple, "--format-version", "1"], cwd=ROOT))
+             "--no-default-features", "--features", "pq-identity", "--filter-platform", triple, "--format-version", "1"], cwd=ROOT))
         deps.update((p["id"], p) for p in meta["packages"] if p["source"] is not None)
     inventory = []
     for pkg in deps.values():
@@ -96,8 +96,13 @@ def main():
         clang = ndk / f"{triple}{min_api}-clang"
         env[f"CARGO_TARGET_{triple.upper().replace('-', '_')}_LINKER"] = str(clang)
         env[f"AR_{triple.replace('-', '_')}"] = str(ndk / "llvm-ar")
+        env[f"CC_{triple.replace('-', '_')}"] = str(clang)
+        env["ANDROID_NDK_HOME"] = str(sdk / "ndk" / args.ndk_version)
+        env["ANDROID_NDK_ROOT"] = env["ANDROID_NDK_HOME"]
+        env["ANDROID_NDK"] = env["ANDROID_NDK_HOME"]
+        env["ANDROID_PLATFORM"] = f"android-{min_api}"
         run("cargo", "+1.90.0", "build", "--release", "--locked", "--no-default-features",
-            "--lib", "--target", triple, env=env)
+            "--features", "pq-identity", "--lib", "--target", triple, env=env)
         libdir = work / abi
         libdir.mkdir()
         core = libdir / "libatomdb.so"
@@ -163,7 +168,7 @@ def main():
             with f.open("rb") as data:
                 report.write(f"{hashlib.file_digest(data, 'sha256').hexdigest()}  {f.name}\n")
     (out / "ANDROID-INTEGRATION.txt").write_text(
-        "Offline embedded SDK (min API 23, arm64-v8a and x86_64).\n"
+        "Offline embedded SDK candidate with mandatory owner PQ capability (min API 23, arm64-v8a and x86_64).\n"
         "Gradle: implementation(files(\"libs/atomdb-android.aar\"))\n"
         "Import com.atomdb.AtomDatabase; use app filesDir and Java/Kotlin API.\n"
         "QA APK is disposable, self-signed, x86_64 only; not for production.\n"

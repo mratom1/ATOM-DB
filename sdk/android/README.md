@@ -95,3 +95,9 @@ See TEST_REPORT_SDK.md for actual evidence.
 ## မြန်မာလို အနှစ်ချုပ်
 
 Android device ABI ကိုက်ညီသော native library နှင့် JNI wrapper သုံးပါ။ Database ကို app private storage ထဲ offline သိမ်းနိုင်သည်။ Runtime test report ကို စစ်ပါ။
+
+The native JNI binding exposes `generatePqOwner`, `createPqOnly/openPqOnly`,
+`captureRollbackAnchor`, `rotatePqOwner`, `sqlAtomicBatch` and native
+generation to Java/Kotlin. The source bridge passed actual Linux desktop JVM
+tests. New Android native `pq-identity` AAR must pass x86_64 emulator
+runtime validation and ARM64 build checks; physical ARM64 is not yet tested.

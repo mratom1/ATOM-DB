@@ -197,6 +197,16 @@ final class AtomEvent {
   final BigInt affected;
 }
 
+/// Caller-managed ML-KEM-768 owner credential; clear the mutable private
+/// bytes after use. Retain private backups in separately protected custody.
+final class AtomPqOwner {
+  final Uint8List publicKey, privateKey;
+  AtomPqOwner(this.publicKey,this.privateKey) {
+    if(publicKey.length!=1184||privateKey.length!=2400) throw ArgumentError('invalid PQ owner key sizes');
+  }
+  void close()=>privateKey.fillRange(0,privateKey.length,0);
+}
+
 final class AtomDbLibrary {
   AtomDbLibrary(DynamicLibrary lib)
     : _native = lib,
@@ -393,6 +403,31 @@ final class AtomDbLibrary {
     }finally{for(var i=0;i<pointers.length;i++){_wipeFree(pointers[i],bytes[i].length);}}
   }
 
+  int get pqOwnerCapability=>_native.lookupFunction<Uint32 Function(),int Function()>('atomdb_pq_owner_capability')();
+  AtomPqOwner generatePqOwner() {
+    if((pqOwnerCapability&2)==0)throw StateError('mandatory PQ owner capability unavailable');
+    final f=_native.lookupFunction<Int32 Function(Pointer<Uint8>,Size,Pointer<Uint8>,Size),int Function(Pointer<Uint8>,int,Pointer<Uint8>,int)>('atomdb_pq_owner_keypair');
+    final p=calloc<Uint8>(1184),k=calloc<Uint8>(2400);
+    try{_ok(f(p,1184,k,2400));return AtomPqOwner(_bytes(p,1184),_bytes(k,2400));}
+    finally{_wipeFree(p,1184);_wipeFree(k,2400);}
+  }
+  AtomDatabase createPqOnly(String path,Uint8List publicKey,{bool relational=true,int pageSize=4096}){
+    if((pqOwnerCapability&2)==0)throw StateError('mandatory PQ owner capability unavailable');
+    if(publicKey.length!=1184||pageSize<0||pageSize>0xffffffff)throw ArgumentError('invalid PQ arguments');
+    final f=_native.lookupFunction<Int32 Function(Pointer<Uint8>,Size,Uint32,Uint32,Pointer<Uint8>,Size,Pointer<Uint64>),int Function(Pointer<Uint8>,int,int,int,Pointer<Uint8>,int,Pointer<Uint64>)>('atomdb_pq_only_create');
+    final b=utf8.encode(path),p=_copy(b),k=_copy(publicKey),h=calloc<Uint64>();
+    try{_ok(f(p,b.length,relational?1:0,pageSize,k,1184,h));return AtomDatabase._(this,h.value,relational);}
+    finally{_wipeFree(p,b.length);_wipeFree(k,1184);calloc.free(h);}
+  }
+  AtomDatabase openPqOnly(String path,AtomPqOwner owner,Uint8List anchor,{bool relational=true}){
+    if((pqOwnerCapability&2)==0)throw StateError('mandatory PQ owner capability unavailable');
+    if(anchor.length!=112)throw ArgumentError('exact independently trusted anchor required');
+    final f=_native.lookupFunction<Int32 Function(Pointer<Uint8>,Size,Uint32,Pointer<Uint8>,Size,Pointer<Uint8>,Size,Pointer<Uint8>,Size,Pointer<Uint64>),int Function(Pointer<Uint8>,int,int,Pointer<Uint8>,int,Pointer<Uint8>,int,Pointer<Uint8>,int,Pointer<Uint64>)>('atomdb_pq_only_open_anchored');
+    final b=utf8.encode(path),p=_copy(b),k=_copy(owner.publicKey),q=_copy(owner.privateKey),a=_copy(anchor),h=calloc<Uint64>();
+    try{_ok(f(p,b.length,relational?1:0,k,1184,q,2400,a,112,h));return AtomDatabase._(this,h.value,relational);}
+    finally{_wipeFree(p,b.length);_wipeFree(k,1184);_wipeFree(q,2400);_wipeFree(a,112);calloc.free(h);}
+  }
+
   AtomDatabase open(
     String path, {
     bool create = false,
@@ -485,6 +520,21 @@ final class AtomDatabase {
       _handle = 0;
     });
   }
+
+  BigInt nativeGeneration()=>_call((){
+    final f=_lib._native.lookupFunction<Int32 Function(Uint64,Pointer<Uint64>),int Function(int,Pointer<Uint64>)>('atomdb_relational_generation');
+    final out=calloc<Uint64>();try{_lib._ok(f(_handle,out));return _u64(out.value);}finally{calloc.free(out);}
+  });
+  Uint8List captureRollbackAnchor()=>_call((){
+    final f=_lib._native.lookupFunction<Int32 Function(Uint64,Pointer<Uint8>,Size),int Function(int,Pointer<Uint8>,int)>('atomdb_capture_rollback_anchor');
+    final a=calloc<Uint8>(112);try{_lib._ok(f(_handle,a,112));return _bytes(a,112);}finally{_wipeFree(a,112);}
+  });
+  /// Changes owner wrapping, NOT the current DEK.
+  BigInt rotatePqOwner(Uint8List publicKey)=>_call((){
+    if(publicKey.length!=1184)throw ArgumentError('invalid PQ public key');
+    final f=_lib._native.lookupFunction<Int32 Function(Uint64,Pointer<Uint8>,Size,Pointer<Uint64>),int Function(int,Pointer<Uint8>,int,Pointer<Uint64>)>('atomdb_pq_only_rotate');
+    final p=_copy(publicKey),out=calloc<Uint64>();try{_lib._ok(f(_handle,p,1184,out));return _u64(out.value);}finally{_wipeFree(p,1184);calloc.free(out);}
+  });
 
   /// Consistent authenticated archive from this relational database.
   void backup(String destination,{required Uint8List password,Uint8List? key}) => _call((){
@@ -609,7 +659,9 @@ final class AtomDatabase {
     List<Object?> params = const [],
     bool Function(AtomEvent)? visit,
     bool readOnly = false,
+    bool atomicBatch = false,
   }) => _call(() {
+    if(atomicBatch&&(readOnly||!relational))throw ArgumentError("atomic batch requires writable relational owner");
     final text = utf8.encode(sql);
     if (text.length > 1024 * 1024 || params.length > 100000)
       throw ArgumentError('SQL bounds exceeded');
@@ -717,7 +769,10 @@ final class AtomDatabase {
           }
         }, exceptionalReturn: 1);
       }
-      final execute = readOnly
+      final execute = atomicBatch ? _lib._native.lookupFunction<
+              Int32 Function(Uint64,Pointer<Uint8>,Size,Pointer<_Value>,Size,Uint64,Pointer<NativeFunction<_SqlCb>>,Pointer<Void>),
+              int Function(int,Pointer<Uint8>,int,Pointer<_Value>,int,int,Pointer<NativeFunction<_SqlCb>>,Pointer<Void>)
+            >('atomdb_sql_batch_with_types') : readOnly
           ? _lib._native.lookupFunction<
               Int32 Function(Uint64,Pointer<Uint8>,Size,Pointer<_Value>,Size,Uint64,Pointer<NativeFunction<_SqlCb>>,Pointer<Void>),
               int Function(int,Pointer<Uint8>,int,Pointer<_Value>,int,int,Pointer<NativeFunction<_SqlCb>>,Pointer<Void>)

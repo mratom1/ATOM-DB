@@ -36,3 +36,34 @@ try{
     }
     Console.WriteLine("C# embedded: encrypted Unicode/blob CRUD, UINT64 max, savepoint, cancellation, read-only and reopen verified");
 }finally{temp.Delete(true);}
+
+if((Database.PqOwnerCapability()&2)!=0){
+    var dir=Directory.CreateTempSubdirectory("atomdb-pq-dotnet-");
+    try{
+        var data=Path.Combine(dir.FullName,"pq.atomdb");
+        using var first=PqOwnerKeyPair.Generate();
+        using var second=PqOwnerKeyPair.Generate();
+        byte[] anchor,newAnchor;
+        using(var d=Database.CreatePqOnly(data,first.PublicKey)){
+            d.Execute("CREATE TABLE t(id UNSIGNED PRIMARY KEY,word TEXT)");
+            ulong initial=d.NativeGeneration();
+            d.ExecuteAtomicBatch("INSERT INTO t VALUES(?,?); INSERT INTO t VALUES(?,?)",[1UL,"မြန်မာ",2UL,"🔐"]);
+            Assert(d.NativeGeneration()==initial+1);
+            Reject(()=>d.ExecuteAtomicBatch("INSERT INTO t VALUES(?,?); INSERT INTO t VALUES(?,?)",[3UL,"new",1UL,"duplicate"]));
+            Assert(d.NativeGeneration()==initial+1);
+            anchor=d.CaptureRollbackAnchor();
+        }
+        Assert(Encoding.ASCII.GetString(File.ReadAllBytes(data),0,8)=="ATOMENC3");
+        Reject(()=>Database.Open(data,password:Encoding.UTF8.GetBytes("wrong")));
+        Reject(()=>Database.OpenPqOnly(data,second,anchor));
+        using(var d=Database.OpenPqOnly(data,first,anchor)){
+            Assert((string?)d.Query("SELECT word FROM t WHERE id=1")[0][0]=="မြန်မာ");
+            Assert(d.RotatePqOwner(second.PublicKey)==1);
+            newAnchor=d.CaptureRollbackAnchor();
+        }
+        Reject(()=>Database.OpenPqOnly(data,first,newAnchor));
+        Reject(()=>Database.OpenPqOnly(data,second,anchor));
+        using(var d=Database.OpenPqOnly(data,second,newAnchor)){Assert(d.Check()==(1UL,2UL));}
+        Console.WriteLine("C# native PQ-only create, atomic rollback, owner rotation and anchored reopen PASS");
+    }finally{dir.Delete(true);}
+}else if(Environment.GetEnvironmentVariable("ATOMDB_REQUIRE_PQ")=="1"){throw new Exception("PQ-only capability mandatory for this test");}

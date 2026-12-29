@@ -135,7 +135,7 @@ done:
     (*e)->PopLocalFrame(e,NULL);
     return keep&&!(*e)->ExceptionCheck(e)?0:1;
 }
-JNIEXPORT jboolean JNICALL Java_com_atomdb_AtomDatabase_nativeSql(JNIEnv *e,jclass c,jlong h,jbyteArray sql,jintArray tags,jlongArray bits,jdoubleArray reals,jobjectArray data,jobject visitor){
+static jboolean sql_impl(JNIEnv *e,jclass c,jlong h,jbyteArray sql,jintArray tags,jlongArray bits,jdoubleArray reals,jobjectArray data,jobject visitor,int atomic){
     (void)c;bytes query={0},*owned=NULL;atomdb_value *params=NULL;
     jint *tag_buf=NULL;jlong *bit_buf=NULL;jdouble *real_buf=NULL;
     jboolean complete=JNI_FALSE;size_t total=0;jsize n=0;sql_ctx ctx={0};
@@ -176,7 +176,7 @@ JNIEXPORT jboolean JNICALL Java_com_atomdb_AtomDatabase_nativeSql(JNIEnv *e,jcla
         ctx.visit=(*e)->GetMethodID(e,vc,"visit","(L" CLASS "$Event;)Z");if(!ctx.visit)goto done;
     }
     {
-        int32_t rc=atomdb_sql_with_types((uint64_t)h,query.p,query.n,params,(size_t)n,ATOMDB_JSON_TYPES,visitor?sql_callback:NULL,&ctx);
+        int32_t rc=atomic?atomdb_sql_batch_with_types((uint64_t)h,query.p,query.n,params,(size_t)n,ATOMDB_JSON_TYPES,visitor?sql_callback:NULL,&ctx):atomdb_sql_with_types((uint64_t)h,query.p,query.n,params,(size_t)n,ATOMDB_JSON_TYPES,visitor?sql_callback:NULL,&ctx);
         if(rc!=ATOMDB_CANCELLED)error(e,rc);
         complete=(rc==ATOMDB_OK)?JNI_TRUE:JNI_FALSE;
     }
@@ -185,3 +185,29 @@ done:
     free(owned);free(params);free(tag_buf);free(bit_buf);free(real_buf);wipe(&query);
     return complete;
 }
+
+JNIEXPORT jboolean JNICALL Java_com_atomdb_AtomDatabase_nativeSql(JNIEnv *e,jclass c,jlong h,jbyteArray sql,jintArray tags,jlongArray bits,jdoubleArray reals,jobjectArray data,jobject visitor){
+    return sql_impl(e,c,h,sql,tags,bits,reals,data,visitor,0);
+}
+JNIEXPORT jboolean JNICALL Java_com_atomdb_AtomDatabase_nativeSqlBatch(JNIEnv *e,jclass c,jlong h,jbyteArray sql,jintArray tags,jlongArray bits,jdoubleArray reals,jobjectArray data,jobject visitor){
+    return sql_impl(e,c,h,sql,tags,bits,reals,data,visitor,1);
+}
+JNIEXPORT jint JNICALL Java_com_atomdb_AtomDatabase_nativePqCapability(JNIEnv *e,jclass c){(void)e;(void)c;return (jint)atomdb_pq_owner_capability();}
+JNIEXPORT void JNICALL Java_com_atomdb_AtomDatabase_nativePqGenerate(JNIEnv *e,jclass c,jbyteArray pub,jbyteArray priv){
+    (void)c;uint8_t p[ATOMDB_PQ_PUBLIC_KEY_BYTES],k[ATOMDB_PQ_PRIVATE_KEY_BYTES]={0};
+    if(!pub||!priv||(*e)->GetArrayLength(e,pub)!=(jsize)sizeof p||(*e)->GetArrayLength(e,priv)!=(jsize)sizeof k){arg_error(e,"invalid owner key buffers");return;}
+    int32_t rc=atomdb_pq_owner_keypair(p,sizeof p,k,sizeof k);
+    if(rc==ATOMDB_OK){(*e)->SetByteArrayRegion(e,pub,0,sizeof p,(jbyte*)p);if(!(*e)->ExceptionCheck(e))(*e)->SetByteArrayRegion(e,priv,0,sizeof k,(jbyte*)k);}
+    volatile uint8_t *w=k;for(size_t i=0;i<sizeof k;i++)w[i]=0;error(e,rc);
+}
+JNIEXPORT jlong JNICALL Java_com_atomdb_AtomDatabase_nativePqOpen(JNIEnv *e,jclass c,jbyteArray path,jboolean create,jboolean relational,jint page,jbyteArray pub,jbyteArray priv,jbyteArray anchor){
+    (void)c;bytes p={0},u={0},k={0},a={0};atomdb_handle h=0;
+    if(input(e,path,32768,&p)&&input(e,pub,ATOMDB_PQ_PUBLIC_KEY_BYTES,&u)&&input(e,priv,ATOMDB_PQ_PRIVATE_KEY_BYTES,&k)&&input(e,anchor,ATOMDB_ROLLBACK_ANCHOR_BYTES,&a)){
+        int32_t rc=create?atomdb_pq_only_create(p.p,p.n,relational?1:0,(uint32_t)page,u.p,u.n,&h):atomdb_pq_only_open_anchored(p.p,p.n,relational?1:0,u.p,u.n,k.p,k.n,a.p,a.n,&h);
+        error(e,rc);
+    }
+    wipe(&p);wipe(&u);wipe(&k);wipe(&a);return (jlong)h;
+}
+JNIEXPORT jlong JNICALL Java_com_atomdb_AtomDatabase_nativeCommittedGeneration(JNIEnv *e,jclass c,jlong h){(void)c;uint64_t g=0;error(e,atomdb_relational_generation((uint64_t)h,&g));return (jlong)g;}
+JNIEXPORT jbyteArray JNICALL Java_com_atomdb_AtomDatabase_nativeAnchor(JNIEnv *e,jclass c,jlong h){(void)c;uint8_t a[ATOMDB_ROLLBACK_ANCHOR_BYTES];int32_t rc=atomdb_capture_rollback_anchor((uint64_t)h,a,sizeof a);error(e,rc);return rc==ATOMDB_OK?output(e,a,sizeof a):NULL;}
+JNIEXPORT jlong JNICALL Java_com_atomdb_AtomDatabase_nativePqRotate(JNIEnv *e,jclass c,jlong h,jbyteArray pub){(void)c;bytes p={0};uint64_t g=0;if(input(e,pub,ATOMDB_PQ_PUBLIC_KEY_BYTES,&p))error(e,atomdb_pq_only_rotate((uint64_t)h,p.p,p.n,&g));wipe(&p);return (jlong)g;}

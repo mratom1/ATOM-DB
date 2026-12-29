@@ -51,7 +51,7 @@ jobs:
       - name: Native Rust runtime tests
         run: cargo test --locked -- --test-threads=1
       - name: Build native ARM64 SDK
-        run: cargo build --release --locked
+        run: cargo build --release --locked --features pq-identity
       - name: Verify packaged native library and consumer scripts
         run: python tools/package_embedded_sdk.py --target-dir target/release --output arm64-artifacts --commit ${{ github.sha }}
       - uses: actions/upload-artifact@v4

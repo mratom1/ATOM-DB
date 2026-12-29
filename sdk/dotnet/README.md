@@ -12,3 +12,8 @@ native runtime assets and .NET target versions not verified in this bundle.
 ## မြန်မာလို အနှစ်ချုပ်
 
 .NET/C# project တွင် target-native AtomDb package/library ကို ချိတ်ပြီး handle ကို သင့်လျော်စွာ dispose လုပ်ပါ။ Parameterized query အသုံးပြုပါ။
+
+Mandatory PQ local owner mode uses a `pq-identity` native library with
+`PqOwnerKeyPair.Generate()`, `Database.CreatePqOnly/OpenPqOnly`,
+`CaptureRollbackAnchor`, `RotatePqOwner` and `ExecuteAtomicBatch`.
+See Smoke/Program.cs. Retain keys and exact anchor separately.

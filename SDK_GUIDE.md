@@ -342,3 +342,35 @@ All six OS/CPU wheels passed real pip install and encrypted CRUD/reopen in isola
 `npm install @mratom/atomdb` ([npm 0.4.0](https://www.npmjs.com/package/@mratom/atomdb)). All six Node-API platform consumers and universal package passed [CI](https://github.com/mratom1/ATOM-DB/actions/runs/52139323293); fresh Linux consumer installed the published 0.4.0 from npm and verified encrypted CRUD, UINT64 max, Myanmar Unicode/emoji, blobs, savepoints, wrong password, reopen, and embedded-only remote rejection. Published universal tarball SHA-256: `b3c9f4de2bb8363c31d4be47c601463ed2ec1ea15f45e153e1534f4371627f4a`.
 
 မြန်မာ။ npm package ကို public registry တင်ပြီး fresh install၊ မြန်မာစာ၊ encrypted CRUD/reopen စစ်အောင်မြင်သည်။ Windows/Linux/macOS x64/ARM64 library ၆ မျိုးပါဝင်ပြီး ကိုယ့် OS/CPU ကို runtime မှာ ရွေးသည်။ Remote server မပါဝင်ပါ။
+
+### Actual mandatory owner PQ SDK entry points
+Source APIs below require a native `pq-identity` build (capability 3).
+Previously published 0.4.0 registry binaries do not acquire new APIs.
+Linux x86_64 actual native tests exercised all these language bindings.
+
+| SDK | Create/open and owner-key API | Atomic batch / generation |
+|--|--|--|
+| C | atomdb_pq_only_create/open_anchored, atomdb_pq_owner_keypair | atomdb_sql_batch_with_types / atomdb_relational_generation |
+| Rust | Db/RelDb::create_pq_only, open_pq_only_anchored; OwnerKemKey | native atomic APIs / committed generation |
+| Python | PqOwnerKeyPair.generate, Database.create_pq_only/open_pq_only | execute_atomic_batch / native_generation |
+| Node | generatePqOwner, Database(...pqOnly...) | executeAtomicBatch / nativeGeneration |
+| Go | GeneratePqOwner, CreatePqOnly/OpenPqOnly | ExecuteAtomicBatch / NativeGeneration |
+| C#/.NET | PqOwnerKeyPair.Generate, Database.CreatePqOnly/OpenPqOnly | ExecuteAtomicBatch / NativeGeneration |
+| Dart | AtomDbLibrary.generatePqOwner/createPqOnly/openPqOnly | sql(atomicBatch:true) / nativeGeneration |
+| Java/JNI (Kotlin uses Java class) | AtomDatabase.generatePqOwner/createPqOnly/openPqOnly | sqlAtomicBatch / nativeGeneration |
+
+Each has exact rollback anchor capture and owner credential rewrap. The
+caller must retain the independently trusted 112-byte anchor outside the
+database, and refresh it after commits. Exact capture hashes the entire
+committed ciphertext prefix. The 2400-byte private owner secret must stay
+separately protected; public key alone is not a read credential. Key rewrap
+is distinct from DEK rotation. Linux actual installed npm and pip packages
+passed; new Android/iOS and desktop platform artifacts require their CI
+runtime checks. Java test ran on desktop JVM, not a physical Android phone.
+
+မြန်မာ။ SDK အကုန်တွင် native implementation ကို တိုက်ရိုက်ခေါ်ထားသည်။
+Public key ဖြင့် database ဖန်တီးနိုင်သော် owner private key နှင့်
+သီးခြားသိမ်းထားသော နောက်ဆုံး trusted anchor မရှိလျှင် ဖွင့်မရပါ။
+Password fallback မရှိ၊ သက်တမ်းကုန် key နှင့် stale anchor တို့ကို
+ငြင်းပယ်သည်။ Android/iOS စက်အစစ်နှင့် cross-platform CI အောင်မှသာ
+အဆိုပါ binaries ကို release အဖြစ် သတ်မှတ်ရမည်။

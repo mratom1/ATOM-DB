@@ -84,6 +84,33 @@ public final class AtomDatabase implements AutoCloseable {
         public final BigInteger tables,records;
         Counts(long t,long r){tables=unsignedBits(t);records=unsignedBits(r);}
     }
+    /** Owner keypair buffers belong to the caller. Keep independent trusted
+     * backups; close this instance to clear the mutable private buffer. */
+    public static final class PqOwner implements AutoCloseable {
+        public final byte[] publicKey,privateKey;
+        public PqOwner(byte[] p,byte[] k){if(p==null||k==null||p.length!=1184||k.length!=2400)throw new IllegalArgumentException("invalid PQ keys");publicKey=p;privateKey=k;}
+        @Override public void close(){java.util.Arrays.fill(privateKey,(byte)0);}
+    }
+    public static int pqOwnerCapability(){return nativePqCapability();}
+    public static PqOwner generatePqOwner(){
+        if((pqOwnerCapability()&2)==0)throw new IllegalStateException("mandatory PQ owner unavailable");
+        PqOwner owner=new PqOwner(new byte[1184],new byte[2400]);
+        try{nativePqGenerate(owner.publicKey,owner.privateKey);return owner;}catch(RuntimeException|Error e){owner.close();throw e;}
+    }
+    public static AtomDatabase createPqOnly(String path,boolean relational,byte[] publicKey){
+        if((pqOwnerCapability()&2)==0)throw new IllegalStateException("mandatory PQ owner unavailable");
+        if(publicKey==null||publicKey.length!=1184)throw new IllegalArgumentException("invalid owner public key");
+        return new AtomDatabase(nativePqOpen(utf8(path),true,relational,4096,publicKey,null,null));
+    }
+    public static AtomDatabase openPqOnly(String path,boolean relational,PqOwner owner,byte[] anchor){
+        if((pqOwnerCapability()&2)==0)throw new IllegalStateException("mandatory PQ owner unavailable");
+        if(owner==null||anchor==null||anchor.length!=112)throw new IllegalArgumentException("owner and trusted exact anchor required");
+        return new AtomDatabase(nativePqOpen(utf8(path),false,relational,0,owner.publicKey,owner.privateKey,anchor));
+    }
+    public BigInteger nativeGeneration(){long h=begin();try{return unsignedBits(nativeCommittedGeneration(h));}finally{end();}}
+    public byte[] captureRollbackAnchor(){long h=begin();try{return nativeAnchor(h);}finally{end();}}
+    /** Owner rewrap only, not fresh DEK rotation. */
+    public BigInteger rotatePqOwner(byte[] publicKey){if(publicKey==null||publicKey.length!=1184)throw new IllegalArgumentException("invalid owner public key");long h=begin();try{return unsignedBits(nativePqRotate(h,publicKey));}finally{end();}}
     private long handle;
     private boolean busy;
     private AtomDatabase(long handle){this.handle=handle;}
@@ -129,7 +156,9 @@ public final class AtomDatabase implements AutoCloseable {
         if(visitor==null)throw new NullPointerException("visitor");
         long h=begin();try{return nativeScan(h,bits(low),bits(high),visitor);}finally{end();}
     }
-    public boolean sql(String statement,Value[] params,SqlVisitor visitor){
+    public boolean sql(String statement,Value[] params,SqlVisitor visitor){return sqlInternal(statement,params,visitor,false);}
+    public boolean sqlAtomicBatch(String statement,Value[] params,SqlVisitor visitor){return sqlInternal(statement,params,visitor,true);}
+    private boolean sqlInternal(String statement,Value[] params,SqlVisitor visitor,boolean atomic){
         long h=begin();
         try{
             if(params==null)params=new Value[0];
@@ -151,7 +180,7 @@ public final class AtomDatabase implements AutoCloseable {
                 try{return visitor.visit(event);}
                 catch(RuntimeException|Error e){failure[0]=e;return false;}
             };
-            boolean complete=nativeSql(h,utf8(statement),tags,bits,real,bytes,guarded);
+            boolean complete=atomic?nativeSqlBatch(h,utf8(statement),tags,bits,real,bytes,guarded):nativeSql(h,utf8(statement),tags,bits,real,bytes,guarded);
             if(failure[0]!=null){
                 if(complete)throw new IllegalStateException("SQL resolved before callback exception",failure[0]);
                 if(failure[0] instanceof RuntimeException)throw (RuntimeException)failure[0];
@@ -169,4 +198,11 @@ public final class AtomDatabase implements AutoCloseable {
     private static native long[] nativeCheck(long handle);
     private static native boolean nativeScan(long handle,long low,long high,RawVisitor visitor);
     private static native boolean nativeSql(long handle,byte[] sql,int[] tags,long[] bits,double[] real,byte[][] data,SqlVisitor visitor);
+    private static native boolean nativeSqlBatch(long handle,byte[] sql,int[] tags,long[] bits,double[] real,byte[][] data,SqlVisitor visitor);
+    private static native int nativePqCapability();
+    private static native void nativePqGenerate(byte[] publicKey,byte[] privateKey);
+    private static native long nativePqOpen(byte[] path,boolean create,boolean relational,int page,byte[] publicKey,byte[] privateKey,byte[] anchor);
+    private static native long nativeCommittedGeneration(long handle);
+    private static native byte[] nativeAnchor(long handle);
+    private static native long nativePqRotate(long handle,byte[] publicKey);
 }

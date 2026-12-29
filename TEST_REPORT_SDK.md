@@ -318,3 +318,15 @@ Linux x64 Rust 1.90.0 server-pq debug build with only Argon2/blake2 dependencies
 
 ### Interactive remote session timeout
 The previous short I/O deadline also disconnected authenticated interactive SQL clients between requests. A bounded relational-only idle wait now preserves the original frame/handshake budgets and raw protocol, with a programmatic setter rather than a breaking addition to the public Options struct. The strict-PQ catalog fixture verifies a query succeeds after six seconds of inactivity with an eight-second configured idle limit, and the connection expires after a longer wait. Rust integration verifies preservation of table ACL and bounded shutdown with an idle authenticated client.
+
+### 2026-12-29 actual Linux mandatory PQ owner SDK regression
+Native Rust built with `--features pq-identity`, ABI 1, owner capability 3.
+Actual C, Go 1.24.0, .NET 10.0.405, Dart 3.14.5, Temurin Java 21.0.13.1/JNI,
+Python and Node native tests passed: ordinary encrypted CRUD remains working;
+mandatory PQ-only owner rewrap, wrong owner/password, stale anchor, typed
+atomic batch rollback and exact integrity were exercised in language-specific
+tests. Python and Node packages were installed from local binaries in fresh
+consumer environments (commit 8297ff6731496f7a54dda52260f15dadaa2cf249).
+Windows/macOS/Android/iOS new binary builds and runtimes must be verified
+by their new CI runs; Linux JVM does not establish physical Android runtime.
+See `qa_reports/pq3-*-linux.txt` for actual output.

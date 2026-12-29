@@ -14,3 +14,8 @@ correct OS/architecture native library. Linux actual, other targets pending.
 ## မြန်မာလို အနှစ်ချုပ်
 
 Go SDK သည် native C ABI ကို cgo ဖြင့်ခေါ်သည်။ ကိုက်ညီသော native library နှင့် linker path သတ်မှတ်ပြီး result ကို callback/stream ဖြင့် ဖတ်ပါ။
+
+Mandatory PQ local owner storage: link the `pq-identity` native library,
+use `GeneratePqOwner`, `CreatePqOnly`, `CaptureRollbackAnchor`,
+`OpenPqOnly`, `RotatePqOwner`; `ExecuteAtomicBatch` and
+`NativeGeneration` use the actual C ABI. See `pq_test.go`.
