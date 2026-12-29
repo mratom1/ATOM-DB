@@ -27,7 +27,8 @@ impl Running{
 }
 impl Drop for Running{fn drop(&mut self){self.stop.store(true,Ordering::Release);if let Some(w)=self.worker.take(){let _=w.join();}}}
 fn options()->Options{
-    let mut o=Options::default();o.require_owner_keys=true;o.attempts_per_window=100;o.io_timeout=Duration::from_secs(3);o
+    let mut o=Options::default();o.require_owner_keys=true;o.attempts_per_window=100;// CLI key operations can exceed three seconds in unoptimized builds.
+    o.io_timeout=Duration::from_secs(30);o
 }
 fn login(c:&mut Client,name:&str,pw:&[u8],id:[u8;16],key:&OwnerSigningKey)->bool{
     c.authenticate_with_key(name,pw,id,key).is_ok_and(|r|r.status==server::OK)
