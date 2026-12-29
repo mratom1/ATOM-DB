@@ -70,7 +70,7 @@ def main():
             pq_env=dict(env,ATOMDB_NATIVE_LIBRARY=str(so_dir/native_name))
             pq_test=subprocess.run([sys.executable,str(stage/"sdk/python/test_pq_only.py"),"-v"],cwd=work,env=pq_env,text=True,capture_output=True)
             results.extend([pq_test.stdout,pq_test.stderr]);print(pq_test.stdout+pq_test.stderr,end="");pq_test.check_returncode()
-        migration_test=subprocess.run([sys.executable,str(stage/"tools/migration/test_auto_migrate.py","tools/migration/resumable_sqlite.py","tools/migration/resumable_jsonl.py"),"-v"],cwd=work,env=env,text=True,capture_output=True)
+        migration_test=subprocess.run([sys.executable,str(stage/"tools/migration/test_auto_migrate.py"),"-v"],cwd=work,env=env,text=True,capture_output=True)
         results.extend([migration_test.stdout,migration_test.stderr]);print(migration_test.stdout+migration_test.stderr,end="");migration_test.check_returncode()
         cli_path=so_dir/cli;fixture=Path(work)/"cli.atomdb"
         for args in (("create",fixture),("put",fixture,"7","fixture"),("get",fixture,"7"),("check",fixture)):
