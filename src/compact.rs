@@ -269,17 +269,54 @@ pub fn pq_only_raw(source:&mut Db,destination:impl AsRef<Path>,owner:&dyn crate:
 }
 #[cfg(feature="pq-identity")]
 pub fn pq_only_relational(source:&mut crate::relational::RelDb,destination:impl AsRef<Path>,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator)->Result<PqCompactReport>{
-    let dest=destination.as_ref();let stats=source.stats()?;
-    if stats.format_version!=2{return Err(Error::Invalid("relational PQ copy requires native relational mode"));}
+    pq_relational_impl(source,destination.as_ref(),owner,false)
+}
+#[cfg(feature="pq-identity")]
+pub fn pq_only_compact_relational(source:&mut crate::relational::RelDb,destination:impl AsRef<Path>,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator)->Result<PqCompactReport>{
+    pq_relational_impl(source,destination.as_ref(),owner,true)
+}
+#[cfg(feature="pq-identity")]
+fn pq_relational_impl(source:&mut crate::relational::RelDb,dest:&Path,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator,compact:bool)->Result<PqCompactReport>{
+    let stats=source.stats()?;
+    if !crate::is_rel_version(stats.format_version){return Err(Error::Invalid("relational PQ copy requires native relational mode"));}
     check_source(stats)?;let expected=source.check()?;
-    let (path,db)=pq_staging(dest,stats,owner)?;
+    let target_stats=crate::Stats{format_version:if compact{crate::COMPACT_REL_VERSION}else{stats.format_version},..stats};
+    let (path,db)=pq_staging(dest,target_stats,owner)?;
     let mut target=crate::relational::RelDb::from_db(db)?;
     let actual=crate::relational::build_packed(source,&mut target)?;
     if actual!=expected{return Err(Error::Corrupt("PQ copied relational count mismatch"));}
     let anchor=target.capture_rollback_anchor()?;drop(target);
-    let mut target=crate::relational::RelDb::open_pq_only_anchored(&path,owner,&anchor)?;
+    let mut target=if target_stats.format_version==crate::COMPACT_REL_VERSION{crate::relational::RelDb::open_compact_pq_only_anchored(&path,owner,&anchor)?}else{crate::relational::RelDb::open_pq_only_anchored(&path,owner,&anchor)?};
     if target.check()?!=expected{return Err(Error::Corrupt("PQ copied relational integrity mismatch"));}
     crate::relational::compare_packed(source,&mut target)?;
     let copy=report(stats,target.stats()?,actual.0,actual.1);drop(target);
     crate::backup::publish(path,dest)?;Ok(PqCompactReport{copy,anchor})
+}
+
+/// Create a new verified packed relational database, preserving source protection.
+/// No in-place conversion; mandatory PQ-only sources require owner-specific copy.
+pub fn compact_relational_copy(source:&mut crate::relational::RelDb,destination:impl AsRef<Path>,credentials:Option<(&[u8],Option<&[u8;32]>)>)->Result<EncryptedCompactReport>{
+    let dest=destination.as_ref();let stats=source.stats()?;
+    if !crate::is_rel_version(stats.format_version)||stats.header_degraded||source.db.file.pq_only()||stats.encrypted!=credentials.is_some(){
+        return Err(Error::Invalid("healthy relational source and matching destination protection required"));
+    }
+    crate::backup::require_new(dest)?;crate::journal::ensure_no_pending(dest)?;crate::journal::ensure_no_association(dest)?;
+    let expected=source.check()?;
+    let (file,path)=tempfile::NamedTempFile::new_in(crate::backup::parent_of(dest))?.into_parts();
+    let backing=match credentials{
+        Some((pw,key))=>crate::encrypted_file::Backing::init_encrypted(file,crate::COMPACT_REL_VERSION,stats.page_size,pw,key)?,
+        None=>{crate::lock_file(&file)?;crate::encrypted_file::Backing::Plain(file)},
+    };
+    let mut target=crate::relational::RelDb::from_db(Db::create_on(backing,stats.page_size,crate::COMPACT_REL_VERSION)?)?;
+    let actual=crate::relational::build_packed(source,&mut target)?;
+    if actual!=expected{return Err(Error::Corrupt("compact relational count mismatch"));}
+    drop(target);
+    let mut target=match credentials{
+        Some((pw,key))=>crate::relational::RelDb::open_compact_encrypted(&path,pw,key)?,
+        None=>crate::relational::RelDb::open_compact(&path)?,
+    };
+    if target.check()?!=expected{return Err(Error::Corrupt("compact relational reopen mismatch"));}
+    crate::relational::compare_packed(source,&mut target)?;
+    let result=report(stats,target.stats()?,actual.0,actual.1);
+    drop(target);crate::backup::publish(path,dest)?;Ok(result)
 }

@@ -9,6 +9,7 @@ pub(crate) fn validate(path:&Path, mode:u32, expected:u64, password:&[u8],key:Op
     let (stats,records): (Stats,u64)=match mode {
         1=>{let mut db=Db::open_encrypted(path,password,key)?;(db.stats()?,db.check()?)},
         2=>{let mut db=RelDb::open_encrypted(path,password,key)?;(db.stats()?,db.check()?.1)},
+        7=>{let mut db=RelDb::open_compact_encrypted(path,password,key)?;(db.stats()?,db.check()?.1)},
         _=>return Err(Error::Corrupt("unsupported encrypted snapshot mode"))
     };
     if stats.header_degraded||!stats.encrypted||stats.file_bytes!=expected||stats.committed_bytes!=expected {
@@ -17,6 +18,7 @@ pub(crate) fn validate(path:&Path, mode:u32, expected:u64, password:&[u8],key:Op
     Ok(BackupReport{format_version:mode,database_bytes:expected,records})
 }
 fn copy(db:&mut Db, expected_records:u64, dest:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<BackupReport>{
+    if db.file.pq_only(){return Err(Error::Invalid("PQ-only source requires fresh owner-encrypted copy"));}
     let stats=db.stats()?;
     if stats.header_degraded{return Err(Error::Corrupt("degraded source header"));}
     require_new(dest)?;

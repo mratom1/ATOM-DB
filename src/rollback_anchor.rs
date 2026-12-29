@@ -50,7 +50,7 @@ impl RollbackAnchor{
             physical_bytes:u64::from_le_bytes(b[40..48].try_into().unwrap()),
             digest:b[48..112].try_into().unwrap(),
         };
-        if !matches!(a.mode,1|2)||!crate::valid_page_size(a.page_size)||a.physical_bytes<12_368{
+        if !matches!(a.mode,1|2|7)||!crate::valid_page_size(a.page_size)||a.physical_bytes<12_368{
             return Err(Error::Invalid("invalid rollback anchor metadata"));
         }
         Ok(a)

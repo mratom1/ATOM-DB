@@ -33,7 +33,7 @@ pub(crate) fn build_slot(index:u8,binding:Binding,dek:&[u8;32],recipient:&[u8])-
 }
 fn meta(b:Binding)->SlotMeta{SlotMeta{mode:b.mode,ps:b.page_size,identity:b.identity,generation:b.credential_generation,key_file:false}}
 pub(crate) fn create(mode:u32,ps:u32,recipient:&[u8])->Result<([u8;4096],SlotMeta,RotationState)>{
-    if !matches!(mode,1|2)||!valid_page_size(ps){return Err(Error::Invalid("invalid PQ-only DB mode/page size"));}
+    if !matches!(mode,1|2|7)||!valid_page_size(ps){return Err(Error::Invalid("invalid PQ-only DB mode/page size"));}
     let mut dek=Zeroizing::new([0;32]);random(&mut *dek)?;
     let mut identity=[0;16];random(&mut identity)?;
     let b=Binding{mode,page_size:ps,identity,credential_generation:0};

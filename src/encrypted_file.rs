@@ -55,7 +55,7 @@ fn checked_mul(a: u64,b:u64)->Result<u64>{a.checked_mul(b).ok_or(Error::Corrupt(
 
 impl EncryptedFile {
     fn create(mut file: File, mode:u32, ps:u32, password:&[u8], key:Option<&[u8;32]>) -> Result<Self> {
-        if !matches!(mode,1|2|3|4|5|6)||!valid_page_size(ps){ return Err(Error::Invalid("invalid encrypted database mode/page size")); }
+        if !matches!(mode,1|2|3|4|5|6|7)||!valid_page_size(ps){ return Err(Error::Invalid("invalid encrypted database mode/page size")); }
         let mut h=[0u8;ENVELOPE as usize];
         h[..8].copy_from_slice(MAGIC);
         h[8]=mode as u8;
@@ -93,7 +93,7 @@ impl EncryptedFile {
             let (meta,state)=crate::rotatable_envelope::open_envelope(&h,password,key)?;
             return Self::from_rotatable(file,expected_mode,meta,state,recovery_read_only);
         }
-        if &h[..8]!=MAGIC || !matches!(h[8],1|2|3|4|5|6) || h[9]>1 || h[10..12]!=[0,0] || h[72..AUTH_END].iter().any(|&x|x!=0) {
+        if &h[..8]!=MAGIC || !matches!(h[8],1|2|3|4|5|6|7) || h[9]>1 || h[10..12]!=[0,0] || h[72..AUTH_END].iter().any(|&x|x!=0) {
             return Err(Error::Corrupt("invalid/unsupported encrypted database envelope"));
         }
         let ps=u32::from_le_bytes(h[12..16].try_into().unwrap());

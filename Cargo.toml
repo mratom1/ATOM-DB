@@ -21,6 +21,7 @@ path = "src/bin/atomdb-server.rs"
 required-features = ["server"]
 
 [features]
+bench-profile = []
 default = ["accelerated-crc"]
 accelerated-crc = ["dep:crc32c"]
 server = ["dep:rustls", "dep:rustls-pemfile"]

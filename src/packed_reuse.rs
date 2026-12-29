@@ -4,7 +4,7 @@
 //! managed key-rotation handles are excluded.
 use std::{collections::{BTreeMap,BTreeSet},io::SeekFrom,sync::{Arc,Mutex}};
 use crate::{Db,Error,Meta,Page,Result,Value,HEADER_SLOT,MAX_DEPTH,
-    COMPACT_RAW_VERSION,COMPRESSED_RAW_VERSION,REL_VERSION,decode_header};
+    COMPACT_RAW_VERSION,COMPRESSED_RAW_VERSION,is_rel_version,decode_header};
 use crate::relational::{self,IndexInfo};
 
 #[derive(Clone,Copy,Debug)]
@@ -230,7 +230,7 @@ fn mark(id:u64,limit:u64,bits:&mut[u8])->Result<()>{
 #[derive(Clone,Copy)]
 enum MarkScope<'a>{Plain,Catalog,Index(&'a IndexInfo)}
 fn mark_generation(db:&mut Db,meta:Meta,bits:&mut[u8])->Result<()>{
-    let scope=if meta.version==REL_VERSION{MarkScope::Catalog}else{MarkScope::Plain};
+    let scope=if is_rel_version(meta.version){MarkScope::Catalog}else{MarkScope::Plain};
     let count=if meta.root==0{0}else{mark_tree(db,meta,meta.root,0,None,None,bits,scope)?.0};
     if count!=meta.count{return Err(Error::Corrupt("reuse snapshot count mismatch"));}
     Ok(())
@@ -311,7 +311,7 @@ pub struct RelationalSpaceReport{
 impl Db{
     pub(crate) fn relational_space_report(&mut self,budget:usize)->Result<RelationalSpaceReport>{
         self.usable()?;
-        if self.m.version!=REL_VERSION{return Err(Error::Invalid("relational space report requires relational mode"));}
+        if !is_rel_version(self.m.version){return Err(Error::Invalid("relational space report requires relational mode"));}
         if !(2..=64*1024*1024).contains(&budget){return Err(Error::Invalid("relational space bitmap budget"));}
         #[cfg(unix)]
         if self.pitr.is_some(){return Err(Error::Invalid("space census does not cover retained PITR generations"));}
@@ -355,7 +355,7 @@ impl Db{
     }
     pub(crate) fn configure_relational_reuse_pinned(&mut self,policy:ReusePolicy,pins:Option<Arc<SnapshotPins>>)->Result<()>{
         self.usable()?;
-        if self.m.version!=REL_VERSION||self.header_degraded{return Err(Error::Invalid("relational reuse requires ordinary healthy exclusive database"));}
+        if !is_rel_version(self.m.version)||self.header_degraded{return Err(Error::Invalid("relational reuse requires ordinary healthy exclusive database"));}
         #[cfg(unix)]
         if self.pitr.is_some(){return Err(Error::Invalid("reuse cannot coexist with PITR"));}
         let mut pool=ReusePool::new(policy.validate()?,true);pool.pins=pins;
@@ -374,7 +374,7 @@ impl Db{
             // Legacy raw reuse keeps its original conservative invalidation.
             // Relational reads retain a warm cache; an actual reused frame is
             // removed immediately before its first physical overwrite.
-            if self.m.version!=REL_VERSION{self.cache.clear();}
+            if !is_rel_version(self.m.version){self.cache.clear();}
             self.reuse=Some(pool);
         }
         Ok(())

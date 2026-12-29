@@ -65,6 +65,7 @@ pub fn copy_to_compressed(source:&mut Db,dest:impl AsRef<Path>,credentials:Optio
     copy_to_mode(source,dest.as_ref(),credentials,COMPRESSED_RAW_VERSION)
 }
 fn copy_to_mode(source:&mut Db,dest:&Path,credentials:Option<(&[u8],Option<&[u8;32]>)>,target_mode:u32)->Result<crate::compact::CompactReport>{
+    if source.file.pq_only(){return Err(Error::Invalid("PQ-only source requires fresh owner-encrypted copy"));}
     let stats=source.stats()?;
     if (stats.format_version!=super::VERSION&&stats.format_version!=target_mode)||stats.header_degraded||stats.encrypted!=credentials.is_some(){
         return Err(Error::Invalid("healthy native raw source required; encrypted source requires encrypted destination"));
@@ -163,7 +164,10 @@ pub(super) fn size(entries:&[Entry])->usize {
 }
 #[cfg(test)]
 pub(super) fn encode(entries:&[Entry],b:&mut [u8])->Result<()>{encode_mode(entries,b,false)}
-pub(super) fn encode_mode(entries:&[Entry],b:&mut [u8],compressed:bool)->Result<()> {
+pub(super) fn encode_mode(entries:&[Entry],b:&mut [u8],compressed:bool)->Result<()> {encode_with_limit(entries,b,compressed,512)}
+fn relational_inline_limit(ps:usize)->usize{((ps-PAGE_HEADER)/2).saturating_sub(super::LEAF_SLOT)}
+pub(super) fn encode_relational(entries:&[Entry],b:&mut [u8])->Result<()>{let limit=relational_inline_limit(b.len());encode_with_limit(entries,b,false,limit)}
+fn encode_with_limit(entries:&[Entry],b:&mut [u8],compressed:bool,limit:usize)->Result<()> {
     if entries.windows(2).any(|e|e[0].key>=e[1].key)||size(entries)>b.len(){return Err(Error::Invalid("packed leaf ordering/size"));}
     b[4]=5;super::set32(b,8,entries.len() as u32);
     super::set64(b,16,entries.first().map_or(0,|e|e.key));
@@ -172,7 +176,7 @@ pub(super) fn encode_mode(entries:&[Entry],b:&mut [u8],compressed:bool)->Result<
         put_delta(b,&mut pos,previous.map_or(0,|p|e.key-p));previous=Some(e.key);
         match &e.value{
             Value::Inline(data)=>{
-                if data.len()>512{return Err(Error::Invalid("packed inline limit"));}
+                if data.len()>limit{return Err(Error::Invalid("packed inline limit"));}
                 b[pos..pos+2].copy_from_slice(&(data.len() as u16).to_le_bytes());pos+=2;
                 b[pos..pos+data.len()].copy_from_slice(data);pos+=data.len();
             }
@@ -191,7 +195,9 @@ pub(super) fn encode_mode(entries:&[Entry],b:&mut [u8],compressed:bool)->Result<
     }
     super::set32(b,12,(pos-PAGE_HEADER) as u32);Ok(())
 }
-pub(super) fn decode_entries_mode(b:&[u8],id:u64,compressed:bool,mut emit:impl FnMut(super::PointEntry))->Result<()>{
+pub(super) fn decode_entries_mode(b:&[u8],id:u64,compressed:bool,emit:impl FnMut(super::PointEntry))->Result<()>{decode_with_limit(b,id,compressed,512,emit)}
+pub(super) fn decode_rel_entries(b:&[u8],id:u64,emit:impl FnMut(super::PointEntry))->Result<()>{decode_with_limit(b,id,false,relational_inline_limit(b.len()),emit)}
+fn decode_with_limit(b:&[u8],id:u64,compressed:bool,limit:usize,mut emit:impl FnMut(super::PointEntry))->Result<()>{
     let n=super::u32_at(b,8) as usize;let used=super::u32_at(b,12) as usize;
     let base=super::u64_at(b,16);
     if b[5..8]!=[0;3]||used>b.len()-PAGE_HEADER||n>used/3||(n==0&&(base!=0||used!=0))||
@@ -206,7 +212,7 @@ pub(super) fn decode_entries_mode(b:&[u8],id:u64,compressed:bool,mut emit:impl F
         let e=if len==u16::MAX{
             let pointer_offset=pos;let d=data.get(pos..pos+12).ok_or(Error::Corrupt("packed overflow descriptor"))?;pos+=12;
             let first=super::u64_at(d,0);let len=super::u32_at(d,8);
-            if first==0||first>=id||len<=512||len as usize>MAX_VALUE{return Err(Error::Corrupt("packed overflow bounds"));}
+            if first==0||first>=id||len as usize<=limit||len as usize>MAX_VALUE{return Err(Error::Corrupt("packed overflow bounds"));}
             super::PointEntry::overflow(key,pointer_offset,len)
         }else if compressed&&matches!(len>>12,1|2){
             let codec=(len>>12) as u8;let stored_len=len&0xfff;
@@ -216,7 +222,7 @@ pub(super) fn decode_entries_mode(b:&[u8],id:u64,compressed:bool,mut emit:impl F
             if codec==1&&payload.len()>1&&payload[payload.len()-2]==payload[payload.len()-1]{return Err(Error::Corrupt("noncanonical compressed tail"));}
             super::PointEntry::compressed(key,offset,u32::from(raw),stored_len,codec)
         }else{
-            if len>512{return Err(Error::Corrupt("packed inline limit"));}
+            if len as usize>limit{return Err(Error::Corrupt("packed inline limit"));}
             data.get(pos..pos+len as usize).ok_or(Error::Corrupt("packed value truncation"))?;
             let offset=pos;pos+=len as usize;
             super::PointEntry::inline(key,offset,u32::from(len))
@@ -231,6 +237,11 @@ pub(super) fn decode(b:&[u8],id:u64)->Result<Page>{decode_mode(b,id,false)}
 pub(super) fn decode_mode(b:&[u8],id:u64,compressed:bool)->Result<Page>{
     let n=super::u32_at(b,8) as usize;if n>(b.len()-PAGE_HEADER)/3{return Err(Error::Corrupt("packed leaf count"));}
     let mut entries=Vec::with_capacity(n);decode_entries_mode(b,id,compressed,|e|entries.push(Entry{key:e.key,value:super::descriptor_value(b,e)}))?;Ok(Page::Leaf(entries))
+}
+
+pub(super) fn decode_relational(b:&[u8],id:u64)->Result<Page>{
+    let n=super::u32_at(b,8) as usize;if n>(b.len()-PAGE_HEADER)/3{return Err(Error::Corrupt("packed leaf count"));}
+    let mut entries=Vec::with_capacity(n);decode_rel_entries(b,id,|e|entries.push(Entry{key:e.key,value:super::descriptor_value(b,e)}))?;Ok(Page::Leaf(entries))
 }
 
 #[cfg(test)]

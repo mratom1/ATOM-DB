@@ -84,7 +84,7 @@ pub(crate) fn inspect_binding(envelope:&[u8])->Result<Binding>{
         identity:envelope[16..32].try_into().map_err(|_|auth())?,
         credential_generation:u64::from_le_bytes(envelope[32..40].try_into().map_err(|_|auth())?),
     };
-    if !matches!(b.mode,1|2)||!valid_page_size(b.page_size){return Err(auth());}
+    if !matches!(b.mode,1|2|7)||!valid_page_size(b.page_size){return Err(auth());}
     Ok(b)
 }
 fn derive(secret:&[u8],header:&[u8])->Result<Zeroizing<[u8;32]>>{
@@ -96,7 +96,7 @@ fn derive(secret:&[u8],header:&[u8])->Result<Zeroizing<[u8;32]>>{
     Ok(key)
 }
 pub(crate) fn seal(dek:&[u8;32],binding:Binding,recipient:&[u8])->Result<[u8;ENVELOPE_BYTES]>{
-    if !matches!(binding.mode,1|2)||!valid_page_size(binding.page_size)||recipient.len()!=PUBLIC_KEY_BYTES{
+    if !matches!(binding.mode,1|2|7)||!valid_page_size(binding.page_size)||recipient.len()!=PUBLIC_KEY_BYTES{
         return Err(Error::Invalid("unsupported PQ owner envelope binding"));
     }
     let ek=EncapsulationKey::new(&ML_KEM_768,recipient).map_err(|_|auth())?;

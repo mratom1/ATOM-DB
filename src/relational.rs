@@ -1,6 +1,6 @@
 //! Relational v2 container built on the independent immutable v1 page architecture.
 //! Catalog and each table have separate B+ roots, all published by one COW superblock.
-use crate::{Db, Error, MAX_VALUE, Meta, REL_VERSION, Result, Tx};
+use crate::{Db, Error, MAX_VALUE, Meta, REL_VERSION, COMPACT_REL_VERSION, Result, Tx};
 use std::{collections::{BTreeMap,BTreeSet}, path::Path};
 const MAX_COLUMNS: usize = 256;
 const MAX_NAME: usize = 128;
@@ -739,6 +739,17 @@ pub struct RelDb {
     pub(crate) cached_primary_sql:Option<(String,crate::sql::PreparedStatement)>,
 }
 impl RelDb {
+    /// Explicit alternative local format: packed relational leaf, no in-place upgrade.
+    pub fn create_compact(path:impl AsRef<Path>,ps:u32)->Result<Self>{Self::from_db(Db::create_mode(path,ps,COMPACT_REL_VERSION)?)}
+    pub fn open_compact(path:impl AsRef<Path>)->Result<Self>{Self::from_db(Db::open_mode(path,COMPACT_REL_VERSION)?)}
+    pub fn create_compact_encrypted(path:impl AsRef<Path>,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{Self::from_db(Db::create_encrypted_mode(path,ps,COMPACT_REL_VERSION,password,key)?)}
+    pub fn open_compact_encrypted(path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{Self::from_db(Db::open_encrypted_mode(path,COMPACT_REL_VERSION,password,key)?)}
+    #[cfg(feature="pq-identity")]
+    pub fn create_compact_pq_only(path:impl AsRef<Path>,ps:u32,recipient:&[u8])->Result<Self>{Self::from_db(Db::create_pq_only_mode(path,ps,COMPACT_REL_VERSION,recipient)?)}
+    #[cfg(feature="pq-identity")]
+    pub fn open_compact_pq_only_anchored(path:impl AsRef<Path>,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator,anchor:&crate::rollback_anchor::RollbackAnchor)->Result<Self>{
+        let mut db=Self::from_db(Db::open_pq_only_mode(path,COMPACT_REL_VERSION,owner)?)?;db.verify_rollback_anchor(anchor)?;Ok(db)
+    }
     pub fn create(path: impl AsRef<Path>, ps: u32) -> Result<Self> {
         Self::from_db(Db::create_mode(path, ps, REL_VERSION)?)
     }

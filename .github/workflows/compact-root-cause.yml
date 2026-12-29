@@ -1,0 +1,74 @@
+name: ATOM DB matched repeated write root cause
+on:
+  push:
+    branches: ['performance/compact-root-cause']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 4c40ca83bfa4bcc55b3a4709d5caedda38d3e1f5
+          path: baseline
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - name: Regression, mandatory PQ copy, format and snapshot
+        run: cargo +1.90.0 test --locked --release --features pq-identity --test compact_relational --test pq_only --test private_page_ownership --test backup --test batch_update --test shared_snapshot_reuse --test relational_reuse -- --test-threads=1
+      - name: Build equal-config release candidates
+        run: |
+          set -euo pipefail
+          mkdir -p result "$RUNNER_TEMP/scratch"
+          uname -a > result/platform.txt
+          lscpu >> result/platform.txt
+          df -h "$RUNNER_TEMP" >> result/platform.txt
+          cargo +1.90.0 build --locked --release --example variable_sql_concurrency_bench
+          cp target/release/examples/variable_sql_concurrency_bench "$RUNNER_TEMP/candidate"
+          (cd baseline && cargo +1.90.0 build --locked --release --example variable_sql_concurrency_bench)
+          cp baseline/target/release/examples/variable_sql_concurrency_bench "$RUNNER_TEMP/baseline"
+          cc -O3 tools/benchmarks/sqlite_variable_sql_concurrency.c -lsqlite3 -pthread -o "$RUNNER_TEMP/sqlite-bench"
+      - name: Repeated same-host exact durable comparison
+        run: |
+          set -euo pipefail
+          run_one() {
+            local mode="$1" n="$2" rep="$3"
+            if [ "$mode" = sqlite ]; then
+              /usr/bin/time -v -o "result/$mode-$n-$rep.time" "$RUNNER_TEMP/sqlite-bench" "$n" "$RUNNER_TEMP/scratch" 10000 | tee "result/$mode-$n-$rep.log"
+            elif [ "$mode" = baseline ]; then
+              /usr/bin/time -v -o "result/$mode-$n-$rep.time" "$RUNNER_TEMP/baseline" "$n" "$RUNNER_TEMP/scratch" 10000 plain append 2048 | tee "result/$mode-$n-$rep.log"
+            else
+              /usr/bin/time -v -o "result/$mode-$n-$rep.time" "$RUNNER_TEMP/candidate" "$n" "$RUNNER_TEMP/scratch" 10000 plain append 2048 "$mode" 4096 | tee "result/$mode-$n-$rep.log"
+            fi
+          }
+          for n in 1000000 10000000; do
+            for rep in 1 2 3; do
+              # Deterministic rotation reduces measurement-order bias.
+              case "$rep" in
+                1) order="baseline legacy compact sqlite";;
+                2) order="compact sqlite baseline legacy";;
+                3) order="sqlite compact legacy baseline";;
+              esac
+              for mode in $order; do run_one "$mode" "$n" "$rep"; done
+            done
+          done
+      - name: Instrumented writer (separate, not ranking)
+        run: |
+          set -euo pipefail
+          cargo +1.90.0 build --locked --release --features bench-profile --example variable_sql_concurrency_bench
+          for encryption in plain encrypted; do
+            for mode in legacy compact; do
+              target/release/examples/variable_sql_concurrency_bench 1000000 "$RUNNER_TEMP/scratch" 10000 "$encryption" append 2048 "$mode" 4096 | tee "result/profile-$mode-$encryption.log"
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: repeated-matched-root-cause
+          path: result/
+          if-no-files-found: warn

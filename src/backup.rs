@@ -118,7 +118,7 @@ pub fn relational(db: &mut RelDb, dest: impl AsRef<Path>, password: &[u8], key_f
 fn parse_header(file: &mut File) -> Result<[u8; HEADER]> {
     let mut h = [0u8; HEADER];
     file.read_exact(&mut h)?;
-    if &h[..8] != MAGIC || !matches!(h[8], 1 | 2) || h[9] > 1 || h[10] > 1 || h[11] != 0 { return Err(Error::Corrupt("unsupported backup header")); }
+    if &h[..8] != MAGIC || !matches!(h[8], 1 | 2 | 7) || h[9] > 1 || h[10] > 1 || h[11] != 0 { return Err(Error::Corrupt("unsupported backup header")); }
     let len = u64::from_le_bytes(h[44..52].try_into().unwrap());
     if len < crate::DATA_BASE { return Err(Error::Corrupt("invalid backup length")); }
     let tags = len.div_ceil(CHUNK as u64).checked_add(1).and_then(|x| x.checked_mul(TAG as u64)).ok_or(Error::Corrupt("backup length overflow"))?;
@@ -180,7 +180,7 @@ pub fn restore(source: impl AsRef<Path>, dest: impl AsRef<Path>, password: &[u8]
         let mut db = Db::open(&path)?;
         (db.check()?, db.stats()?)
     } else {
-        let mut db = RelDb::open(&path)?;
+        let mut db = if h[8]==7{RelDb::open_compact(&path)?}else{RelDb::open(&path)?};
         (db.check()?.1, db.stats()?)
     };
     if stats.header_degraded || stats.committed_bytes != stats.file_bytes || stats.file_bytes != u64::from_le_bytes(h[44..52].try_into().unwrap()) {

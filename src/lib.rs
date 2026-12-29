@@ -31,7 +31,11 @@ const HEADER_SLOT: u64 = 4096;
 const DATA_BASE: u64 = HEADER_SLOT * 2;
 const MAGIC: &[u8; 8] = b"ATOMDB01";
 const VERSION: u32 = 1;
+#[cfg(feature="bench-profile")]
+pub mod io_profile;
 const REL_VERSION: u32 = 2;
+const COMPACT_REL_VERSION:u32=7;
+fn is_rel_version(v:u32)->bool{matches!(v,REL_VERSION|COMPACT_REL_VERSION)}
 // Dedicated encrypted quorum-applied database mode; ordinary APIs cannot open it.
 const REPLICATED_RAW_VERSION: u32 = 3;
 // Opt-in dense contiguous fixed-width raw records. Ordinary modes cannot open mode 4.
@@ -256,7 +260,7 @@ fn decode_header(b: &[u8]) -> Result<Meta> {
         return Err(Error::Corrupt("header magic"));
     }
     let version = u32_at(b, 8);
-    if !matches!(version, VERSION | REL_VERSION | REPLICATED_RAW_VERSION | DENSE_VERSION | COMPACT_RAW_VERSION | COMPRESSED_RAW_VERSION) {
+    if !matches!(version, VERSION | REL_VERSION | REPLICATED_RAW_VERSION | DENSE_VERSION | COMPACT_RAW_VERSION | COMPRESSED_RAW_VERSION | COMPACT_REL_VERSION) {
         return Err(Error::Invalid("unsupported format version"));
     }
     let m = Meta {
@@ -344,10 +348,10 @@ fn leaf_bytes(e: &[Entry]) -> usize {
             .sum::<usize>()
 }
 fn leaf_bytes_mode(e:&[Entry],version:u32)->usize{
-    if matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION){packed_raw::size(e)}else{leaf_bytes(e)}
+    if matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION|COMPACT_REL_VERSION){packed_raw::size(e)}else{leaf_bytes(e)}
 }
 fn entry_cost(previous:Option<u64>,key:u64,value:&Value,version:u32)->usize{
-    if matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION){packed_raw::cost(previous,key,value)}else{LEAF_SLOT+match value{Value::Inline(v)=>v.len(),_=>0}}
+    if matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION|COMPACT_REL_VERSION){packed_raw::cost(previous,key,value)}else{LEAF_SLOT+match value{Value::Inline(v)=>v.len(),_=>0}}
 }
 fn choose_leaf_split(e:&[Entry],ps:usize,version:u32)->Option<usize>{
     let total=leaf_bytes_mode(e,version);let mut prefix=PAGE_HEADER;let mut best=None;
@@ -367,6 +371,7 @@ fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERS
 fn encode_page_for_mode(p: &Page, ps: usize,version:u32) -> Result<Vec<u8>> {
     let mut b = vec![0; ps];
     match p {
+        Page::Leaf(e) if version==COMPACT_REL_VERSION => packed_raw::encode_relational(e,&mut b)?,
         Page::Leaf(e) if matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION) => packed_raw::encode_mode(e,&mut b,version==COMPRESSED_RAW_VERSION)?,
         Page::Leaf(e) => {
             if leaf_bytes(e) > ps {
@@ -438,12 +443,13 @@ fn decode_page_for_mode(b:&[u8],id:u64,version:u32)->Result<Page>{
 }
 fn decode_point_page(b:Vec<u8>,id:u64,version:u32)->Result<PointPage>{
     validate_page_header(&b,id)?;
-    if (b[4]==1&&!matches!(version,DENSE_VERSION|COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION))||(b[4]==5&&matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION)){
+    if (b[4]==1&&!matches!(version,DENSE_VERSION|COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION|COMPACT_REL_VERSION))||(b[4]==5&&matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION|COMPACT_REL_VERSION)){
         let n=u32_at(&b,8) as usize;
         let minimum=if b[4]==1{LEAF_SLOT}else{3};
         if n>(b.len()-PAGE_HEADER)/minimum{return Err(Error::Corrupt("point leaf count"));}
         let mut entries=Vec::with_capacity(n);
         if b[4]==1{decode_legacy_leaf(&b,id,|e|entries.push(e))?;}
+        else if version==COMPACT_REL_VERSION{packed_raw::decode_rel_entries(&b,id,|e|entries.push(e))?;}
         else{packed_raw::decode_entries_mode(&b,id,version==COMPRESSED_RAW_VERSION,|e|entries.push(e))?;}
         Ok(PointPage::Leaf{bytes:b,entries})
     }else{Ok(PointPage::Other(decode_page_body(&b,id,version)?))}
@@ -459,8 +465,9 @@ fn decode_page_body(b:&[u8],id:u64,version:u32)->Result<Page>{
             if b[5..8]!=[0;3]||!(1..=512).contains(&width_usize)||n==0||bytes>ps-PAGE_HEADER||base.checked_add(n as u64-1).is_none()||b[PAGE_HEADER+bytes..].iter().any(|x|*x!=0){return Err(Error::Corrupt("dense leaf bounds or noncanonical padding"));}
             Ok(Page::DenseLeaf{base,width,count:n as u32,data:b[PAGE_HEADER..PAGE_HEADER+bytes].to_vec()})
         }
+        5 if version==COMPACT_REL_VERSION=>packed_raw::decode_relational(b,id),
         5 if matches!(version,COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION)=>packed_raw::decode_mode(b,id,version==COMPRESSED_RAW_VERSION),
-        1 if !matches!(version,DENSE_VERSION|COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION)=>{
+        1 if !matches!(version,DENSE_VERSION|COMPACT_RAW_VERSION|COMPRESSED_RAW_VERSION|COMPACT_REL_VERSION)=>{
             if n>(ps-PAGE_HEADER)/LEAF_SLOT{return Err(Error::Corrupt("leaf slot count"));}
             let mut out=Vec::with_capacity(n);decode_legacy_leaf(b,id,|e|out.push(Entry{key:e.key,value:descriptor_value(b,e)}))?;
             Ok(Page::Leaf(out))
@@ -840,8 +847,12 @@ impl Db {
         if id == 0 || id > limit {
             return Err(Error::Corrupt("page ID outside snapshot"));
         }
+        #[cfg(feature="bench-profile")]
+        let started=std::time::Instant::now();
         let mut b = vec![0; self.m.ps as usize];
         self.file.read_page_at(checked_offset(id,self.m.ps)?,&mut b)?;
+        #[cfg(feature="bench-profile")]
+        io_profile::read(started.elapsed(),self.m.ps);
         Ok(b)
     }
     fn read_page(&mut self,id:u64,limit:u64)->Result<Page>{
@@ -1032,7 +1043,7 @@ impl Db {
     fn walk_rel_inline_leaf(&mut self,b:&[u8],id:u64,limit:u64,lo:u64,hi:u64,reverse:bool,f:&mut impl FnMut(u64,&[u8])->Result<bool>)->Result<bool>{
         validate_page_header(b,id)?;
         let mut entries=Vec::new();
-        decode_legacy_leaf(b,id,|entry|entries.push(entry))?;
+        if self.m.version==COMPACT_REL_VERSION{packed_raw::decode_rel_entries(b,id,|e|entries.push(e))?;}else{decode_legacy_leaf(b,id,|entry|entries.push(entry))?;}
         let mut visit=|entry:PointEntry|->Result<bool>{
             if entry.key<lo||entry.key>hi{return Ok(true);}
             if entry.is_overflow(){
@@ -1054,7 +1065,7 @@ impl Db {
             return Err(Error::Corrupt("tree depth"));
         }
         let raw=self.read_page_buffer(id,limit)?;
-        if self.m.version==REL_VERSION&&raw[4]==1{return self.walk_rel_inline_leaf(&raw,id,limit,lo,hi,false,f);}
+        if (self.m.version==REL_VERSION&&raw[4]==1)||(self.m.version==COMPACT_REL_VERSION&&raw[4]==5){return self.walk_rel_inline_leaf(&raw,id,limit,lo,hi,false,f);}
         match decode_page_for_mode(&raw,id,self.m.version)? {
             Page::Leaf(e) => {
                 for v in e {
@@ -1102,7 +1113,7 @@ impl Db {
         *remaining=remaining.checked_sub(1).ok_or(Error::Corrupt("reverse traversal exceeds committed pages"))?;
         if depth>=MAX_DEPTH{return Err(Error::Corrupt("tree depth"));}
         let raw=self.read_page_buffer(id,limit)?;
-        if self.m.version==REL_VERSION&&raw[4]==1{return self.walk_rel_inline_leaf(&raw,id,limit,lo,hi,true,f);}
+        if (self.m.version==REL_VERSION&&raw[4]==1)||(self.m.version==COMPACT_REL_VERSION&&raw[4]==5){return self.walk_rel_inline_leaf(&raw,id,limit,lo,hi,true,f);}
         match decode_page_for_mode(&raw,id,self.m.version)?{
             Page::Leaf(e)=>{for v in e.into_iter().rev(){if v.key>=lo&&v.key<=hi{let keep=match &v.value{Value::Inline(b)=>f(v.key,b)?,other=>{let b=self.read_value(other,limit)?;f(v.key,&b)?}};if !keep{return Ok(false);}}}Ok(true)},
             Page::DenseLeaf{base,width,count,data}=>{
@@ -1399,7 +1410,7 @@ impl Tx<'_> {
         let result=f(self);self.rel_reuse_role=old;self.rel_reuse_floor=old_floor;result
     }
     pub(crate) fn begin_private_run_recycle(&mut self)->Result<()>{
-        if self.snapshot_only||self.m.version!=REL_VERSION||self.private_run_recycle.is_some()||self.db.private_run_read_floor.is_some()||!self.staged.is_empty(){
+        if self.snapshot_only||!is_rel_version(self.m.version)||self.private_run_recycle.is_some()||self.db.private_run_read_floor.is_some()||!self.staged.is_empty(){
             return Err(Error::Invalid("invalid private run recycle boundary"));
         }
         let start=self.m.pages;
@@ -1422,7 +1433,7 @@ impl Tx<'_> {
     fn record_replaced_page(&mut self,id:u64){
         // Never let the raw incremental retirement path see a relational
         // page. This separate run-local pool has an immutable start fence.
-        if self.m.version==REL_VERSION{
+        if is_rel_version(self.m.version){
             if let Some(pool)=self.private_run_recycle.as_mut(){pool.retire(id);}
             return;
         }
@@ -1491,14 +1502,18 @@ impl Tx<'_> {
     }
     fn append(&mut self,p:Page)->Result<u64>{self.append_with_floor(p,0)}
     fn append_with_floor(&mut self,p:Page,root_floor:u64)->Result<u64>{
+        #[cfg(feature="bench-profile")]
+        let allocation_begin=std::time::Instant::now();
+        #[cfg(feature="bench-profile")]
+        let read_before=io_profile::read_ns();
         if self.snapshot_only{return Err(Error::Invalid("cannot append pages in snapshot read transaction"));}
         let local_allowed=self.private_run_recycle.is_some()&&self.rel_reuse_role!=RelReuseRole::Disabled;
-        let reuse_allowed=self.db.reuse.is_some()&&(self.m.version!=REL_VERSION||self.rel_reuse_role!=RelReuseRole::Disabled);
+        let reuse_allowed=self.db.reuse.is_some()&&(!is_rel_version(self.m.version)||self.rel_reuse_role!=RelReuseRole::Disabled);
         let reused=if local_allowed||reuse_allowed{
             let mut floor=packed_reuse::max_reference(&p).max(root_floor);
             // Never write a semantic child/root below a referenced physical
             // or logical page. Preserve the existing conservative root fence.
-            let semantic=self.m.version==REL_VERSION&&self.rel_reuse_role!=RelReuseRole::Plain;
+            let semantic=is_rel_version(self.m.version)&&self.rel_reuse_role!=RelReuseRole::Plain;
             let local_eligible=local_allowed&&self.private_run_recycle.as_ref().and_then(|pool|pool.after(floor)).is_some();
             let global_eligible=reuse_allowed&&self.db.reuse.as_ref().is_some_and(|pool|pool.has_after(floor));
             if local_eligible||global_eligible{
@@ -1508,17 +1523,26 @@ impl Tx<'_> {
             }else{None}
         }else{None};
         let id=match reused{
-            Some(id)=>{if self.m.version==REL_VERSION{self.db.cache.invalidate(id);}id},
+            Some(id)=>{if is_rel_version(self.m.version){self.db.cache.invalidate(id);}id},
 
             None=>self.m.pages.checked_add(1).ok_or(Error::Invalid("page ID exhausted"))?,
         };
         if (self.m.version!=DENSE_VERSION&&matches!(&p,Page::DenseLeaf{..}))||
             (self.m.version==DENSE_VERSION&&matches!(&p,Page::Leaf(_)|Page::Blob{..})){return Err(Error::Invalid("dense snapshot page mode"));}
+        #[cfg(feature="bench-profile")]
+        let encode_begin=std::time::Instant::now();
+        #[cfg(feature="bench-profile")]
+        let allocation_read_ns=io_profile::read_ns().saturating_sub(read_before);
         let b = encode_page_for_mode(&p, self.m.ps as usize,self.m.version)?;
+        #[cfg(feature="bench-profile")]
+        let write_begin=std::time::Instant::now();
         self.db
             .file
             .seek(SeekFrom::Start(checked_offset(id, self.m.ps)?))?;
         self.db.file.write_all(&b)?;
+        #[cfg(feature="bench-profile")]
+        io_profile::write(&p,self.rel_reuse_role,reused.is_some(),self.m.ps,
+            encode_begin.duration_since(allocation_begin),allocation_read_ns,write_begin.duration_since(encode_begin),write_begin.elapsed());
         self.m.pages = self.m.pages.max(id);
         Ok(id)
     }
@@ -1532,7 +1556,7 @@ impl Tx<'_> {
         // each inline entry at most half of one leaf payload budget, so
         // two such entries fit and ordinary mutation splits remain valid.
         // Packed/compressed raw and replicated formats retain old bounds.
-        let inline_limit=if self.m.version==REL_VERSION{
+        let inline_limit=if is_rel_version(self.m.version){
             ((self.m.ps as usize-PAGE_HEADER)/2).saturating_sub(LEAF_SLOT)
         }else{512};
         if v.len()<=inline_limit{
@@ -1892,7 +1916,7 @@ impl Tx<'_> {
                     _=>return Err(Error::Corrupt("blob in index")),
                 }
             }
-            let p = if self.db.reuse.is_some()&&self.m.version!=REL_VERSION{
+            let p = if self.db.reuse.is_some()&&!is_rel_version(self.m.version){
                 // Raw reuse retains its original conservative bypass.
                 // Relational reuse invalidates the specific physical ID at
                 // allocation; each eligible ID is issued at most once until
@@ -1966,7 +1990,11 @@ impl Tx<'_> {
         #[cfg(unix)]
         let archive_time=match self.db.pitr.as_ref(){Some(a)=>a.next_recorded_time()?,None=>None};
         self.db.poisoned = true;
+        #[cfg(feature="bench-profile")]
+        let sync_begin=std::time::Instant::now();
         self.db.file.sync_data()?;
+        #[cfg(feature="bench-profile")]
+        io_profile::data_sync(sync_begin.elapsed());
         #[cfg(all(test,unix,feature="pq-identity"))]
         if self.m.version==REPLICATED_RAW_VERSION{replicated_apply::crash_at("before_native_header");}
         if let Some(path)=journal_path {
@@ -1987,7 +2015,11 @@ impl Tx<'_> {
             .file
             .seek(SeekFrom::Start((self.m.generation % 2) * HEADER_SLOT))?;
         self.db.file.write_all(&encode_header(self.m))?;
+        #[cfg(feature="bench-profile")]
+        let sync_begin=std::time::Instant::now();
         self.db.file.sync_all()?;
+        #[cfg(feature="bench-profile")]
+        io_profile::header_sync(sync_begin.elapsed());
         #[cfg(all(test,unix,feature="pq-identity"))]
         if self.m.version==REPLICATED_RAW_VERSION{replicated_apply::crash_at("after_native_header");}
         self.db.m = self.m;
