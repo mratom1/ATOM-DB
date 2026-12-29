@@ -48,3 +48,6 @@ codegen-units = 1
 name = "atomdb-election"
 path = "src/bin/atomdb-election.rs"
 required-features = ["pq-identity"]
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.192"

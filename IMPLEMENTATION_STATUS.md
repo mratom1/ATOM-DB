@@ -247,3 +247,17 @@ No physical LSN binding, remote connector resume, general 1B or independent
 monotonic anchor service claim.
 
 Current checkout built with Rust 1.90.0, release locked native lib; 15/15 resumable tests and 8/8 preexisting record import/export tests passed against that source-built library. See qa_reports/resumable-jsonl-source-linux.txt and qa_reports/resumable-existing-records-source-linux.txt.
+
+### 2026-12-29 detached ML-KEM owner recovery / OS and rekey capacity
+
+Actual native ATOMENC2 DEK sealed in an authenticated detached
+ML-KEM-768/HKDF-SHA-256/XChaCha20-Poly1305 owner envelope. Raw and
+relational Rust anchored owner-open APIs verify both credential slots,
+identity, current generation and exact ciphertext anchor. Strict Linux
+core/dump controls and optional fail-closed memlock before server secrets;
+managed fresh-DEK rekey now checks available disk for additional ciphertext
+and reserve. Actual scoped tests, commands, and caveats in
+[TEST_REPORT_SECURITY](TEST_REPORT_SECURITY.md#2026-12-29-actual-detached-pq-dek-recovery-and-runtimedisk-hardening).
+Legacy formats/password path unchanged. No HSM, forced PQ-only format,
+successful strict memory lock on this 8 MiB host, or billion-scale rekey
+certification implied.

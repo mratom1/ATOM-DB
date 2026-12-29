@@ -205,3 +205,95 @@ Remote table discovery filters by persistent authorized table ID *before* pagina
 Authenticated relational sessions now use a separate bounded interactive idle wait (default 300 seconds; `serve-rel --session-idle-ms 8000` configures 8 seconds, allowed 1–300 seconds). TLS handshake, authentication, the rest of a received frame, and I/O keep their original short absolute deadlines. Idle waits poll for shutdown at the original I/O timeout; active read snapshots retain their earlier deadline. Raw server behavior and the public Options struct are unchanged. Clients must not blindly retry potentially committed writes after a lost connection.
 
 မြန်မာ။ Remote Studio မှာ SQL ရေးနေချိန်/record ပြင်နေချိန် connection ၅ စက္ကန့်နဲ့ ပိတ်မသွားစေရန် authenticated relational session idle ကို သီးခြား ထိန်းထားသည်။ မူလ TLS/authentication နှင့် frame I/O deadline၊ shutdown စစ်ဆေးမှုများ မလျော့ထားပါ။
+
+## Detached post-quantum owner DEK recovery and deployment hardening
+
+The optional Rust `pq-identity` feature now provides a detached 1,264-byte
+`ATPQDEK1` owner recovery envelope for the **actual random 32-byte ATOMENC2
+DEK**, not a new storage engine or password hash. It uses pinned AWS-LC
+ML-KEM-768, HKDF-SHA-256 with a domain-separated authenticated header, and
+XChaCha20-Poly1305. The envelope binds mode, page size, native identity,
+credential generation, verified recipient public-key fingerprint, salt,
+nonce and KEM ciphertext. Both authenticated credential slots must match
+the current redundant generation; the exact external rollback anchor is
+mandatory on open. No password fallback occurs in this owner-recovery API.
+
+The recipient is a **full database owner**, not a read-only AUTH3 account.
+The recipient's private KEM key must remain under independent owner custody,
+not in a shared verifier service. Owner recovery is opt-in and does not
+disable legacy password access to existing ATOMENC2 files. Revocation of
+a previously disclosed DEK requires actual new-DEK re-encryption; simply
+rewrapping credentials does not make old copied bytes or keys secret.
+Current support is ordinary raw/relational local Rust APIs; PITR/journaled
+recovery, managed/distributed ownership and C/Dart/JS bindings are separate
+gates. No compulsory PQ-only database header or independent certification
+is claimed.
+
+```rust
+use atomdb::{Db, pq_dek_envelope::OwnerKemKey};
+let owner = OwnerKemKey::generate()?;
+let mut db = Db::create_encrypted_rotatable("new.atomdb", 4096,
+    b"owner-test-passphrase", None)?;
+db.put(1, b"example value")?;
+// Pin the owner's public key independently before issuing a recovery envelope.
+let envelope = db.seal_pq_owner_dek(owner.public_key())?;
+let anchor = db.capture_rollback_anchor()?; // independently retain exact bytes
+drop(db);
+let mut reopened = Db::open_pq_owner_anchored("new.atomdb", &envelope,
+    &owner, &anchor)?;
+assert_eq!(reopened.get(1)?.unwrap(), b"example value");
+# Ok::<(), atomdb::Error>(())
+```
+
+After a legitimate commit, update the independently retained anchor under
+operator control. Never automatically regenerate an anchor when open fails.
+Use a hardware/OS key store where available; no such integration is asserted
+here. The explicit backup API returns zeroizing private bytes; use only
+owner-controlled protected backup storage, never logs or a plaintext network
+transfer. The cryptographic algorithms are standard; ATOM DB is not
+FIPS-certified.
+
+### Linux runtime policy
+
+Set before starting the actual server:
+
+- `ATOMDB_PROCESS_HARDENING=core`: sets soft and hard core-dump size to zero
+  and Linux process dumpability to zero, verifies both kernel settings.
+- `ATOMDB_PROCESS_HARDENING=strict`: also requires an adequate memlock limit
+  (default minimum 128 MiB; configure `ATOMDB_MIN_MEMLOCK_BYTES` for the
+  complete working set) and attempts `mlockall(MCL_CURRENT|MCL_FUTURE)`.
+  An insufficient budget or OS refusal exits the server before credentials
+  load. Strict mode cannot be treated as operationally valid until the real
+  environment has sufficient locked-memory allocation headroom.
+- Unrecognized or unsupported-platform explicit policies fail closed. If no
+  policy is requested compatibility is unchanged. Rust embedders may call
+  `process_hardening::apply` before secrets or worker threads exist.
+
+Run as a dedicated unprivileged user, restrict database/key permissions,
+separate TLS/owner/management/DEK keys and trusted rollback anchors, configure
+systemd `LimitCORE=0` and sufficient `LimitMEMLOCK` for strict service mode,
+and test the actual launch. Use encrypted swap or disable swap according to
+the host's operational requirements; do not put secrets in command-line
+arguments, debugging output or crash reports. Protect backups independently.
+KMS/HSM/TEE secure custody, hardware attestation, process memory after host
+administrator compromise and hibernation/physical attacks are not solved by
+this policy. Do not declare memory locked when strict launch was denied.
+
+Managed DEK rekey now preflights free disk space for the complete additional
+committed encrypted epoch plus a default 64 MiB reserve, retaining the old
+epoch; inspect the actual budget with `rotation_disk_budget` or explicitly
+select reserve via `rotate_data_key_with_reserve`. Insufficient capacity
+fails before creation/publication of a candidate. The availability check
+is not a disk reservation or quota guarantee; later I/O failure must still
+fail closed. Existing fresh-DEK verification and atomic CURRENT switch
+remain intact.
+
+မြန်မာ။ ML-KEM owner envelope သည် ATOMENC2 ၏ data encryption key (DEK)
+ကို တကယ် encrypt လုပ်၍ ပိုင်ရှင် authorized private key ဖြင့်သာ ပြန်ဖွင့်သည်။
+မူလ password အဟောင်းများကို အလိုအလျောက်ပယ်သည့် PQ-only format မဟုတ်ပါ။
+AUTH3 read-only user ကို ဤ key မပေးရပါ။ ခိုးယူခံထားသည့် key/backup
+အဟောင်းကို revoke လုပ်ရန် actual fresh-DEK re-encryption လိုအပ်သည်။
+Linux core dump protection ကို kernel မှအတည်ပြုပြီး strict mode သည်
+memory lock မရလျှင် server မဖွင့်ပါ။ Rekey မစမီ old/new disk headroom
+ကို စစ်သည်။ Host administrator၊ KMS/HSM/TEE နှင့် production
+security certification များသည် သီးခြား scope ဖြစ်သည်။

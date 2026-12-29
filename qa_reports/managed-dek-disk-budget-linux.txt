@@ -1,0 +1,62 @@
+   Compiling libc v0.2.192
+   Compiling aws-lc-sys v0.48.0
+   Compiling getrandom v0.2.16
+   Compiling rand_core v0.6.4
+   Compiling crypto-common v0.1.7
+   Compiling ring v0.17.14
+   Compiling aws-lc-rs v1.20.0
+   Compiling rustls-pki-types v1.16.0
+   Compiling untrusted v0.9.0
+   Compiling digest v0.10.7
+   Compiling cipher v0.4.4
+   Compiling universal-hash v0.5.1
+   Compiling rustls v0.23.49
+   Compiling password-hash v0.5.0
+   Compiling poly1305 v0.8.0
+   Compiling chacha20 v0.9.1
+   Compiling blake2 v0.10.6
+   Compiling getrandom v0.3.4
+   Compiling aead v0.5.2
+   Compiling tempfile v3.20.0
+   Compiling chacha20poly1305 v0.10.1
+   Compiling argon2 v0.5.3
+   Compiling rustls-pemfile v2.2.0
+   Compiling rustls-webpki v0.103.17
+   Compiling atomdb v0.4.0 (<checkout>)
+warning: constant `MAX_HIST_FRAME` is never used
+  --> src/election_transport.rs:13:7
+   |
+13 | const MAX_HIST_FRAME:usize=13+e::MAX_CERTIFICATE_BYTES+e::MAX_ENTRY_BYTES+e::MAX_COMMIT_CERTIFICATE_BYTES;
+   |       ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: `atomdb` (lib test) generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 49s
+     Running unittests src/lib.rs (target/release/deps/atomdb-e1b294f4931bb8d3)
+
+running 9 tests
+test managed_rotation::tests::actual_new_dek_identity_preserved_snapshot_write_conflict_and_reopen ... ok
+test managed_rotation::tests::concurrent_handle_waits_and_reuses_exact_cutover ... ok
+test managed_rotation::tests::import_existing_legacy_and_replay_guard ... ok
+test managed_rotation::tests::insufficient_disk_reserve_refuses_epoch_before_publication ... ok
+test managed_rotation::tests::malformed_manifest_rejected_and_existing_destination_untouched ... ok
+test managed_rotation::tests::managed_journal_crash_child ... ignored, intentional managed journal crash child
+test managed_rotation::tests::managed_journal_recovery_preserves_identity_and_intended_rows ... 
+running 1 test
+
+running 1 test
+
+running 1 test
+ok
+test managed_rotation::tests::managed_rotation_crash_child ... ignored, intentional managed DEK rotation crash child
+test managed_rotation::tests::process_crashes_at_each_manifest_cutover_boundary ... 
+running 1 test
+
+running 1 test
+
+running 1 test
+ok
+
+test result: ok. 7 passed; 0 failed; 2 ignored; 0 measured; 102 filtered out; finished in 22.08s
+

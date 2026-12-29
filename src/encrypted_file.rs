@@ -241,6 +241,24 @@ impl Backing {
         lock_file(&f)?;
         Ok(Self::Encrypted(EncryptedFile::open(f,mode,password,key,false)?))
     }
+    #[cfg(feature="pq-identity")]
+    pub(crate) fn open_pq_owner(path:&Path,mode:u32,envelope:&[u8],owner:&crate::pq_dek_envelope::OwnerKemKey)->Result<Self>{
+        let (binding,dek)=crate::pq_dek_envelope::unseal(envelope,owner)?;
+        if binding.mode!=mode{return Err(Error::Invalid("PQ owner envelope mode mismatch"));}
+        let mut file=OpenOptions::new().read(true).write(true).open(path)?;
+        lock_file(&file)?;let mut h=[0;4096];file.read_exact(&mut h)?;
+        let (meta,state)=crate::rotatable_envelope::open_with_owner_dek(&h,binding,dek)?;
+        Ok(Self::Encrypted(EncryptedFile::from_rotatable(file,mode,meta,state,false)?))
+    }
+    #[cfg(feature="pq-identity")]
+    pub(crate) fn seal_pq_owner(&self,recipient:&[u8])->Result<[u8;crate::pq_dek_envelope::ENVELOPE_BYTES]>{
+        let Self::Encrypted(f)=self else{return Err(Error::Invalid("ATOMENC2 required"));};
+        let state=f.rotation.as_ref().ok_or(Error::Invalid("ATOMENC2 required"))?;
+        if f.recovery_read_only||!state.status.redundant{return Err(Error::Invalid("healthy owner credential slots required"));}
+        crate::pq_dek_envelope::seal(&state.dek,crate::pq_dek_envelope::Binding{
+            mode:f.mode as u32,page_size:f.ps,identity:f.identity,credential_generation:state.status.generation,
+        },recipient)
+    }
     pub(crate) fn open_encrypted_recovery(path:&Path,mode:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         // OS-level read-only handle plus the same exclusive lock. If the OS
         // cannot lock a read-only handle, fail closed rather than weakening locking.

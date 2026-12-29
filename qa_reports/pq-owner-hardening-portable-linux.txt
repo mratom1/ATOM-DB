@@ -1,0 +1,45 @@
+   Compiling libc v0.2.192
+    Checking getrandom v0.2.16
+    Checking getrandom v0.3.4
+    Checking tempfile v3.20.0
+    Checking rand_core v0.6.4
+    Checking crypto-common v0.1.7
+    Checking password-hash v0.5.0
+    Checking universal-hash v0.5.1
+    Checking cipher v0.4.4
+    Checking digest v0.10.7
+    Checking chacha20 v0.9.1
+    Checking blake2 v0.10.6
+    Checking poly1305 v0.8.0
+    Checking aead v0.5.2
+    Checking argon2 v0.5.3
+    Checking chacha20poly1305 v0.10.1
+    Checking atomdb v0.4.0 (<checkout>)
+warning: function `encode_page` is never used
+   --> src/lib.rs:366:4
+    |
+366 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` on by default
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:431:4
+    |
+431 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `posting_for` is never used
+    --> src/relational.rs:2720:4
+     |
+2720 | fn posting_for(db:&mut Db,m:Meta,i:&IndexInfo,key:u64)->Result<Option<Posting>>{
+     |    ^^^^^^^^^^^
+
+warning: function `decode` is never used
+  --> src/relational_packed_row.rs:73:15
+   |
+73 | pub(super) fn decode(schema:&Schema,id:u64,b:&[u8])->Result<Row>{decode_selection(schema,id,b,None)}
+   |               ^^^^^^
+
+warning: `atomdb` (lib) generated 4 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.54s

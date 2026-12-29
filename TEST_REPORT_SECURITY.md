@@ -907,3 +907,41 @@ Windows, Android, macOS and hostile-filesystem tests not run here; no fuzzing, r
 ## မြန်မာလို အနှစ်ချုပ်
 
 မှားသော credential၊ tampered/truncated file၊ authentication၊ authorization၊ PQ certificate၊ key lifecycle နှင့် recovery အပိုင်းများကို စမ်းထားသည်။ Test အောင်ခြင်းသည် independent security certification သို့မဟုတ် လုံးဝ hack မရခြင်း အာမခံချက် မဟုတ်ပါ။
+
+### 2026-12-29 actual detached PQ DEK recovery and runtime/disk hardening
+
+Rust 1.90.0 Linux x86_64 with the pinned AWS-LC ML-KEM-768 implementation:
+- `cargo test --release --locked --features pq-identity --test pq_dek_envelope --test credential_rotation --test rollback_anchor -- --test-threads=1`:
+  13 passed, 0 failed, 1 deliberate abort helper (invoked by parent).
+  Actual raw and relational encrypted owner opens, keypair backup/reload,
+  wrong recipient, truncated/mutated envelope fields, exact reopened values,
+  u64::MAX, native indexes, new commits, stale anchor, cross-DB, old
+  credential generation, ATOMENC1 refusal and no header mutation on rejection.
+- `cargo test --release --locked --features pq-identity --lib pq_dek_envelope::tests -- --test-threads=1`:
+  1 passed, 0 failed. Same native identity/generation but independently
+  generated fresh DEK rejects old owner envelope.
+- `cargo test --release --locked --features server-pq --lib managed_rotation::tests -- --test-threads=1`:
+  7 passed, 0 failed, 2 intentional helper ignores (actual child invocations).
+  Inadequate reserved disk requirement refused without a candidate or
+  manifest change, old file byte-identical, old records accessible, normal
+  rekey succeeded, existing crash cutover/recovery retained.
+- `cargo test --release --locked --features server-pq --test process_hardening --test pq_dek_envelope -- --test-threads=1`:
+  4 passed, 0 failed, 1 intentional child helper. Three repeat PQ tests
+  (not counted as additional distinct tests) and actual Linux kernel core
+  limit/dumpability plus deterministic strict memlock refusal.
+- `cargo check --locked --no-default-features` exit 0.
+- Actual built `ATOMDB_PROCESS_HARDENING=core atomdb-server --help` exit 0
+  with core protections active and memory_locked=false. Strict launch on
+  this 8 MiB RLIMIT_MEMLOCK host exits 1 before serving, as intended.
+  This is not a successful full-memory-lock validation.
+
+Raw log receipts (executor checkout path redacted only):
+[owner integration](qa_reports/pq-owner-envelope-integration-linux.txt),
+[fresh DEK](qa_reports/pq-owner-envelope-fresh-dek-linux.txt),
+[managed disk gate](qa_reports/managed-dek-disk-budget-linux.txt),
+[server-PQ hardening](qa_reports/pq-owner-hardening-server-pq-linux.txt),
+[portable](qa_reports/pq-owner-hardening-portable-linux.txt),
+[actual startup](qa_reports/process-hardening-cli-linux.txt).
+
+Security policy remains opt-in; no mandatory PQ-only database format,
+no HSM/certification, 1B general rekey or runtime proof on all platforms.

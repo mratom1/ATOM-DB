@@ -1,0 +1,25 @@
+Actual Linux host RLIMIT_MEMLOCK: 8192 KiB
+ATOMDB_PROCESS_HARDENING=strict atomdb-server --help
+exit=1
+ATOM DB server: invalid: insufficient RLIMIT_MEMLOCK for requested strict policy
+
+ATOMDB_PROCESS_HARDENING=core atomdb-server --help
+exit=0
+ATOM DB hardening: core protection active, memory_locked=false
+ATOM DB 0.4.0 experimental raw/relational TLS server
+users-create NEW_USERS_FILE USER ROLE PASSWORD_FILE [USER ROLE PASSWORD_FILE ...]
+serve DB.atomdb DB_PASSWORD_FILE USERS_FILE TLS_CERT_PEM TLS_KEY_PEM AUDIT_FILE [LISTEN_ADDR] [--allow-remote] [--db-key-file KEY_FILE]
+client-get ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY
+client-put ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY VALUE_FILE
+client-delete ADDR HOSTNAME CA_FILE USER PASSWORD_FILE KEY
+client-check ADDR HOSTNAME CA_FILE USER PASSWORD_FILE
+users-create-rel NEW_USERS_FILE USER ROLE TABLES_CSV PASSWORD_FILE [USER ROLE TABLES_CSV PASSWORD_FILE ...]
+serve-rel same arguments as serve [--rel-journal Unix-only opt-in] [--managed-key-file MANAGEMENT_KEY_FILE] [--managed-minimum-checkpoint-file TRUSTED_CHECKPOINT] (DIR instead of DB.atomdb; managed mode always journaled). Strict PQ managed operator: --data-key-rotation-stdin --require-owner-keys --strict-pq-certs (Unix only).
+Unix strict PQ signed raw topology: topology-sign PRIVATE_DER CLUSTER_HEX EPOCH ASSIGNMENTS_TEXT NEW_SIGNED_FILE; topology-enroll/topology-inspect DB PASSWORD_FILE SIGNED_TOPOLOGY PUBLIC_KEY CLUSTER EPOCH DIGEST [DB_KEY_FILE]; serve --partition-topology SIGNED_FILE PUBLIC_KEY CLUSTER EPOCH DIGEST --require-owner-keys --strict-pq-certs.
+Unix strict PQ relational PITR: --rel-journal --pitr-archive-dir DIR --pitr-key-file KEY --pitr-minimum-file TRUSTED_CHECKPOINT --require-owner-keys --strict-pq-certs [--pitr-checkpoint-stdin]; local pitr-status, pitr-checkpoint<TAB>NEW_FILE, pitr-checkpoint-at<TAB>GENERATION<TAB>NEW_FILE or pitr-export-bundle<TAB>PREVIOUS_OR_-<TAB>TARGET_CHECKPOINT<TAB>NEW_BUNDLE<TAB>MAX_BYTES; managed DEK combination unavailable.
+Opt-in remote pull: server adds --replica-pull AUTH3_ADMIN PRIVATE_EMPTY_SPOOL MAX_BYTES. Client: --strict-pq-certs --key-login DB_ID PRIVATE_DER client-pitr-pull ADDR HOST CA USER PW_FILE LEAF_BLAKE2B512_HEX PREVIOUS_OR_- TARGET_CHECKPOINT REPLICA ARCHIVE_KEY_FILE MAX_BYTES.
+Independent checkpoint authority: pitr-sign-target AUTHORITY_PRIVATE_DER POLICY_HEX TRUSTED_CHECKPOINT PRIVATE_MANIFEST_DIR. Already enrolled follower: --strict-pq-certs --key-login DB_ID PRIVATE_DER client-pitr-follow ADDR HOST CA USER PW_FILE LEAF_BLAKE2B512_HEX POLICY_HEX AUTHORITY_PUBLIC TRUSTED_FLOOR MANIFEST_DIR REPLICA ARCHIVE_KEY_FILE MAX_BYTES POLL_SECONDS MAX_POLLS (0 means continuous).
+Independent automatic authority: --strict-pq-certs --key-login DB_ID LOGIN_PRIVATE_DER client-pitr-authority ADDR HOST CA USER PW_FILE LEAF_BLAKE2B512_HEX POLICY_HEX AUTHORITY_PRIVATE_DER TRUSTED_FLOOR MANIFEST_DIR AUTHORITY_ARCHIVE ARCHIVE_KEY_FILE MAX_BYTES POLL_SECONDS MAX_POLLS (15..3600 seconds, 0 polls continuous; already enrolled verification archive required).
+client-sql ADDR HOSTNAME CA_FILE USER PASSWORD_FILE SQL_FILE [null|i64:N|u64:N|real:N|bool:true|uuid:VALUE|decimal:VALUE|date:VALUE|time:VALUE|timestamp:VALUE|text-file:PATH|blob-file:PATH ...]
+Default 127.0.0.1:7040. Roles readonly/writer/admin. No anonymous access.
+server-pq only: identity-raw/identity-rel DB PASSWORD_FILE [DB_KEY_FILE]; key-public PRIVATE_DER NEW_PUBLIC_FILE; users-create-key NEW_FILE DB_ID USER ROLE PW_FILE PUB_FILE [...]; users-create-rel-key NEW_FILE DB_ID USER ROLE TABLES_CSV PW_FILE PUB_FILE [...]; serve/serve-rel --require-owner-keys; prefix --key-login DB_ID PRIVATE_DER before any client command. Unix durable account activation: account-activation-init NEW_DIR USERS_FILE MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE; account-activation-inspect DIR MANAGEMENT_KEY_FILE NEW_CHECKPOINT_FILE [TRUSTED_MINIMUM]; serve flags --account-activation-dir DIR --account-activation-key-file FILE [--account-activation-minimum-file CHECKPOINT] --require-owner-keys. Trusted stdin checkpoint<TAB>NEW_FILE. Strict PQ certificate policy: serve/serve-rel [LISTEN_ADDR] --strict-pq-certs; client prefix --strict-pq-certs before optional --key-login.

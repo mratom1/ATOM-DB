@@ -699,6 +699,30 @@ impl Db {
         self.check()?;
         Ok(())
     }
+    /// Seal the actual random ATOMENC2 DEK to a verified owner's ML-KEM
+    /// public key. This is explicit full owner recovery, not a role grant.
+    #[cfg(feature="pq-identity")]
+    pub fn seal_pq_owner_dek(&self,recipient:&[u8])->Result<[u8;pq_dek_envelope::ENVELOPE_BYTES]>{
+        self.usable()?;
+        if self.header_degraded{return Err(Error::Corrupt("healthy native headers required"));}
+        #[cfg(unix)] if self.pitr.is_some(){return Err(Error::Invalid("PITR owner envelope unsupported"));}
+        self.file.seal_pq_owner(recipient)
+    }
+    /// Open an ordinary raw ATOMENC2 DB via owner recovery, requiring an
+    /// independently retained exact ciphertext anchor. No password fallback.
+    #[cfg(feature="pq-identity")]
+    pub fn open_pq_owner_anchored(path:impl AsRef<Path>,envelope:&[u8],owner:&pq_dek_envelope::OwnerKemKey,
+        anchor:&rollback_anchor::RollbackAnchor)->Result<Self>{
+        let mut db=Self::open_pq_owner_mode(path,VERSION,envelope,owner)?;
+        db.verify_rollback_anchor(anchor)?;Ok(db)
+    }
+    #[cfg(feature="pq-identity")]
+    fn open_pq_owner_mode(path:impl AsRef<Path>,version:u32,envelope:&[u8],owner:&pq_dek_envelope::OwnerKemKey)->Result<Self>{
+        let path=path.as_ref();
+        let backing=Backing::open_pq_owner(path,version,envelope,owner)?;
+        journal::ensure_no_pending(path)?;journal::ensure_no_association(path)?;
+        Self::open_on(backing,version)
+    }
     fn open_encrypted_mode(path:impl AsRef<Path>,version:u32,password:&[u8],key_file:Option<&[u8;32]>)->Result<Self>{
         let path=path.as_ref();
         let backing=Backing::open_encrypted(path,version,password,key_file)?;
@@ -2039,6 +2063,9 @@ pub mod journal;
 #[cfg(unix)]
 pub mod pitr;
 mod rotatable_envelope;
+#[cfg(feature="pq-identity")]
+pub mod pq_dek_envelope;
+pub mod process_hardening;
 pub mod rotation;
 #[cfg(feature="server")]
 pub mod server;

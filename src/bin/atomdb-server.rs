@@ -874,4 +874,10 @@ fn main_run(a:&[String])->Result<()>{
     }
     Ok(())
 }
-fn main(){if let Err(e)=main_run(&std::env::args().collect::<Vec<_>>()){eprintln!("ATOM DB server: {e}");std::process::exit(1);}}
+fn main(){
+    let result=atomdb::process_hardening::apply_from_environment().and_then(|status|{
+        if let Some(s)=status{eprintln!("ATOM DB hardening: core protection active, memory_locked={}",s.memory_locked);}
+        main_run(&std::env::args().collect::<Vec<_>>())
+    });
+    if let Err(e)=result{eprintln!("ATOM DB server: {e}");std::process::exit(1);}
+}

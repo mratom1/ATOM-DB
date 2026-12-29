@@ -15,6 +15,33 @@ const MANIFEST_LEN:usize=104; // magic + 24 nonce + 56 ciphertext + 16 tag
 const CURRENT:&str="CURRENT";
 const LOCK:&str="MANAGED.LOCK";
 
+const DEFAULT_REKEY_RESERVE_BYTES:u64=64*1024*1024;
+
+/// Additional available bytes required for a new epoch while retaining the
+/// old file. The filesystem reports currently available blocks, not a
+/// reservation or quota guarantee; later writes can still fail safely.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct RekeyDiskBudget{
+    pub candidate_bytes:u64,pub reserve_bytes:u64,pub required_bytes:u64,pub available_bytes:u64,
+}
+impl RekeyDiskBudget{
+    pub fn sufficient(&self)->bool{self.available_bytes>=self.required_bytes}
+}
+fn disk_budget(parent:&Path,candidate_bytes:u64,reserve_bytes:u64)->Result<RekeyDiskBudget>{
+    use std::os::unix::ffi::OsStrExt;
+    let path=std::ffi::CString::new(parent.as_os_str().as_bytes()).map_err(|_|Error::Invalid("invalid rekey directory"))?;
+    let mut data=std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: NUL-terminated path and writable correctly sized struct.
+    if unsafe{libc::statvfs(path.as_ptr(),data.as_mut_ptr())}!=0{return Err(Error::Io(std::io::Error::last_os_error()));}
+    let v=unsafe{data.assume_init()};
+    let available_u128=(v.f_bavail as u128).checked_mul(v.f_frsize as u128).ok_or(Error::Invalid("filesystem capacity overflow"))?;
+    if v.f_frsize==0{return Err(Error::Invalid("unknown filesystem block size"));}
+    let available_bytes=u64::try_from(available_u128).map_err(|_|Error::Invalid("filesystem capacity overflow"))?;
+    let required_bytes=candidate_bytes.checked_add(reserve_bytes).ok_or(Error::Invalid("rekey budget overflow"))?;
+    Ok(RekeyDiskBudget{candidate_bytes,reserve_bytes,required_bytes,available_bytes})
+}
+
+
 /// Externally retained epoch/identity can reject a replayed older manifest.
 /// It is not a substitute for an exact externally trusted rollback anchor.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -181,7 +208,7 @@ impl ManagedRelDb{
         let lock=get_lock(&dir,true)?;
         let m=Manifest{identity,file_id:fresh_file_id()?,epoch:0,data_floor,credential_floor};
         let p=m.file(&dir);
-        let mut target=copy_rekeyed(&mut source.db,&p,m,new_password,new_key,false)?;
+        let mut target=copy_rekeyed(&mut source.db,&p,m,new_password,new_key,false,DEFAULT_REKEY_RESERVE_BYTES)?;
         if target.check()?!=expected{return Err(Error::Corrupt("managed import exact semantic verification mismatch"));}
         verify_manifest_db(&target,m)?;target.guard_managed_journal()?;
         dirsync(&dir)?;publish_current(&dir,m,management_key,true)?;
@@ -240,7 +267,7 @@ impl ManagedRelDb{
         let epoch=old.epoch.checked_add(1).ok_or(Error::Invalid("managed recovery epoch exhausted"))?;
         let m=Manifest{epoch,identity:old.identity,file_id:fresh_file_id()?,data_floor,credential_floor};
         let destination=m.file(&dir);
-        let mut candidate=copy_rekeyed(&mut db.db,&destination,m,new_password,new_db_key,true)?;
+        let mut candidate=copy_rekeyed(&mut db.db,&destination,m,new_password,new_db_key,true,DEFAULT_REKEY_RESERVE_BYTES)?;
         if candidate.check()?!=(intent.tables,intent.records){return Err(Error::Corrupt("managed recovery row count mismatch"));}
         verify_manifest_db(&candidate,m)?;candidate.guard_managed_journal()?;dirsync(&dir)?;
         let report=DekRotationReport{previous:old.checkpoint(),current:m.checkpoint(),previous_path:p,
@@ -262,7 +289,16 @@ impl ManagedRelDb{
     /// Old ciphertext remains untouched in its old epoch file. Any failure
     /// of CURRENT publication poisons the live handle to prevent writes to
     /// an uncertain epoch; reopen explicitly using the authenticated pointer.
+    pub fn rotation_disk_budget(&self,reserve_bytes:u64)->Result<RekeyDiskBudget>{
+        self.shared.managed_access(|db|{
+            let bytes=db.db.file.journal_boundary(db.db.m.pages)?;
+            disk_budget(&self.dir,bytes,reserve_bytes)
+        })
+    }
     pub fn rotate_data_key(&mut self,new_password:&[u8],new_db_key:Option<&[u8;32]>)->Result<DekRotationReport>{
+        self.rotate_data_key_with_reserve(new_password,new_db_key,DEFAULT_REKEY_RESERVE_BYTES)
+    }
+    pub fn rotate_data_key_with_reserve(&mut self,new_password:&[u8],new_db_key:Option<&[u8;32]>,reserve_bytes:u64)->Result<DekRotationReport>{
         policy_key(&self.key,new_db_key)?;
         if new_password.is_empty()||new_password.len()>1024{return Err(Error::Invalid("invalid replacement password"));}
         let old=self.current;
@@ -274,13 +310,15 @@ impl ManagedRelDb{
             verify_manifest_db(db,old)?;
             db.guard_managed_journal()?;
             if read_current(dir,key)?!=old{return Err(Error::Corrupt("managed manifest changed outside locked owner"));}
+            let budget=disk_budget(dir,db.db.file.journal_boundary(db.db.m.pages)?,reserve_bytes)?;
+            if !budget.sufficient(){return Err(Error::Invalid("insufficient free disk for fresh DEK epoch and reserve"));}
             let expected=db.check()?;
             let previous_generation=db.db.m.generation;
             let generation=previous_generation.checked_add(1).ok_or(Error::Invalid("data generation exhausted"))?;
             let credential_generation=db.credential_status()?.ok_or(Error::Invalid("missing DEK envelope"))?.generation.checked_add(1).ok_or(Error::Invalid("credential generation exhausted"))?;
             let m=Manifest{identity:old.identity,file_id,epoch,data_floor:generation,credential_floor:credential_generation};
             let destination=m.file(dir);
-            let mut candidate=copy_rekeyed(&mut db.db,&destination,m,new_password,new_db_key,false)?;
+            let mut candidate=copy_rekeyed(&mut db.db,&destination,m,new_password,new_db_key,false,reserve_bytes)?;
             if candidate.check()?!=expected{return Err(Error::Corrupt("managed target semantic verification mismatch"));}
             verify_manifest_db(&candidate,m)?;
             candidate.guard_managed_journal()?;
@@ -322,7 +360,7 @@ fn logical_copy_read(source:&mut Db,meta:crate::Meta,updated:crate::Meta,pos:u64
     if pos==(updated.generation%2)*HEADER_SLOT{buf.copy_from_slice(&encode_header(updated));}
     Ok(())
 }
-fn copy_rekeyed(source:&mut Db,dest:&Path,m:Manifest,password:&[u8],key:Option<&[u8;32]>,recovery:bool)->Result<RelDb>{
+fn copy_rekeyed(source:&mut Db,dest:&Path,m:Manifest,password:&[u8],key:Option<&[u8;32]>,recovery:bool,reserve_bytes:u64)->Result<RelDb>{
     source.usable()?;
     if source.m.version!=REL_VERSION||source.header_degraded!=recovery||source.file.recovery_read_only()!=recovery{return Err(Error::Corrupt("invalid managed source state"));}
     crate::backup::require_new(dest)?;
@@ -331,6 +369,8 @@ fn copy_rekeyed(source:&mut Db,dest:&Path,m:Manifest,password:&[u8],key:Option<&
     let len=end_offset(meta.pages,meta.ps)?;
     if stats.committed_bytes!=len{return Err(Error::Corrupt("managed source length mismatch"));}
     let parent=crate::backup::parent_of(dest);
+    let budget=disk_budget(parent,source.file.journal_boundary(meta.pages)?,reserve_bytes)?;
+    if !budget.sufficient(){return Err(Error::Invalid("insufficient free disk for fresh DEK epoch and reserve"));}
     let temp=tempfile::NamedTempFile::new_in(parent)?;
     let temp_path=temp.into_temp_path();
     let f=OpenOptions::new().read(true).write(true).open(&temp_path)?;
@@ -379,6 +419,28 @@ mod tests{
 
     fn seed(db:&SharedRelDb){
         db.sql("CREATE TABLE parent(id UNSIGNED PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE child(id UNSIGNED PRIMARY KEY, pid UNSIGNED NOT NULL REFERENCES parent(id), label TEXT); INSERT INTO parent VALUES(1,'မြန်မာ'); INSERT INTO child VALUES(1,1,'old'); CREATE UNIQUE INDEX ix_label ON child(label);",|_|Ok(())).unwrap();
+    }
+    #[test]
+    fn insufficient_disk_reserve_refuses_epoch_before_publication(){
+        let temp=tempfile::tempdir().unwrap();let root=temp.path().join("managed");
+        let mut manager=ManagedRelDb::create(&root,4096,OLD,None,&MG).unwrap();
+        let db=manager.shared();seed(&db);
+        let active=manager.active_path();
+        let current=manager.checkpoint();
+        let before=fs::read(&active).unwrap();
+        let files=fs::read_dir(&root).unwrap().count();
+        let measured=manager.rotation_disk_budget(0).unwrap();
+        assert!(measured.candidate_bytes>0);
+        assert_eq!(measured.required_bytes,measured.candidate_bytes);
+        assert!(manager.rotate_data_key_with_reserve(NEW,None,measured.available_bytes.saturating_add(1)).is_err());
+        assert_eq!(manager.checkpoint(),current);
+        assert_eq!(manager.active_path(),active);
+        assert_eq!(fs::read(&active).unwrap(),before);
+        assert_eq!(fs::read_dir(&root).unwrap().count(),files);
+        assert_eq!(db.get("parent",1).unwrap().unwrap().values[0],Value::Text("မြန်မာ".into()));
+        let r=manager.rotate_data_key(NEW,None).unwrap();
+        assert_eq!(r.current.epoch,1);
+        assert_eq!(fs::read(&active).unwrap(),before);
     }
     #[test]
     fn actual_new_dek_identity_preserved_snapshot_write_conflict_and_reopen(){

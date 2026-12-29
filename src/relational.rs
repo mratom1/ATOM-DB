@@ -796,6 +796,17 @@ impl RelDb {
     pub fn open_encrypted(path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         Self::from_db(Db::open_encrypted_mode(path,REL_VERSION,password,key)?)
     }
+    #[cfg(feature="pq-identity")]
+    pub fn seal_pq_owner_dek(&self,recipient:&[u8])->Result<[u8;crate::pq_dek_envelope::ENVELOPE_BYTES]>{
+        if self.journal_path.is_some(){return Err(Error::Invalid("journaled owner envelope unsupported"));}
+        self.db.seal_pq_owner_dek(recipient)
+    }
+    #[cfg(feature="pq-identity")]
+    pub fn open_pq_owner_anchored(path:impl AsRef<Path>,envelope:&[u8],owner:&crate::pq_dek_envelope::OwnerKemKey,
+        anchor:&crate::rollback_anchor::RollbackAnchor)->Result<Self>{
+        let mut db=Self::from_db(Db::open_pq_owner_mode(path,REL_VERSION,envelope,owner)?)?;
+        db.verify_rollback_anchor(anchor)?;Ok(db)
+    }
     pub fn open_encrypted_anchored(path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>,anchor:&crate::rollback_anchor::RollbackAnchor)->Result<Self>{
         let mut db=Self::open_encrypted(path,password,key)?;
         db.verify_rollback_anchor(anchor)?;

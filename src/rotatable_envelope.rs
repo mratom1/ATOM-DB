@@ -111,3 +111,21 @@ pub(crate) fn open_selected_slot(envelope:&[u8;4096],index:u8,password:&[u8],key
     let dek=unwrap(slot,meta,password,key)?;
     Ok((meta,RotationState{dek,status:CredentialStatus{generation:meta.generation,redundant:false},active:index}))
 }
+
+/// Authenticate both slots with the separately sealed owner DEK; no fallback
+/// to a single damaged slot or an older credential generation.
+#[cfg(feature="pq-identity")]
+pub(crate) fn open_with_owner_dek(envelope:&[u8;4096],binding:crate::pq_dek_envelope::Binding,
+    dek:Zeroizing<[u8;32]>)->Result<(SlotMeta,RotationState)>{
+    let slots=[&envelope[..SLOT_SIZE],&envelope[SLOT_SIZE..]];
+    let metas=[parse(slots[0],0)?,parse(slots[1],1)?];
+    verify_metadata(metas[0],metas[1])?;
+    verify_seal(slots[0],&dek)?;verify_seal(slots[1],&dek)?;
+    let a=if metas[0].generation>metas[1].generation{0}else{1};
+    let meta=metas[a];
+    if meta.mode!=binding.mode||meta.ps!=binding.page_size||meta.identity!=binding.identity||
+        meta.generation!=binding.credential_generation||metas[0].generation!=metas[1].generation{
+        return Err(auth());
+    }
+    Ok((meta,RotationState{dek,status:CredentialStatus{generation:meta.generation,redundant:true},active:a as u8}))
+}
