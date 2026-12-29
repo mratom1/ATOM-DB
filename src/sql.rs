@@ -1679,6 +1679,9 @@ pub(crate) fn execute_remote_batch(
 }
 
 fn parse_bounded_batch(sql:&str,parameters:&[Value])->Result<Vec<Stmt>>{
+    parse_batch_with_limit(sql,parameters,256)
+}
+fn parse_batch_with_limit(sql:&str,parameters:&[Value],statement_limit:usize)->Result<Vec<Stmt>>{
     if parameters.len()>100_000{return Err(Error::Invalid("SQL batch parameter count bound"));}
     let mut bytes=0usize;
     for v in parameters{
@@ -1691,7 +1694,7 @@ fn parse_bounded_batch(sql:&str,parameters:&[Value])->Result<Vec<Stmt>>{
     let mut stmts=Vec::new();
     let mut offset=0usize;
     for group in groups.by_ref(){
-        if stmts.len()>=256{return Err(Error::Invalid("remote batch statement limit"));}
+        if stmts.len()>=statement_limit{return Err(Error::Invalid("SQL batch statement limit"));}
         let parameter_count=group.iter().filter(|t|**t==Tok::Param).count();
         let end=offset.checked_add(parameter_count).ok_or(Error::Invalid("SQL parameter count overflow"))?;
         let bound=parameters.get(offset..end).ok_or(Error::Invalid("SQL parameter count mismatch"))?;
@@ -1701,6 +1704,30 @@ fn parse_bounded_batch(sql:&str,parameters:&[Value])->Result<Vec<Stmt>>{
     }
     if stmts.is_empty()||offset!=parameters.len(){return Err(Error::Invalid("empty batch or SQL parameter count mismatch"));}
     Ok(stmts)
+}
+/// Embedded-only atomic typed batch. The entire batch is syntactically
+/// parsed and value-bound before opening a transaction. Explicit BEGIN/
+/// COMMIT, savepoints and identifiers as bindings are rejected. The 16 MiB
+/// binding and 100k token limits remain in force. Old single statement APIs
+/// are unchanged; there is no new remote authorization path.
+pub fn execute_local_atomic_batch(db:&mut RelDb,sql:&str,params:&[Value],mut out:impl FnMut(Event)->Result<()>)->Result<()>{
+    let stmts=parse_batch_with_limit(sql,params,512)?;
+    let mut control=QueryControl::default();
+    let mut tx=db.transaction()?;
+    let mut stmts=stmts.into_iter().peekable();
+    while let Some(stmt)=stmts.next(){
+        match stmt{
+            update@Stmt::Update(..)=>execute_update_run(&mut tx,update,&mut stmts,&mut control,&mut out,false)?,
+            delete@Stmt::Delete(..)=>execute_delete_run(&mut tx,delete,&mut stmts,&mut control,&mut out,false)?,
+            insert@Stmt::Insert(..)=>execute_insert_run(&mut tx,insert,&mut stmts,&mut control,&mut out,false)?,
+            other=>execute(&mut tx,other,&mut control,&mut out)?,
+        }
+        control.check()?;
+    }
+    tx.commit()?;
+    // A callback refusal after the durable commit cannot roll it back.
+    let _=out(Event::Transaction("commit"));
+    Ok(())
 }
 fn snapshot_read_stmt(stmt:&Stmt)->bool{
     match stmt{

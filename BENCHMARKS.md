@@ -695,3 +695,28 @@ authenticated checkpoint ပြန်ဖွင့်ပြီး ကျန် re
 တစ်သန်းလုံး exact စစ်ပြီး final database ထုတ်ခဲ့သည်။ ext4 တွင် စုစုပေါင်း
 58.452 စက္ကန့်၊ ဖိုင် 173.96 MB ဖြစ်သည်။ RAM disk နှင့် လက်တွေ့ virtual disk
 တိုင်းတာမှုတို့ကို သီးခြားပြထားသည်။ 1B general import ကို မစမ်းရသေးပါ။
+
+### Resumable 10M variable-length snapshot on virtual ext4
+
+The source-built native 0.4.0 engine (pre-typed-batch path) completed actual
+10,000,000-record encrypted JSONL migration after deliberate abrupt child
+exit 77 following 9,765 committed 512-row batches (4,999,680 rows). The
+new process resumed at the authenticated byte boundary, verified every typed
+value and native integrity, then published. Source 706,688,850 bytes;
+encrypted DB 1,817,494,848 bytes; initial 192.234792 s, resume + exact
+verification + publication 359.001821 s, total 551.236613 s;
+peak parent RSS 80,536 KiB, child 81,428 KiB. Concurrent Rust compilation
+and tests on shared VM; no controlled comparison or physical power event.
+[Raw JSON receipt](benchmarks/resumable-jsonl-10m-ext4.json).
+The 1B command is available, but the conservative fixture preflight
+requires over 300 GB of free scratch storage. The cloud has a 20 GB virtual
+disk and this larger run has not been executed. Do not extrapolate a speed
+ranking, high-entropy storage or mutable/concurrent SQL guarantees from this
+ordered snapshot.
+
+မြန်မာ။ Variable-length မြန်မာစာပါ record သန်း 10 ကို native encrypted
+relational database ထဲ အမှန်တကယ်ထည့်ပြီး process ဖြတ်ခြင်းမှ ပြန်ဆက်နိုင်ခဲ့သည်။
+4,999,680 records မှာ abrupt exit လုပ်ခဲ့ပြီး 10,000,000 rows အားလုံး
+exact verification အောင်သည်။ 551.24 စက္ကန့်၊ ဖိုင် 1.817 GB၊ process
+RAM 80 MiB ဝန်းကျင်။ Shared host တွင် အခြား build/test ပြေးနေခြင်းကို
+ထည့်တွက်ရမည်။ 1B အတွက် disk မလုံလောက်သေးပါ။

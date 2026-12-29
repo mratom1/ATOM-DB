@@ -129,16 +129,20 @@ destination and remove only the importer-owned stage link. Successful
 publication unlinks the stage data name; the anchor remains for evidence.
 No blanket deletion of stage or original data is performed.
 
-This first resume boundary supports JSONL base ABI types only, with a
-conservative 768 KiB native atomic SQL script budget (a row over the
-budget must use ordinary import). Ordered input uses bounded ordered
+This resume boundary supports JSONL base ABI types. Updated source-built
+native SDKs use the optional embedded typed atomic batch ABI, up to the
+existing 8 MiB decoded row bound and a 12 MiB batch value budget. Older
+SDKs retain the conservative 768 KiB atomic SQL script compatibility path.
+Rows over that legacy bound require the updated native SDK or ordinary
+import. Raw source bytes are hashed immediately instead of retained in
+batch arrays; additional 32 MiB raw work per batch is enforced. Ordered input uses bounded ordered
 streaming verification; arbitrary order uses exact primary-key reads.
 Existing CSV/JSON/Parquet and live SQLite/PostgreSQL/MySQL/MongoDB connectors
 remain unchanged; remote snapshots must be persisted consistently before
-resume across process failure becomes possible. Pure SQL literal encoding
-uses the engine's bounded tokenizer, strict typed converter and doubled
-quote escaping; no arbitrary SQL from the source is executed. General
-large-row typed atomic batch API, online source snapshot custody, authenticated
+resume across process failure becomes possible. Updated native SDKs bind typed values without constructing SQL literals;
+the old compatibility path uses the engine's bounded tokenizer, strict
+typed converter and doubled quote escaping. No arbitrary SQL from the
+source is executed. Broader online source snapshot custody, authenticated
 physical generation, independently monotonic anchor service and billion-row
 resume are still separate engineering gates.
 

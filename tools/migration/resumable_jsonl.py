@@ -20,12 +20,14 @@ import sys
 
 from records import (Database, Unsigned, validate_schema, load_schema, _regular,
     _credentials, _destination, _file_digest, _row, _json, _exact,
-    _verify_schema, _publish, MAX_RECORD, _cancel, _chunks)
+    _verify_schema, _publish, MAX_RECORD, _cancel, _chunks, _row_bytes)
 
 META = "atom_import_checkpoint"
 VERSION = 1
 DOMAIN = b"ATOMDB-IMPORT-CHECKPOINT-v1\0"
 MAX_SCRIPT = 768 * 1024
+MAX_BOUND_BYTES = 12 * 1024 * 1024
+MAX_RAW_BATCH = 32 * 1024 * 1024
 MAX_ROWS = 512
 MAX_STATE = 8192
 ZERO = "00" * 32
@@ -134,21 +136,25 @@ def read_row(raw, columns):
         raise ValueError("JSONL object keys must exactly match schema")
     return _row([obj[n] for n in names],columns,"jsonl"),line
 
-def batch_rows(raw, cols, cancel, rows_per_batch):
-    # The batch checkpoint and row writes use one script. Limit SQL and
-    # tokenizer size up front, including a reserve for metadata.
-    vals=[];size=0;tokens=0
+def batch_rows(raw, cols, cancel, rows_per_batch, bound=False):
+    # Source lines can contain huge whitespace relative to decoded row size.
+    # Hash accepted lines immediately; do not retain raw input lines across
+    # batches. Bound both raw byte work and decoded/SQL bytes.
+    vals=[];size=0;tokens=0;raw_size=0;digest=hashlib.sha256()
+    slot="("+",".join("?" for _ in cols)+")"
     while len(vals)<rows_per_batch:
         _cancel(cancel);start=raw.tell();item=read_row(raw,cols)
         if item is None:break
-        row,line=item;literal="("+",".join(sql_value(x) for x in row)+")"
-        n=len(literal.encode("utf-8"))+1
+        row,line=item
+        literal=slot if bound else "("+",".join(sql_value(x) for x in row)+")"
+        n=_row_bytes(row) if bound else len(literal.encode("utf-8"))+1
+        limit=MAX_BOUND_BYTES if bound else MAX_SCRIPT-16384
         t=4*len(cols)+3
-        if n>MAX_SCRIPT-16384:raise ValueError("record exceeds resumable atomic script budget; use ordinary importer")
-        if vals and (size+n>MAX_SCRIPT-16384 or tokens+t>80000):
+        if n>limit:raise ValueError("record exceeds resumable atomic script budget; use updated native SDK or ordinary importer")
+        if vals and (size+n>limit or tokens+t>80000 or raw_size+len(line)>MAX_RAW_BATCH):
             raw.seek(start);break
-        vals.append((row,line,literal));size+=n;tokens+=t
-    return vals
+        vals.append((row,literal));size+=n;tokens+=t;raw_size+=len(line);digest.update(line)
+    return vals,digest.hexdigest()
 
 def _checkpoint(db):
     rows=db.query(f"SELECT state FROM {META} WHERE id=1")
@@ -242,11 +248,15 @@ def resumable_import(source,destination,spec,stage_dir,anchor,key,library=None,*
                    "import_id":secrets.token_hex(32),"ordered":True,"last_id":None}
                 blob=sign(s,key)
                 with Database(library,stage,create=True,password=password,key=db_key) as db:
-                    db.execute(f"CREATE TABLE {table} ({definition}); CREATE TABLE {META} (id UNSIGNED PRIMARY KEY,state BLOB NOT NULL); INSERT INTO {META} VALUES (1,{sql_value(blob)})")
+                    ddl=f"CREATE TABLE {table} ({definition}); CREATE TABLE {META} (id UNSIGNED PRIMARY KEY,state BLOB NOT NULL)"
+                    if hasattr(db.lib,"atomdb_sql_batch_with_types"):
+                        db.execute_atomic_batch(ddl+f"; INSERT INTO {META} VALUES (1,?)",(blob,))
+                    else:
+                        db.execute(ddl+f"; INSERT INTO {META} VALUES (1,{sql_value(blob)})")
                 sync_dir(stage_dir);write_anchor(anchor,blob,create=True)
                 a,atag=decode(blob,key,context)
             with Database(library,stage,password=password,key=db_key) as db:
-                verified_here=False
+                verified_here=False;bound=hasattr(db.lib,"atomdb_sql_batch_with_types")
                 if _table_exists(db,META):
                     blob=_checkpoint(db);s,tag=decode(blob,key,context)
                     if s["seq"]==a["seq"] and tag==atag:
@@ -257,37 +267,42 @@ def resumable_import(source,destination,spec,stage_dir,anchor,key,library=None,*
                         # older, divergent or multi-step histories fail closed.
                         write_anchor(anchor,blob);a,atag=s,tag
                     else:raise ValueError("checkpoint rollback, divergence or unexpected gap")
-                    def commit(new_state,script,label):
+                    def commit(new_state,script,label,params=()):
                         nonlocal s,tag
                         new_blob=sign(new_state,key)
-                        db.execute(script+f"; UPDATE {META} SET state={sql_value(new_blob)} WHERE id=1")
+                        if bound:
+                            db.execute_atomic_batch((script+"; " if script else "")+f"UPDATE {META} SET state=? WHERE id=1",(*params,new_blob))
+                        else:
+                            if params:raise ValueError("typed batch requires updated native SDK")
+                            db.execute((script+"; " if script else "")+f"UPDATE {META} SET state={sql_value(new_blob)} WHERE id=1")
                         fault(label+"-after-native-commit")
                         write_anchor(anchor,new_blob);s,tag=decode(new_blob,key,context)
                         fault(label+"-after-anchor")
                     if s["phase"]=="loading":
                         raw.seek(s["offset"])
                         while True:
-                            batch=batch_rows(raw,cols,cancel,rows_per_batch)
+                            batch,bh=batch_rows(raw,cols,cancel,rows_per_batch,bound)
                             if not batch:break
-                            digest=s["output_digest"];bh=hashlib.sha256();ordered=s["ordered"];last=s["last_id"]
-                            for row,line,_ in batch:
-                                digest=next_digest(digest,row);bh.update(line)
+                            digest=s["output_digest"];ordered=s["ordered"];last=s["last_id"]
+                            for row,_ in batch:
+                                digest=next_digest(digest,row)
                                 if last is not None and row[0]<=last:ordered=False
                                 last=int(row[0])
-                            new=state_next(s,tag,offset=raw.tell(),rows=s["rows"]+len(batch),output_digest=digest,batch_digest=bh.hexdigest(),ordered=ordered,last_id=last)
+                            new=state_next(s,tag,offset=raw.tell(),rows=s["rows"]+len(batch),output_digest=digest,batch_digest=bh,ordered=ordered,last_id=last)
                             fault("batch-before-native-commit")
-                            commit(new,f"INSERT INTO {table} ({names}) VALUES "+",".join(x[2] for x in batch),"batch")
+                            params=tuple(value for row,_ in batch for value in row) if bound else ()
+                            commit(new,f"INSERT INTO {table} ({names}) VALUES "+",".join(x[1] for x in batch),"batch",params)
                             progress(f"{table}: {s['rows']} records committed")
                         if raw.tell()!=size:raise ValueError("source length changed")
                         scripts=[f"CREATE {'UNIQUE ' if i['unique'] else ''}INDEX {i['name']} ON {table}({i['column']})" for i in spec["indexes"]]
                         # No-op checkpoint update when no indexes are requested.
-                        commit(state_next(s,tag,phase="indexed"),"; ".join(scripts) or f"UPDATE {META} SET state={sql_value(_checkpoint(db))} WHERE id=1","indexes")
+                        commit(state_next(s,tag,phase="indexed"),"; ".join(scripts),"indexes")
                     if s["phase"]=="indexed":
                         count=verify_rows(db,raw,spec,s,cancel)
                         if db.check()!=(2,count+1):raise ValueError("native integrity totals differ")
                         raw.seek(0)
                         if _file_digest(raw).hexdigest()!=source_hash:raise ValueError("source changed during import")
-                        commit(state_next(s,tag,phase="verified"),f"UPDATE {META} SET state={sql_value(_checkpoint(db))} WHERE id=1","verified")
+                        commit(state_next(s,tag,phase="verified"),"","verified")
                         verified_here=True
                     if s["phase"]!="verified":raise ValueError("invalid final stage")
                     _cancel(cancel)

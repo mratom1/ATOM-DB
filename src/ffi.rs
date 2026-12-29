@@ -555,6 +555,28 @@ pub unsafe extern "C" fn atomdb_sql_with_types(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     accepted_type_mask:u64,callback:SqlCallback,user:*mut c_void
 )->i32{unsafe{sql_impl(handle,sql_text,sql_len,params,param_count,callback,user,accepted_type_mask,false)}}
+/// Embedded-only atomic typed batch with one native transaction; old
+/// single-statement and read-only ABI entry points retain their behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_sql_batch_with_types(
+    handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
+    accepted_type_mask:u64,callback:SqlCallback,user:*mut c_void
+)->i32{
+    boundary(||{
+        let text=unsafe{read_utf8(sql_text,sql_len,MAX_SQL)?};
+        if accepted_type_mask&BASE_TYPES!=BASE_TYPES||accepted_type_mask&!SUPPORTED_TYPES!=0{
+            return Err(failure(INVALID,"unsupported type capability mask"));
+        }
+        let values=unsafe{convert_params(params,param_count,accepted_type_mask)?};
+        with_rel(handle,|db|{
+            let mut cancelled=false;
+            let result=sql::execute_local_atomic_batch(db,text,&values,
+                |event|deliver_sql(callback,user,event,&mut cancelled,accepted_type_mask));
+            if cancelled{return Err(failure(CANCELLED,"SQL callback cancelled before commit"));}
+            result?;Ok(())
+        })
+    })
+}
 /// Exactly one parsed read-only query; DDL/DML and multi-statement scripts
 /// are denied before any write is attempted.
 #[unsafe(no_mangle)]

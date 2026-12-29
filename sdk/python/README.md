@@ -120,3 +120,7 @@ CI runtime အောင်သည့် OS များကိုသာ အတည�
 **PyPI live — Python:** `python -m pip install atomdb-sdk`. [0.4.0 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
 
 မြန်မာ။ PyPI တွင် Python embedded SDK ကို တင်ပြီးဖြစ်သည်။ pip က ကိုယ့် OS/CPU အတွက် wheel တစ်ခုသာ ရွေးမည်။
+
+### Atomic local parameter batch (new optional native symbol)
+
+With a matching source-built native library, use `db.execute_atomic_batch("INSERT INTO words VALUES (?,?); UPDATE words SET word=? WHERE id=?", (Unsigned(1), "first", "မြန်မာ", Unsigned(1)))`. Both statements commit together or roll back together. Older released SDKs without the new symbol reject this API; the existing `execute` and remote APIs are unchanged.

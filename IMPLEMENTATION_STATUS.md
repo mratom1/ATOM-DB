@@ -261,3 +261,21 @@ and reserve. Actual scoped tests, commands, and caveats in
 Legacy formats/password path unchanged. No HSM, forced PQ-only format,
 successful strict memory lock on this 8 MiB host, or billion-scale rekey
 certification implied.
+
+### 2026-12-29 local typed atomic batch and larger snapshot rows
+
+New optional embedded Rust/C/Python typed batch interface; previous APIs
+remain unchanged. Parser binds every value before opening the native
+transaction and bounds total bytes/statements. The resumable JSONL importer
+uses the new typed batch for data/checkpoint atomicity, retaining explicit
+legacy library compatibility. Raw JSONL lines are hashed immediately,
+not accumulated in a batch; raw byte work has an independent 32 MiB cap.
+Actual source-built native test: 18 passed, 0 failed, 0 skipped
+(includes 2 MiB BLOB interrupt/resume, literal injection rejection by
+binding, rollback of already-applied statements, binding count error, 
+precommit callback cancellation, raw input rewind). Existing record
+migration 8/8 passed, older published wheel: 16 passed and 2 optional ABI
+tests explicitly skipped. Source build and real native C/Python bindings,
+not a registry release or claim of arbitrary-size records.
+
+Native Rust atomic batch integration passed 1/1 and no-default-features check passed. Separate prior source-built 10M snapshot abrupt-resume benchmark exact-verified every value (ext4 551.24s, file 1.817 GB). See BENCHMARKS.md.

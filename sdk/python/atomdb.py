@@ -263,6 +263,16 @@ class Database(_Handle):
         finally:self._mutex.release()
     def execute(self,sql,params=(),on_row=None):
         self._sql(sql,params,on_row,self.lib.atomdb_sql)
+    def execute_atomic_batch(self,sql,params=(),on_row=None,*,typed=False):
+        """Embedded-only native atomic batch with typed value bindings.
+
+        Requires the new optional ABI symbol; never emulate a batch with
+        separate transactions. Existing execute()/read-only unchanged.
+        """
+        try:fn=self.lib.atomdb_sql_batch_with_types
+        except AttributeError:raise AtomError("native SDK lacks atomic batch; update native library")
+        fn.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.POINTER(Value),c.c_size_t,c.c_uint64,Callback,c.c_void_p];fn.restype=c.c_int32
+        self._sql(sql,params,on_row,fn,(FULL_MASK if typed else BASE_MASK,),typed=typed)
     def execute_typed(self,sql,params=(),on_row=None):
         """Opt into all native types; no implicit conversion of dates, money, or JSON."""
         try:fn=self.lib.atomdb_sql_with_types

@@ -117,6 +117,12 @@ int32_t atomdb_sql_v2(atomdb_handle handle,const uint8_t *sql_text,size_t sql_le
 int32_t atomdb_sql_with_types(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
  const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,
  atomdb_sql_callback callback,void *user);
+/* Embedded local typed batch in exactly one native transaction.
+ * All statements parsed/bound first; 512 statements, 16 MiB parameter bytes.
+ * Optional new symbol: older SDKs must not emulate atomicity via separate calls. */
+int32_t atomdb_sql_batch_with_types(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,
+ const atomdb_value *params,size_t param_count,uint64_t accepted_type_mask,
+ atomdb_sql_callback callback,void *user);
 /* Single parsed read-only query; rejects writes and scripts before execution.
  * API restriction only; plaintext files themselves do not have owner proof. */
 int32_t atomdb_sql_read_only(atomdb_handle handle,const uint8_t *sql_text,size_t sql_len,

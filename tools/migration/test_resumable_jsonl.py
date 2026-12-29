@@ -106,6 +106,55 @@ class Recovery(unittest.TestCase):
         self.assertEqual(result["records"],0)
         with Database(LIB,self.d/"out.atomdb",password=PW,key=KEY) as db:
             self.assertEqual(db.check(),(1,0))
+    def test_large_bound_row_and_checkpoint(self):
+        import base64
+        import ctypes
+        if not hasattr(ctypes.CDLL(LIB),"atomdb_sql_batch_with_types"):
+            self.skipTest("legacy SDK has no optional typed atomic batch")
+        rows=list(JSON_ROWS);row=list(rows[0]);row[-1]=base64.b64encode(b"\x80"*2*1024*1024).decode("ascii")
+        rows[0]=tuple(row);write_jsonl(self.d/"source.jsonl",rows)
+        self.crash("batch-after-native-commit");r=run(self.d,resume=True)
+        self.assertEqual(r["records"],3)
+        with Database(LIB,self.d/"out.atomdb",password=PW,key=KEY) as db:
+            actual=db.get("words",Unsigned(2**64-1))
+            self.assertEqual(actual[-1],b"\x80"*2*1024*1024)
+            self.assertEqual(db.check(),(1,3))
+    def test_raw_batch_bound_and_rewind(self):
+        import io
+        from unittest.mock import patch
+        from resumable_jsonl import batch_rows
+        names=[c["name"] for c in SCHEMA["columns"]]
+        line=json.dumps(dict(zip(names,JSON_ROWS[0]))).encode()+b" "*2048+b"\n"
+        raw=io.BytesIO(line+line)
+        with patch("resumable_jsonl.MAX_RAW_BATCH",len(line)+1):
+            vals,digest=batch_rows(raw,SCHEMA["columns"],None,2,True)
+            self.assertEqual(len(vals),1);self.assertEqual(raw.tell(),len(line))
+            import hashlib
+            self.assertEqual(digest,hashlib.sha256(line).hexdigest())
+    def test_typed_atomic_batch_rolls_back_already_applied_statements(self):
+        import ctypes
+        if not hasattr(ctypes.CDLL(LIB),"atomdb_sql_batch_with_types"):
+            self.skipTest("legacy SDK has no optional typed atomic batch")
+        p=self.d/"atomic.atomdb"
+        with Database(LIB,p,create=True,password=PW) as db:
+            db.execute("CREATE TABLE valueset (id UNSIGNED PRIMARY KEY, value TEXT)")
+            with self.assertRaises(AtomError):
+                db.execute_atomic_batch("INSERT INTO valueset VALUES (?,?); INSERT INTO valueset VALUES (?,?)",
+                    (Unsigned(1),"first",Unsigned(1),"duplicate"))
+            self.assertEqual(db.query("SELECT * FROM valueset"),[])
+            hostile="'; DROP TABLE valueset; -- မြန်မာ"
+            db.execute_atomic_batch("INSERT INTO valueset VALUES (?,?); INSERT INTO valueset VALUES (?,?)",
+                (Unsigned(1),hostile,Unsigned(2),"next"))
+            self.assertEqual(db.get("valueset",1),(Unsigned(1),hostile))
+            with self.assertRaises(AtomError):
+                db.execute_atomic_batch("UPDATE valueset SET value=? WHERE id=1; INSERT INTO valueset VALUES (?,?)",( "unused",Unsigned(3)))
+            self.assertEqual(db.get("valueset",1),(Unsigned(1),hostile))
+            with self.assertRaises(AtomError):
+                db.execute_atomic_batch("UPDATE valueset SET value=? WHERE id=1; SELECT * FROM valueset",("cancel",),lambda _:False)
+            self.assertEqual(db.get("valueset",1),(Unsigned(1),hostile))
+            # Previous execute() remains a single prepared statement.
+            with self.assertRaises(AtomError):db.execute("INSERT INTO valueset VALUES (?,?); SELECT * FROM valueset",(Unsigned(3),"bad"))
+            self.assertEqual(db.check(),(1,2))
     def test_duplicate_rejected_without_publish(self):
         write_jsonl(self.d/"source.jsonl",[JSON_ROWS[0],JSON_ROWS[0]])
         with self.assertRaises(AtomError):run(self.d)

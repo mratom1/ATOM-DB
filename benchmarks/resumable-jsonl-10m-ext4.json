@@ -1,0 +1,22 @@
+{
+  "system": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.16",
+  "records": 10000000,
+  "source_bytes": 706688850,
+  "abrupt_exit_code": 77,
+  "interrupted_after_native_committed_batches": 9765,
+  "generate_seconds": 37.222481817000016,
+  "before_resume_seconds": 192.23479198500013,
+  "resume_verify_publish_seconds": 359.00182138399987,
+  "total_import_seconds": 551.236613369,
+  "parent_peak_rss_kib": 80536,
+  "child_peak_rss_kib": 81428,
+  "source_sha256": "3533015f94f8e6a2b502406d47dd6f7d3ff00bc9c3fce6257f425608429a5e56",
+  "output_digest": "d88beac507a41224fe85d1b32008c5e2f1e17402036d2f70a3b3374a709eb216",
+  "checkpoint_sequence": 19534,
+  "bytes": 1817494848,
+  "storage": "virtual ext4 /dev/vdb",
+  "native_source": "source-built pre-typed-batch 0.4.0 engine",
+  "native_sha256": "cb0e79d2aef7fb4678d1061997ef01acbd9360ac36eb00b83f3cb0f50204a772",
+  "scope": "synthetic ordered UTF-8 variable-length JSONL, encrypted native SQL rows and HMAC checkpoint; abrupt child process exit 77 at native batch 9765; concurrent Rust compile/test activity on shared VM; no cold-cache control; not a general mutable SQL, remote migration or actual power-loss benchmark"
+}
