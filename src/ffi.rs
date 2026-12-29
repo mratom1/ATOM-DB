@@ -174,6 +174,109 @@ unsafe fn read_utf8<'a>(p:*const u8,n:usize,max:usize)->FResult<&'a str>{
 
 #[unsafe(no_mangle)]
 pub extern "C" fn atomdb_abi_version()->u32{ABI_VERSION}
+/// Embedded owner KEM capability: bit 0 detached DEK envelope, bit 1
+/// mandatory ATOMENC3. Default non-PQ builds fail closed on these APIs.
+#[unsafe(no_mangle)]
+pub extern "C" fn atomdb_pq_owner_capability()->u32{if cfg!(feature="pq-identity"){3}else{0}}
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_pq_owner_keypair(public_out:*mut u8,public_len:usize,private_out:*mut u8,private_len:usize)->i32{
+    boundary(||{
+        #[cfg(not(feature="pq-identity"))] {Err(failure(INVALID,"PQ owner capability unavailable"))}
+        #[cfg(feature="pq-identity")] {
+            use crate::pq_dek_envelope::{OwnerKemKey,PUBLIC_KEY_BYTES,PRIVATE_KEY_BYTES};
+            if public_out.is_null()||private_out.is_null()||public_len!=PUBLIC_KEY_BYTES||private_len!=PRIVATE_KEY_BYTES{
+                return Err(failure(INVALID,"invalid PQ key output lengths"));
+            }
+            let a=public_out as usize;let b=private_out as usize;
+            let a_end=a.checked_add(public_len).ok_or_else(||failure(INVALID,"PQ output range overflow"))?;
+            let b_end=b.checked_add(private_len).ok_or_else(||failure(INVALID,"PQ output range overflow"))?;
+            if a<b_end&&b<a_end{return Err(failure(INVALID,"overlapping PQ key outputs"));}
+            let owner=OwnerKemKey::generate()?;let secret=owner.backup_private_key()?;
+            if secret.len()!=private_len{return Err(failure(INVALID,"PQ private output length mismatch"));}
+            unsafe{ptr::copy_nonoverlapping(owner.public_key().as_ptr(),public_out,public_len);
+                ptr::copy_nonoverlapping(secret.as_ptr(),private_out,private_len);}
+            Ok(())
+        }
+    })
+}
+/// New no-clobber mandatory PQ-only native file. relational=1 or raw=0.
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_pq_only_create(path:*const u8,path_len:usize,relational:u32,page_size:u32,
+    public_key:*const u8,public_len:usize,out:*mut u64)->i32{
+    boundary(||{
+        if out.is_null(){return Err(failure(INVALID,"null handle output"));}
+        unsafe{out.write(0);}
+        #[cfg(not(feature="pq-identity"))] {Err(failure(INVALID,"PQ owner capability unavailable"))}
+        #[cfg(feature="pq-identity")] {
+            let p=unsafe{read_utf8(path,path_len,MAX_PATH)?};
+            if p.is_empty()||p.contains('\0')||relational>1{return Err(failure(INVALID,"invalid PQ create arguments"));}
+            let public=unsafe{read_bytes(public_key,public_len,crate::pq_dek_envelope::PUBLIC_KEY_BYTES)?};
+            let ps=if page_size==0{4096}else{page_size};
+            let db=if relational==1{Database::Rel(RelDb::create_pq_only(p,ps,public)?)}else{Database::Raw(Db::create_pq_only(p,ps,public)?)};
+            unsafe{out.write(register(db)?);}Ok(())
+        }
+    })
+}
+/// Open a mandatory PQ-only file with an explicit private owner credential
+/// and independently retained exact anchor. Never falls back to a password.
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_pq_only_open_anchored(path:*const u8,path_len:usize,relational:u32,
+    public_key:*const u8,public_len:usize,private_key:*const u8,private_len:usize,
+    anchor:*const u8,anchor_len:usize,out:*mut u64)->i32{
+    boundary(||{
+        if out.is_null(){return Err(failure(INVALID,"null handle output"));}
+        unsafe{out.write(0);}
+        #[cfg(not(feature="pq-identity"))] {Err(failure(INVALID,"PQ owner capability unavailable"))}
+        #[cfg(feature="pq-identity")] {
+            let p=unsafe{read_utf8(path,path_len,MAX_PATH)?};
+            if p.is_empty()||p.contains('\0')||relational>1{return Err(failure(INVALID,"invalid PQ open arguments"));}
+            let public=unsafe{read_bytes(public_key,public_len,crate::pq_dek_envelope::PUBLIC_KEY_BYTES)?};
+            let private=unsafe{read_bytes(private_key,private_len,crate::pq_dek_envelope::PRIVATE_KEY_BYTES)?};
+            let anchor=crate::rollback_anchor::RollbackAnchor::from_bytes(unsafe{read_bytes(anchor,anchor_len,crate::rollback_anchor::ANCHOR_BYTES)?})?;
+            let owner=crate::pq_dek_envelope::OwnerKemKey::from_raw(private,public)?;
+            let db=if relational==1{Database::Rel(RelDb::open_pq_only_anchored(p,&owner,&anchor)?)}else{Database::Raw(Db::open_pq_only_anchored(p,&owner,&anchor)?)};
+            unsafe{out.write(register(db)?);}Ok(())
+        }
+    })
+}
+/// Exact externally retainable encrypted committed anchor (112 bytes).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_capture_rollback_anchor(handle:u64,out:*mut u8,out_len:usize)->i32{
+    boundary(||{
+        if out.is_null()||out_len!=crate::rollback_anchor::ANCHOR_BYTES{return Err(failure(INVALID,"invalid anchor output size"));}
+        with_db(handle,|db|{
+            let anchor=match db{
+                Database::Raw(d)=>d.capture_rollback_anchor()?,
+                Database::Rel(d)=>d.capture_rollback_anchor()?,
+                _=>return Err(failure(INVALID,"ordinary local raw/relational encrypted handle required")),
+            };
+            let bytes=anchor.to_bytes();unsafe{ptr::copy_nonoverlapping(bytes.as_ptr(),out,out_len);}Ok(())
+        })
+    })
+}
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_pq_only_rotate(handle:u64,public_key:*const u8,public_len:usize,generation:*mut u64)->i32{
+    boundary(||{
+        if generation.is_null(){return Err(failure(INVALID,"null generation output"));}
+        unsafe{generation.write(0);}
+        #[cfg(not(feature="pq-identity"))] {Err(failure(INVALID,"PQ owner capability unavailable"))}
+        #[cfg(feature="pq-identity")] {
+            let public=unsafe{read_bytes(public_key,public_len,crate::pq_dek_envelope::PUBLIC_KEY_BYTES)?};
+            with_db(handle,|db|{
+                let status=match db{
+                    Database::Raw(d)=>d.rotate_pq_owner(public)?,
+                    Database::Rel(d)=>d.rotate_pq_owner(public)?,
+                    _=>return Err(failure(INVALID,"ordinary PQ-only local handle required")),
+                };
+                unsafe{generation.write(status.generation);}Ok(())
+            })
+        }
+    })
+}
 /// Required length including terminating NUL. If capacity is insufficient,
 /// the copied text is truncated and NUL terminated. Null/0 queries length.
 #[unsafe(no_mangle)]

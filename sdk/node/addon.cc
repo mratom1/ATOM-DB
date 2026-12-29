@@ -61,6 +61,40 @@ static napi_value check_db(napi_env e,napi_callback_info info){try{
     size_t n=1;napi_value a[1];ok(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));if(n!=1)throw std::runtime_error("check(handle)");
     Db*d=db(e,a[0]);Guard g(d);uint64_t t=0,r=0;native_ok(atomdb_check(d->h,&t,&r));napi_value out;ok(napi_create_object(e,&out));prop(e,out,"tables",u64(e,t));prop(e,out,"records",u64(e,r));return out;
 }catch(const std::exception&ex){return error(e,ex);}}
+static napi_value generation_db(napi_env e,napi_callback_info info){try{
+    size_t n=1;napi_value a[1];ok(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));if(n!=1)throw std::runtime_error("generation(handle)");
+    Db*d=db(e,a[0]);Guard g(d);uint64_t value=0;native_ok(atomdb_relational_generation(d->h,&value));return u64(e,value);
+}catch(const std::exception&ex){return error(e,ex);}}
+static napi_value pq_capability(napi_env e,napi_callback_info){try{napi_value out;ok(napi_create_uint32(e,atomdb_pq_owner_capability(),&out));return out;}catch(const std::exception&ex){return error(e,ex);}}
+static napi_value pq_generate(napi_env e,napi_callback_info){try{
+    if(!(atomdb_pq_owner_capability()&2))throw std::runtime_error("mandatory PQ owner capability unavailable");
+    napi_value out,pub,priv;void *p=nullptr,*k=nullptr;ok(napi_create_object(e,&out));
+    ok(napi_create_buffer(e,ATOMDB_PQ_PUBLIC_KEY_BYTES,&p,&pub));ok(napi_create_buffer(e,ATOMDB_PQ_PRIVATE_KEY_BYTES,&k,&priv));
+    const int32_t status=atomdb_pq_owner_keypair(static_cast<uint8_t*>(p),ATOMDB_PQ_PUBLIC_KEY_BYTES,static_cast<uint8_t*>(k),ATOMDB_PQ_PRIVATE_KEY_BYTES);
+    if(status!=ATOMDB_OK){volatile uint8_t *bytes=static_cast<uint8_t*>(k);for(size_t i=0;i<ATOMDB_PQ_PRIVATE_KEY_BYTES;i++)bytes[i]=0;native_ok(status);}
+    prop(e,out,"publicKey",pub);prop(e,out,"privateKey",priv);return out;
+}catch(const std::exception&ex){return error(e,ex);}}
+static napi_value pq_open(napi_env e,napi_callback_info info){try{
+    size_t n=5;napi_value a[5];ok(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));if(n!=5)throw std::runtime_error("pqOpen(path,create,public,private,anchor)");
+    auto p=text(e,a[0],32768),pub=bytes(e,a[2],ATOMDB_PQ_PUBLIC_KEY_BYTES),anchor=bytes(e,a[4],ATOMDB_ROLLBACK_ANCHOR_BYTES);
+    Secret key{bytes(e,a[3],ATOMDB_PQ_PRIVATE_KEY_BYTES)};bool create=false;ok(napi_get_value_bool(e,a[1],&create));
+    if(!(atomdb_pq_owner_capability()&2))throw std::runtime_error("mandatory PQ owner capability unavailable");
+    std::unique_ptr<Db>d(new Db);
+    native_ok(create?atomdb_pq_only_create(p.data(),p.size(),1,0,pub.data(),pub.size(),&d->h):
+        atomdb_pq_only_open_anchored(p.data(),p.size(),1,pub.data(),pub.size(),key.v.data(),key.v.size(),anchor.data(),anchor.size(),&d->h));
+    napi_value out;ok(napi_create_external(e,d.get(),finalize,nullptr,&out));d.release();return out;
+}catch(const std::exception&ex){return error(e,ex);}}
+static napi_value pq_anchor(napi_env e,napi_callback_info info){try{
+    size_t n=1;napi_value a[1];ok(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));if(n!=1)throw std::runtime_error("anchor(handle)");
+    Db*d=db(e,a[0]);Guard g(d);uint8_t bytes[ATOMDB_ROLLBACK_ANCHOR_BYTES];
+    native_ok(atomdb_capture_rollback_anchor(d->h,bytes,sizeof bytes));napi_value out;void* copy=nullptr;
+    ok(napi_create_buffer_copy(e,sizeof bytes,bytes,&copy,&out));return out;
+}catch(const std::exception&ex){return error(e,ex);}}
+static napi_value pq_rotate(napi_env e,napi_callback_info info){try{
+    size_t n=2;napi_value a[2];ok(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));if(n!=2)throw std::runtime_error("pqRotate(handle,public)");
+    Db*d=db(e,a[0]);Guard g(d);auto p=bytes(e,a[1],ATOMDB_PQ_PUBLIC_KEY_BYTES);uint64_t gen=0;
+    native_ok(atomdb_pq_only_rotate(d->h,p.data(),p.size(),&gen));return u64(e,gen);
+}catch(const std::exception&ex){return error(e,ex);}}
 struct Visit{napi_env env;napi_value cb;bool failed=false;};
 struct Scope{napi_env e;napi_handle_scope s;explicit Scope(napi_env env):e(env){ok(napi_open_handle_scope(e,&s));}~Scope(){napi_close_handle_scope(e,s);}};
 static int32_t callback(void* context,const atomdb_event*ev){
@@ -92,7 +126,8 @@ static int32_t callback(void* context,const atomdb_event*ev){
     }catch(const std::exception&ex){v->failed=true;error(e,ex);return 1;}
 }
 static napi_value execute_db(napi_env e,napi_callback_info info){try{
-    size_t n=7;napi_value a[7];ok(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));if(n!=7)throw std::runtime_error("execute(handle, sql, params, callback, readonly, rows, bytes)");
+    size_t n=8;napi_value a[8];ok(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));if(n!=7&&n!=8)throw std::runtime_error("execute(handle, sql, params, callback, readonly, rows, bytes, [atomicBatch])");
+    bool atomic=false;if(n==8)ok(napi_get_value_bool(e,a[7],&atomic));
     Db*d=db(e,a[0]);Guard g(d);auto sql=text(e,a[1],1024*1024);bool array=false;ok(napi_is_array(e,a[2],&array));if(!array)throw std::runtime_error("params must be array");
     uint32_t count;ok(napi_get_array_length(e,a[2],&count));if(count>100000)throw std::runtime_error("too many params");
     std::vector<atomdb_value> values(count);std::vector<std::vector<uint8_t>> owned(count);size_t total=0;
@@ -118,7 +153,8 @@ static napi_value execute_db(napi_env e,napi_callback_info info){try{
     }
     bool readonly=false;ok(napi_get_value_bool(e,a[4],&readonly));uint32_t rows,maxbytes;ok(napi_get_value_uint32(e,a[5],&rows));ok(napi_get_value_uint32(e,a[6],&maxbytes));napi_valuetype cbtype;ok(napi_typeof(e,a[3],&cbtype));Visit v{e,a[3],false};if(cbtype!=napi_function&&cbtype!=napi_null&&cbtype!=napi_undefined)throw std::runtime_error("callback must be function or null");
     atomdb_sql_callback cb=cbtype==napi_function?callback:nullptr;
-    int32_t status=d->remote?(readonly?atomdb_remote_query(d->h,sql.data(),sql.size(),values.data(),values.size(),ATOMDB_BASE_TYPES,rows,maxbytes,cb,&v):atomdb_remote_sql(d->h,sql.data(),sql.size(),values.data(),values.size(),ATOMDB_BASE_TYPES,rows,maxbytes,cb,&v)):readonly?atomdb_sql_read_only(d->h,sql.data(),sql.size(),values.data(),values.size(),ATOMDB_BASE_TYPES,cb,&v):atomdb_sql(d->h,sql.data(),sql.size(),values.data(),values.size(),cb,&v);
+    if(atomic&&(d->remote||readonly))throw std::runtime_error("typed atomic batch requires embedded writable owner handle");
+    int32_t status=atomic?atomdb_sql_batch_with_types(d->h,sql.data(),sql.size(),values.data(),values.size(),ATOMDB_BASE_TYPES,cb,&v):d->remote?(readonly?atomdb_remote_query(d->h,sql.data(),sql.size(),values.data(),values.size(),ATOMDB_BASE_TYPES,rows,maxbytes,cb,&v):atomdb_remote_sql(d->h,sql.data(),sql.size(),values.data(),values.size(),ATOMDB_BASE_TYPES,rows,maxbytes,cb,&v)):readonly?atomdb_sql_read_only(d->h,sql.data(),sql.size(),values.data(),values.size(),ATOMDB_BASE_TYPES,cb,&v):atomdb_sql(d->h,sql.data(),sql.size(),values.data(),values.size(),cb,&v);
     if(v.failed){bool pending=false;ok(napi_is_exception_pending(e,&pending));if(pending){
         if(d->remote&&status!=ATOMDB_OK){napi_value previous;ok(napi_get_and_clear_last_exception(e,&previous));native_ok(status);}
         return nullptr;
@@ -126,7 +162,7 @@ static napi_value execute_db(napi_env e,napi_callback_info info){try{
     native_ok(status);return undef(e);
 }catch(const std::exception&ex){return error(e,ex);}}
 NAPI_MODULE_INIT(){
-    napi_property_descriptor p[]={{"open",nullptr,open_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"remoteOpen",nullptr,remote_open,nullptr,nullptr,nullptr,napi_default,nullptr},{"close",nullptr,close_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"check",nullptr,check_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"execute",nullptr,execute_db,nullptr,nullptr,nullptr,napi_default,nullptr}};
-    if(napi_define_properties(env,exports,5,p)!=napi_ok)return nullptr;
+    napi_property_descriptor p[]={{"open",nullptr,open_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"remoteOpen",nullptr,remote_open,nullptr,nullptr,nullptr,napi_default,nullptr},{"close",nullptr,close_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"check",nullptr,check_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"execute",nullptr,execute_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"generation",nullptr,generation_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqCapability",nullptr,pq_capability,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqGenerate",nullptr,pq_generate,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqOpen",nullptr,pq_open,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqAnchor",nullptr,pq_anchor,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqRotate",nullptr,pq_rotate,nullptr,nullptr,nullptr,napi_default,nullptr}};
+    if(napi_define_properties(env,exports,sizeof p/sizeof p[0],p)!=napi_ok)return nullptr;
     return exports;
 }

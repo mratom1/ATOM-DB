@@ -1,14 +1,15 @@
-//! Optional generation-aware reuse for exclusive packed/compressed raw handles.
-//! No on-disk format change. Two authenticated/validated roots are protected.
-//! This does not support shared snapshot or journal/PITR/distributed formats.
-use std::{collections::BTreeSet,io::SeekFrom};
+//! Optional generation-aware reuse for ordinary raw and relational handles.
+//! No on-disk format change. Both durable roots and registered shared
+//! relational snapshot roots are protected. Journal/PITR/distributed and
+//! managed key-rotation handles are excluded.
+use std::{collections::{BTreeMap,BTreeSet},io::SeekFrom,sync::{Arc,Mutex}};
 use crate::{Db,Error,Meta,Page,Result,Value,HEADER_SLOT,MAX_DEPTH,
     COMPACT_RAW_VERSION,COMPRESSED_RAW_VERSION,REL_VERSION,decode_header};
 use crate::relational::{self,IndexInfo};
 
 #[derive(Clone,Copy,Debug)]
 pub struct ReusePolicy {
-    /// Combined memory budget for the two temporary reachability bitmaps.
+    /// Combined memory budget for the temporary reachability bitmaps and optional cached pin union.
     pub bitmap_bytes:usize,
     /// Maximum reusable page IDs retained in the ordered in-memory pool.
     pub free_page_limit:usize,
@@ -39,6 +40,45 @@ pub struct ReuseStats{
     /// Reclamation scan was skipped because the full bitmap exceeds its budget.
     pub bitmap_limited:bool,
 }
+/// Shared relational snapshots register the exact captured Meta while the
+/// owner lock is held. Clones share one lease; dropping the last clone only
+/// takes this registry lock (never the database owner lock).
+const MAX_MARKED_SNAPSHOT_GENERATIONS:usize=64;
+#[derive(Default)]
+struct PinsInner{generations:BTreeMap<u64,(Meta,usize)>,release_revision:u64,invalid:bool}
+#[derive(Default)]
+pub(crate) struct SnapshotPins{inner:Mutex<PinsInner>}
+pub(crate) struct SnapshotPin{pins:Arc<SnapshotPins>,generation:u64}
+impl SnapshotPins{
+    pub(crate) fn pin(self:&Arc<Self>,m:Meta)->Result<Arc<SnapshotPin>>{
+        let mut inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
+        if inner.invalid{return Err(Error::Corrupt("snapshot pin registry invalid"));}
+        let entry=inner.generations.entry(m.generation).or_insert((m,0));
+        if entry.0!=m{return Err(Error::Corrupt("shared pinned generation differs"));}
+        entry.1=entry.1.checked_add(1).ok_or(Error::Invalid("snapshot lease count overflow"))?;
+        Ok(Arc::new(SnapshotPin{pins:self.clone(),generation:m.generation}))
+    }
+    fn capture(&self)->Result<(Option<Vec<Meta>>,u64)>{
+        let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;
+        if inner.invalid{return Err(Error::Corrupt("snapshot pin registry invalid"));}
+        // Never allocate a bitmap for every pinned generation. Excessive
+        // active roots conservatively disable a new free-list census.
+        let roots=if inner.generations.len()>MAX_MARKED_SNAPSHOT_GENERATIONS{None}
+            else{Some(inner.generations.values().map(|(m,_)|*m).collect())};
+        Ok((roots,inner.release_revision))
+    }
+    fn revision(&self)->Result<u64>{let inner=self.inner.lock().map_err(|_|Error::Poisoned)?;if inner.invalid{return Err(Error::Corrupt("snapshot pin registry invalid"));}Ok(inner.release_revision)}
+    pub(crate) fn count(&self)->Result<usize>{Ok(self.inner.lock().map_err(|_|Error::Poisoned)?.generations.len())}
+}
+impl Drop for SnapshotPin{
+    fn drop(&mut self){
+        let Ok(mut inner)=self.pins.inner.lock()else{return;};
+        let Some(entry)=inner.generations.get_mut(&self.generation)else{inner.invalid=true;return;};
+        if entry.1==0{inner.invalid=true;return;}
+        if entry.1==1{inner.generations.remove(&self.generation);inner.release_revision=inner.release_revision.saturating_add(1);}
+        else{entry.1-=1;}
+    }
+}
 pub(crate) struct ReusePool{
     policy:ReusePolicy,
     relational:bool,
@@ -46,9 +86,13 @@ pub(crate) struct ReusePool{
     quarantine:BTreeSet<u64>,
     next_refresh:u64,
     stats:ReuseStats,
+    pins:Option<Arc<SnapshotPins>>,
+    last_release:u64,
+    cached_pin_roots:Vec<Meta>,
+    cached_pin_bits:Vec<u8>,
 }
 impl ReusePool{
-    fn new(policy:ReusePolicy,relational:bool)->Self{Self{policy,relational,free:BTreeSet::new(),quarantine:BTreeSet::new(),next_refresh:0,stats:ReuseStats::default()}}
+    fn new(policy:ReusePolicy,relational:bool)->Self{Self{policy,relational,free:BTreeSet::new(),quarantine:BTreeSet::new(),next_refresh:0,stats:ReuseStats::default(),pins:None,last_release:0,cached_pin_roots:Vec::new(),cached_pin_bits:Vec::new()}}
     pub(crate) fn stats(&self)->ReuseStats{ReuseStats{available:self.free.len() as u64,..self.stats}}
     pub(crate) fn has_after(&self,minimum:u64)->bool{
         minimum.checked_add(1).is_some_and(|from|self.free.range(from..).next().is_some())
@@ -81,15 +125,49 @@ impl ReusePool{
         self.stats.refreshes=self.stats.refreshes.saturating_add(1);
         self.next_refresh=db.m.pages.saturating_add(self.policy.refresh_growth_pages.max(db.m.pages/20));
         self.stats.bitmap_limited=false;
+        let pinned=if let Some(pins)=&self.pins{
+            let (roots,revision)=pins.capture()?;self.last_release=revision;
+            let Some(roots)=roots else{
+                self.cached_pin_roots.clear();self.cached_pin_bits=Vec::new();
+                self.stats.bitmap_limited=true;return Ok(());
+            };roots
+        }else{Vec::new()};
+        let bitmap_count=if pinned.is_empty(){2}else{3};
         let n=db.m.pages.checked_div(8).and_then(|x|x.checked_add(1))
             .and_then(|x|usize::try_from(x).ok());
-        let Some(n)=n.filter(|n|n.checked_mul(2).is_some_and(|b|b<=self.policy.bitmap_bytes)) else {
-            self.stats.bitmap_limited=true;return Ok(())
+        let Some(n)=n.filter(|n|n.checked_mul(bitmap_count).is_some_and(|b|b<=self.policy.bitmap_bytes)) else {
+            self.cached_pin_roots.clear();self.cached_pin_bits=Vec::new();
+            self.stats.bitmap_limited=true;return Ok(());
         };
         let headers=read_two_headers(db)?;
         let mut a=vec![0u8;n];let mut b=vec![0u8;n];
         mark_generation(db,headers[0],&mut a)?;
         mark_generation(db,headers[1],&mut b)?;
+        if pinned.is_empty(){
+            self.cached_pin_roots.clear();self.cached_pin_bits=Vec::new();
+        }else{
+            // Once a root is pinned, its reachable frames are immutable until
+            // the final lease drops. Cache exactly that union across census
+            // scans while the root set is identical. New high-water frames
+            // cannot be reachable from the older immutable roots.
+            for (x,y) in a.iter_mut().zip(&b){*x|=*y;}
+            if pinned==self.cached_pin_roots&&self.cached_pin_bits.len()<=n{
+                self.cached_pin_bits.resize(n,0);
+            }else{
+                self.cached_pin_roots.clear();self.cached_pin_bits=vec![0u8;n];
+                for m in &pinned{
+                    if m.version!=db.m.version||m.ps!=db.m.ps||m.generation>db.m.generation||m.pages>db.m.pages{
+                        return Err(Error::Corrupt("pinned snapshot outside committed history"));
+                    }
+                    b.fill(0);mark_generation(db,*m,&mut b)?;
+                    for (x,y) in self.cached_pin_bits.iter_mut().zip(&b){*x|=*y;}
+                }
+                self.cached_pin_roots=pinned;
+            }
+            for (x,y) in a.iter_mut().zip(&self.cached_pin_bits){*x|=*y;}
+            // a now contains both durable headers and the exact pin union.
+            b.fill(0);
+        }
         for id in 1..=db.m.pages{
             let (i,mask)=bit(id)?;
             if (a[i]|b[i])&mask==0&&!self.quarantine.contains(&id){
@@ -252,17 +330,24 @@ impl Db{
         self.cache.clear();self.reuse=Some(pool);Ok(())
     }
     pub(crate) fn configure_relational_reuse(&mut self,policy:ReusePolicy)->Result<()>{
+        self.configure_relational_reuse_pinned(policy,None)
+    }
+    pub(crate) fn configure_relational_reuse_pinned(&mut self,policy:ReusePolicy,pins:Option<Arc<SnapshotPins>>)->Result<()>{
         self.usable()?;
         if self.m.version!=REL_VERSION||self.header_degraded{return Err(Error::Invalid("relational reuse requires ordinary healthy exclusive database"));}
         #[cfg(unix)]
         if self.pitr.is_some(){return Err(Error::Invalid("reuse cannot coexist with PITR"));}
-        let mut pool=ReusePool::new(policy.validate()?,true);
+        let mut pool=ReusePool::new(policy.validate()?,true);pool.pins=pins;
         if let Err(e)=pool.refresh(self){self.reuse=None;self.poisoned=true;return Err(e);}
         self.cache.clear();self.reuse=Some(pool);Ok(())
     }
     pub(crate) fn maybe_refresh_packed_reuse(&mut self)->Result<()>{
         if let Some(mut pool)=self.reuse.take(){
-            if self.m.pages>=pool.next_refresh{
+            let released=if let Some(pins)=&pool.pins{
+                match pins.revision(){Ok(r)=>r!=pool.last_release,Err(e)=>{self.poisoned=true;return Err(e);}}
+            }else{false};
+            if self.m.pages>=pool.next_refresh||
+                (released&&(pool.free.len()<pool.policy.free_page_limit/8||pool.stats.bitmap_limited)){
                 if let Err(e)=pool.refresh(self){self.poisoned=true;return Err(e);}
             }
             // Legacy raw reuse keeps its original conservative invalidation.

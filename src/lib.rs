@@ -624,12 +624,44 @@ impl Db {
     /// change or data page rewrite. Failure after mutation poisons handle.
     pub fn rotate_credentials(&mut self,password:&[u8],key:Option<&[u8;32]>)->Result<rotation::CredentialStatus>{
         self.usable()?;
+        if self.file.pq_only(){return Err(Error::Invalid("password rotation cannot downgrade ATOMENC3"));}
         if self.header_degraded{return Err(Error::Corrupt("credential rotation requires healthy headers"));}
         if self.file.credential_status().is_none(){return Err(Error::Invalid("ATOMENC2 rotatable envelope required"));}
         if password.is_empty()||password.len()>1024{return Err(Error::Invalid("password length must be 1..1024 bytes"));}
         self.poisoned=true;
         let status=self.file.rotate_credentials(password,key)?;
         self.poisoned=false;Ok(status)
+    }
+    #[cfg(feature="pq-identity")]
+    pub fn create_pq_only(path:impl AsRef<Path>,page_size:u32,recipient:&[u8])->Result<Self>{
+        Self::create_pq_only_mode(path,page_size,VERSION,recipient)
+    }
+    #[cfg(feature="pq-identity")]
+    fn create_pq_only_mode(path:impl AsRef<Path>,page_size:u32,mode:u32,recipient:&[u8])->Result<Self>{
+        if !valid_page_size(page_size)||recipient.len()!=pq_dek_envelope::PUBLIC_KEY_BYTES{return Err(Error::Invalid("invalid PQ-only create configuration"));}
+        journal::ensure_no_pending(path.as_ref())?;journal::ensure_no_association(path.as_ref())?;
+        let file=Backing::create_pq_only(path.as_ref(),mode,page_size,recipient)?;
+        Self::create_on(file,page_size,mode)
+    }
+    #[cfg(feature="pq-identity")]
+    pub fn open_pq_only_anchored(path:impl AsRef<Path>,owner:&dyn pq_dek_envelope::OwnerDecapsulator,anchor:&rollback_anchor::RollbackAnchor)->Result<Self>{
+        let mut db=Self::open_pq_only_mode(path,VERSION,owner)?;
+        db.verify_rollback_anchor(anchor)?;Ok(db)
+    }
+    #[cfg(feature="pq-identity")]
+    fn open_pq_only_mode(path:impl AsRef<Path>,mode:u32,owner:&dyn pq_dek_envelope::OwnerDecapsulator)->Result<Self>{
+        let path=path.as_ref();let backing=Backing::open_pq_only(path,mode,owner)?;
+        journal::ensure_no_pending(path)?;journal::ensure_no_association(path)?;
+        Self::open_on(backing,mode)
+    }
+    /// Owner credential rewrap only, preserving mandatory PQ mode and DEK.
+    /// Preserve trusted anchor externally and refresh after successful rotation;
+    /// old DEK compromise requires actual fresh-DEK re-encryption.
+    #[cfg(feature="pq-identity")]
+    pub fn rotate_pq_owner(&mut self,recipient:&[u8])->Result<rotation::CredentialStatus>{
+        self.usable()?;
+        if !self.file.pq_only()||self.header_degraded||recipient.len()!=pq_dek_envelope::PUBLIC_KEY_BYTES{return Err(Error::Invalid("healthy PQ-only handle and recipient required"));}
+        self.poisoned=true;let status=self.file.rotate_pq_only(recipient)?;self.poisoned=false;Ok(status)
     }
     fn create_encrypted_mode(path:impl AsRef<Path>,page_size:u32,version:u32,password:&[u8],key_file:Option<&[u8;32]>) ->Result<Self>{
         if !valid_page_size(page_size)||password.is_empty()||password.len()>1024{return Err(Error::Invalid("invalid page size or password length"));}
@@ -711,13 +743,13 @@ impl Db {
     /// Open an ordinary raw ATOMENC2 DB via owner recovery, requiring an
     /// independently retained exact ciphertext anchor. No password fallback.
     #[cfg(feature="pq-identity")]
-    pub fn open_pq_owner_anchored(path:impl AsRef<Path>,envelope:&[u8],owner:&pq_dek_envelope::OwnerKemKey,
+    pub fn open_pq_owner_anchored(path:impl AsRef<Path>,envelope:&[u8],owner:&dyn pq_dek_envelope::OwnerDecapsulator,
         anchor:&rollback_anchor::RollbackAnchor)->Result<Self>{
         let mut db=Self::open_pq_owner_mode(path,VERSION,envelope,owner)?;
         db.verify_rollback_anchor(anchor)?;Ok(db)
     }
     #[cfg(feature="pq-identity")]
-    fn open_pq_owner_mode(path:impl AsRef<Path>,version:u32,envelope:&[u8],owner:&pq_dek_envelope::OwnerKemKey)->Result<Self>{
+    fn open_pq_owner_mode(path:impl AsRef<Path>,version:u32,envelope:&[u8],owner:&dyn pq_dek_envelope::OwnerDecapsulator)->Result<Self>{
         let path=path.as_ref();
         let backing=Backing::open_pq_owner(path,version,envelope,owner)?;
         journal::ensure_no_pending(path)?;journal::ensure_no_association(path)?;
@@ -2065,6 +2097,8 @@ pub mod pitr;
 mod rotatable_envelope;
 #[cfg(feature="pq-identity")]
 pub mod pq_dek_envelope;
+#[cfg(feature="pq-identity")]
+mod pq_only_envelope;
 pub mod process_hardening;
 pub mod rotation;
 #[cfg(feature="server")]

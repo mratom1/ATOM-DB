@@ -1,0 +1,114 @@
+   Compiling atomdb v0.4.0 (<source-checkout>)
+warning: function `crc_table` is never used
+  --> src/lib.rs:84:10
+   |
+84 | const fn crc_table() -> [u32; 256] {
+   |          ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `CRC_TABLE` is never used
+   --> src/lib.rs:103:7
+    |
+103 | const CRC_TABLE: [u32; 256] = crc_table();
+    |       ^^^^^^^^^
+
+warning: function `slicing_tables` is never used
+   --> src/lib.rs:104:10
+    |
+104 | const fn slicing_tables() -> [[u32; 256]; 8] {
+    |          ^^^^^^^^^^^^^^
+
+warning: constant `CRC_SLICES` is never used
+   --> src/lib.rs:119:7
+    |
+119 | const CRC_SLICES: [[u32; 256]; 8] = slicing_tables();
+    |       ^^^^^^^^^^
+
+warning: function `crc_update_portable` is never used
+   --> src/lib.rs:121:4
+    |
+121 | fn crc_update_portable(mut c: u32, d: &[u8]) -> u32 {
+    |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `encode_page` is never used
+   --> src/lib.rs:366:4
+    |
+366 | fn encode_page(p:&Page,ps:usize)->Result<Vec<u8>>{encode_page_for_mode(p,ps,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `decode_page` is never used
+   --> src/lib.rs:431:4
+    |
+431 | fn decode_page(b: &[u8], id: u64) -> Result<Page> {decode_page_for_mode(b,id,VERSION)}
+    |    ^^^^^^^^^^^
+
+warning: function `posting_for` is never used
+    --> src/relational.rs:2741:4
+     |
+2741 | fn posting_for(db:&mut Db,m:Meta,i:&IndexInfo,key:u64)->Result<Option<Posting>>{
+     |    ^^^^^^^^^^^
+
+warning: function `decode` is never used
+  --> src/relational_packed_row.rs:73:15
+   |
+73 | pub(super) fn decode(schema:&Schema,id:u64,b:&[u8])->Result<Row>{decode_selection(schema,id,b,None)}
+   |               ^^^^^^
+
+warning: `atomdb` (lib) generated 9 warnings
+    Finished `release` profile [optimized] target(s) in 46.29s
+     Running tests/relational_reuse.rs (target/release/deps/relational_reuse-a063dd77d579dfaf)
+
+running 7 tests
+test crash_after_durable_header_with_actual_reuse_preserves_new_and_old_generations ... 
+running 1 test
+ok
+test crash_before_header_with_actual_reuse_keeps_previous_rows ... 
+running 1 test
+ok
+test journaled_and_rotatable_owning_modes_reject_reuse ... ok
+test multi_leaf_posting_tree_fences_survive_root_reuse ... ok
+test opt_in_reuse_exact_mixed_indexes_savepoint_rollback_and_reopen ... ok
+test rel_reuse_preserves_warm_read_cache_and_never_serves_stale_reused_frame ... ok
+test reused_relational_child_abort ... ignored, intentional abort child
+
+test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.22s
+
+     Running tests/shared_snapshot_reuse.rs (target/release/deps/shared_snapshot_reuse-d95bc9dc725a715e)
+
+running 4 tests
+test journaled_and_rotatable_shared_reuse_rejected ... ok
+test process_abort_with_pinned_snapshot_preserves_both_durable_headers ... 
+running 1 test
+
+running 1 test
+ok
+test shared_pinned_roots_survive_reused_frames_and_reopen ... ok
+test shared_reuse_crash_child ... ignored, intentional shared reuse abort child
+
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.85s
+
+     Running tests/snapshot.rs (target/release/deps/snapshot-8c4de23621806a14)
+
+running 7 tests
+test large_values_bounded_scan_progress_and_cancel_u64_end ... ok
+test multiple_reader_and_writer_threads_serializable_updates_rollback_and_reentry ... ok
+test old_encrypted_snapshot_streams_between_committed_writes ... ok
+test optimistic_raw_conflict_prevents_lost_updates_and_cross_snapshot_reuse ... ok
+test optimistic_relational_journal_rejects_write_skew_and_commits_atomically ... ok
+test panic_poisoned_owner_requires_drop_and_reopen_last_commit ... ok
+test relational_snapshot_preserves_schema_rows_numeric_and_text_indexes ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.82s
+
+     Running tests/sql_snapshot.rs (target/release/deps/sql_snapshot-853d585cf4a889d4)
+
+running 5 tests
+test foreign_key_dependencies_and_read_only_guard ... ok
+test join_dependency_and_cancelled_snapshot_are_not_replayed ... ok
+test json_path_snapshot_reads_old_document_and_rejects_write_conflict ... ok
+test old_predicate_snapshot_and_phantom_conflict_prevents_output ... ok
+test rich_snapshot_queries_and_disjoint_table_commit ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.95s
+

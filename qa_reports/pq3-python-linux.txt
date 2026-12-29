@@ -1,0 +1,6 @@
+test_create_open_rotate_and_deny_password (__main__.Tests.test_create_open_rotate_and_deny_password) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.069s
+
+OK

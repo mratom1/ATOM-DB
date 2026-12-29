@@ -58,3 +58,14 @@ key သို့မဟုတ် server မလိုအပ်ဘဲ ကိုယ�
 ကြီးမားသည့် synchronous query များကို worker ထဲ run သင့်သည်။ Embedded package
 သာဖြစ်သောကြောင့် remote server connection မပါသေးပါ။ CI အောင်မြင်ပြီး
 ထွက်ရှိလာသည့် သက်ဆိုင်ရာ OS/CPU artifact ကိုသာ အတည်ပြုထားသည်ဟု မှတ်ယူပါ။
+
+### Mandatory PQ-only owner storage (native capability required)
+New source builds with `pq-identity` expose `pqOwnerCapability()` (=3),
+`generatePqOwner()`, `new Database(path,{create:true,pqOnly:{publicKey}})`,
+`captureRollbackAnchor()`, `rotatePqOwner(newPublicKey)`, and reopen with
+`{pqOnly:{publicKey,privateKey,anchor}}`. Retain the latest exact anchor and
+private key independently; password paths do not open ATOMENC3. Zero native
+owner buffers after use (`privateKey.fill(0)`); this does not guarantee JS
+runtime-wide key erasure. `executeAtomicBatch` and `nativeGeneration` are
+embedded local atomic typed writes. See `pq-native-test.js` for real usage.
+Previously published 0.4.0 packages do not gain new APIs automatically.

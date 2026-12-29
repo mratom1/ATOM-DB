@@ -755,9 +755,7 @@ of parallel physical writes or a distributed SQL MVCC workload.
 | Before/after physical bytes | 398,954,384 / 1,706,869,256 |
 
 The large COW growth and high tail latency are **real limitations** of this
-shared snapshot workload; local exclusive opt-in reuse does not cover
-active shared snapshots. Do not extrapolate a speed ranking or claim
-automatic shared reclamation from these numbers. 8 MiB read and 8 MiB
+shared snapshot workload **before** the opt-in shared reuse change below. Do not extrapolate a speed ranking or claim automatic shared reclamation from these numbers. 8 MiB read and 8 MiB
 dirty budgets; RSS excludes OS page cache. No independent cold-cache control.
 
 ```sh
@@ -767,3 +765,42 @@ target/release/examples/variable_sql_concurrency_bench 1000000 /owned/scratch 10
 ```
 
 [Actual log](benchmarks/variable-sql-concurrency-1m-linux.log).
+
+### Same variable-width workload: protected shared snapshot reuse vs SQLite
+Same fixture and verified 1,000,000 final rows, 30,000 SQL changes in 100
+atomic commits, 20,000 exact old-snapshot reads. SQLite 3.50.4 official
+amalgamation, WAL/FULL synchronous (durability enabled) with 8 MiB cache
+per connection. ATOM has a shared serialized owner, 8 MiB read/dirty
+budgets each; SQLite separate reader connections. Pre/post includes SQLite
+main + WAL + SHM; after checkpoint shown separately. Single measured runs,
+Linux x86_64 virtual ext4, no controlled cold cache; plaintext comparisons
+are separate from encrypted ones.
+
+| Configuration | Before (bytes) | While/following workload (bytes) | Writer s | Total s |
+|--|--:|--:|--:|--:|
+| SQLite plaintext | 349,552,640 | 581,814,896 (pinned); 362,291,200 (checkpoint) | 0.918 | 8.195 |
+| ATOM plaintext append | 395,091,968 | 1,690,357,760 | 9.536 | 28.880 |
+| ATOM plaintext initial shared reuse | 395,091,968 | 758,878,208 | 16.355 | 37.867 |
+| ATOM encrypted append | 398,954,384 | 1,706,869,256 | 21.171 | 48.827 |
+| ATOM encrypted initial shared reuse | 398,954,384 | 766,293,224 | 55.996 | 90.535 |
+| ATOM encrypted cached pin union, threshold 2,048 | 398,954,384 | 766,293,224 | 46.791 | 82.787 |
+| ATOM encrypted cached pin union, threshold 16,384 | 398,954,384 | 868,315,936 | 34.321 | 68.635 |
+
+2,048 growth threshold: 227,412 reuse allocations, 12 census refreshes,
+79,852 KiB peak RSS. 16,384: 202,745 allocations, seven refreshes, 78,104 KiB
+peak RSS. The latter trades disk growth for lower census overhead; neither
+matches SQLite writer latency. Reuse reduces encrypted final file size by
+55.1% at threshold 2,048 versus append-only, **not** a universal file-size
+or latency guarantee. No production-default policy change.
+
+Reproduce with `cargo build --release --locked --example variable_sql_concurrency_bench`
+and the arguments documented by the example. Compile the SQLite comparator
+`tools/benchmarks/sqlite_variable_sql_concurrency.c` against the official SQLite
+3.50.4 amalgamation; do not disable FULL durability. See individual actual
+logs under `benchmarks/`.
+
+မြန်မာ။ Shared snapshot ကို pin လုပ်ထားသည့်အချိန် COW page အဟောင်းများ
+မပျက်စေဘဲ နောက်လွတ်နေသော page များကို ပြန်သုံးသည်။ 1.707 GB မှ
+766 MB သို့ လျော့သော်လည်း census အကြိမ်များကြောင့် write ပိုနှေးသည်။
+Threshold 16,384 တွင် 868 MB၊ 34.32 စက္ကန့် ဖြစ်သည်။ SQLite နှင့်
+တူညီသော plaintext workload တွင် latency အားနည်းချက် အမှန်ရှိသေးသည်။

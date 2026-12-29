@@ -1,0 +1,7 @@
+records=1000000 mutation_triplets=10000 final_verified=1000000 old_snapshot_reads=20000 encryption=false cache_mib=8 dirty_mib=8 reuse=true
+reuse_enable_s=1.769742 reused_allocations=227412 refreshes=12 available_pages=24561 pinned_generations=0 bitmap_limited=false
+bulk_s=1.262172 index_s=13.616541 initial_verify_s=2.086415 write_s=16.355329 concurrent_wall_s=16.688064 final_verify_s=2.344504 before_bytes=395091968 after_bytes=758878208
+batch_commit_us p50=69429.204 p95=935255.553 p99=979418.101 max=993771.418
+snapshot_reader_0_us p50=16.915 p95=73.829 p99=1635.522 max=1047701.278
+snapshot_reader_1_us p50=16.985 p95=81.040 p99=1722.680 max=1142175.085
+exit=0 wall_s=37.86710076999998 peak_rss_kib_cumulative_children=79824

@@ -153,3 +153,15 @@ For text, composite and full-text hash indexes, tag 3 + one-byte count (9–128)
 Both authenticated/validated generations are traversed through the physical page graph and semantic catalog/index/posting roots. Only pages unreachable by either header are eligible. The bounded pool is refreshed at transaction boundaries and never promotes retired relational pages incrementally (savepoints may retain roots). Each eligible page ID is removed on allocation. The allocator preserves the physical parent-greater-than-child rule and explicit semantic-root fences: ordinary data/unique/covering/posting-child trees, catalog descriptor roots, and numeric/hash posting parent descriptors are identified by typed mutation contexts, defaulting to append-only when a context is unknown. A new semantic root retains the older root's upper bound for unchanged inherited leaves. Reused encrypted frames receive fresh AEAD nonces. Write/rollback/crash tests verify current and prior-generation exact data, with process abort before and after header publication. This is opt-in, memory-only, ordinary exclusive local relational mode. Shared snapshots, journal/PITR, managed and rotatable handles are excluded. It is not secure erase, guaranteed zero growth, file truncation, or proof against all power-loss models.
 
 မြန်မာ။ Header နှစ်ခုမှ မရောက်နိုင်သော page ကိုသာ ရွေး၍ transaction အစတွင် bounded pool ပြန်စစ်သည်။ Relational savepoint သက်တမ်းကို မထိခိုက်စေရန် raw mode ပုံစံ incremental retired-page promotion မသုံးပါ။ Table row၊ catalog descriptor၊ index posting parent/child စသည့် နေရာအမျိုးအစား သေချာသတ်မှတ်ပြီးမှ page ကို ပြန်သုံးနိုင်သည်။ Parent ID သည် child ID နှင့် descriptor အတွင်း root ID များထက် ကြီးရမည်။ အဟောင်း root ၏ fence ကိုလည်း ထိန်းသည်။ Fresh encryption nonce ကို သုံးထားသည်။ Crash မတိုင်မီ/ပြီးနောက် data မဆုံးရှုံးကြောင်း စမ်းသပ်သော်လည်း ဤ feature သည် exclusive local အတွက် opt-in ဖြစ်ပြီး shared/JOURNAL/PITR/managed/rotatable များ မပါဝင်ပါ။
+
+### ATOMENC3 mandatory owner-only envelope (local opt-in)
+Two 2,048-byte credential slots precede the same authenticated data-frame
+format. Slot: bytes 0..8 ATOMENC3; 8 slot index; 9..16 zero; 16..1280
+ATPQDEK1 owner envelope; 1280..1304 random XChaCha nonce; 1304..2032 zero
+padding; 2032..2048 authentication tag over all preceding slot bytes.
+Slot generations must match or differ by exactly one; both authenticated
+slot seals are checked, newest recipient required. Ordinary password open
+and credential rotation refuse ATOMENC3. An independent trusted exact
+112-byte ATANCH01 ciphertext anchor is mandatory; it hashes the committed
+physical prefix (linear disk I/O, not O(1) incremental authentication).
+See SECURITY.md for anchor retention, rewrap vs fresh DEK, and crash limits.

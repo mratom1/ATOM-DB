@@ -13,7 +13,8 @@ const MAGIC:&[u8;8]=b"ATPQDEK1";
 const DOMAIN:&[u8]=b"ATOM DB ML-KEM-768 detached owner DEK envelope v1\0";
 pub const PUBLIC_KEY_BYTES:usize=1184;
 pub const PRIVATE_KEY_BYTES:usize=2400;
-const CT_BYTES:usize=1088;
+pub const CIPHERTEXT_BYTES:usize=1088;
+const CT_BYTES:usize=CIPHERTEXT_BYTES;
 const HEADER:usize=128+CT_BYTES;
 pub const ENVELOPE_BYTES:usize=HEADER+32+16;
 
@@ -59,6 +60,33 @@ impl OwnerKemKey{
 pub(crate) struct Binding{
     pub mode:u32,pub page_size:u32,pub identity:[u8;16],pub credential_generation:u64,
 }
+/// Pluggable owner decapsulation boundary. A hardware-backed implementation
+/// may keep its private key outside the database process. The returned
+/// session secret is sensitive and zeroized; this trait is not a claim that
+/// a particular HSM/KMS or TEE has been tested.
+pub trait OwnerDecapsulator{
+    fn recipient_public_key(&self)->&[u8;PUBLIC_KEY_BYTES];
+    fn decapsulate(&self,ciphertext:&[u8;CIPHERTEXT_BYTES])->Result<Zeroizing<[u8;32]>>;
+}
+impl OwnerDecapsulator for OwnerKemKey{
+    fn recipient_public_key(&self)->&[u8;PUBLIC_KEY_BYTES]{self.public_key()}
+    fn decapsulate(&self,ciphertext:&[u8;CIPHERTEXT_BYTES])->Result<Zeroizing<[u8;32]>>{
+        let secret=self.private.decapsulate(Ciphertext::from(ciphertext.as_slice())).map_err(|_|auth())?;
+        Ok(Zeroizing::new(secret.as_ref().try_into().map_err(|_|auth())?))
+    }
+}
+/// Syntax only, not authenticated until unseal + slot seal verification.
+pub(crate) fn inspect_binding(envelope:&[u8])->Result<Binding>{
+    if envelope.len()!=ENVELOPE_BYTES||&envelope[..8]!=MAGIC{return Err(auth());}
+    let b=Binding{
+        mode:u32::from_le_bytes(envelope[8..12].try_into().map_err(|_|auth())?),
+        page_size:u32::from_le_bytes(envelope[12..16].try_into().map_err(|_|auth())?),
+        identity:envelope[16..32].try_into().map_err(|_|auth())?,
+        credential_generation:u64::from_le_bytes(envelope[32..40].try_into().map_err(|_|auth())?),
+    };
+    if !matches!(b.mode,1|2)||!valid_page_size(b.page_size){return Err(auth());}
+    Ok(b)
+}
 fn derive(secret:&[u8],header:&[u8])->Result<Zeroizing<[u8;32]>>{
     let salt=hkdf::Salt::new(hkdf::HKDF_SHA256,&header[72..104]);
     let prk=salt.extract(secret);
@@ -91,18 +119,12 @@ pub(crate) fn seal(dek:&[u8;32],binding:Binding,recipient:&[u8])->Result<[u8;ENV
     b[HEADER+32..].copy_from_slice(&tag);
     Ok(b)
 }
-pub(crate) fn unseal(envelope:&[u8],owner:&OwnerKemKey)->Result<(Binding,Zeroizing<[u8;32]>)>{
-    if envelope.len()!=ENVELOPE_BYTES||&envelope[..8]!=MAGIC||
-      envelope[40..72]!=*digest(&SHA256,owner.public_key()).as_ref(){return Err(auth());}
-    let b=Binding{
-        mode:u32::from_le_bytes(envelope[8..12].try_into().map_err(|_|auth())?),
-        page_size:u32::from_le_bytes(envelope[12..16].try_into().map_err(|_|auth())?),
-        identity:envelope[16..32].try_into().map_err(|_|auth())?,
-        credential_generation:u64::from_le_bytes(envelope[32..40].try_into().map_err(|_|auth())?),
-    };
-    if !matches!(b.mode,1|2)||!valid_page_size(b.page_size){return Err(auth());}
-    let secret=owner.private.decapsulate(Ciphertext::from(&envelope[128..HEADER])).map_err(|_|auth())?;
-    let key=derive(secret.as_ref(),&envelope[..HEADER])?;
+pub(crate) fn unseal(envelope:&[u8],owner:&dyn OwnerDecapsulator)->Result<(Binding,Zeroizing<[u8;32]>)>{
+    let b=inspect_binding(envelope)?;
+    if envelope[40..72]!=*digest(&SHA256,owner.recipient_public_key()).as_ref(){return Err(auth());}
+    let ct:&[u8;CIPHERTEXT_BYTES]=envelope[128..HEADER].try_into().map_err(|_|auth())?;
+    let secret=owner.decapsulate(ct).map_err(|_|auth())?;
+    let key=derive(&*secret,&envelope[..HEADER])?;
     let cipher=XChaCha20Poly1305::new_from_slice(&*key).map_err(|_|auth())?;
     let mut dek=Zeroizing::new(<[u8;32]>::try_from(&envelope[HEADER..HEADER+32]).map_err(|_|auth())?);
     cipher.decrypt_in_place_detached(XNonce::from_slice(&envelope[104..128]),&envelope[..HEADER],&mut *dek,

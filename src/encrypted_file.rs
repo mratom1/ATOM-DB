@@ -40,6 +40,7 @@ pub(crate) struct EncryptedFile {
     ps: u32,
     recovery_read_only: bool,
     rotation: Option<crate::rotatable_envelope::RotationState>,
+    pq_only: bool,
 }
 #[derive(Clone,Copy)]
 struct Location {
@@ -67,24 +68,27 @@ impl EncryptedFile {
         h[AUTH_END..].copy_from_slice(&tag);
         file.seek(SeekFrom::Start(0))?;
         file.write_all(&h)?;
-        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:mode as u8,ps,recovery_read_only:false,rotation:None})
+        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:mode as u8,ps,recovery_read_only:false,rotation:None,pq_only:false})
     }
     fn create_rotatable(mut file:File,mode:u32,ps:u32,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         let (envelope,meta,state)=crate::rotatable_envelope::new_envelope(mode,ps,password,key)?;
         let cipher=XChaCha20Poly1305::new_from_slice(&*state.dek).map_err(|_|crypto_error())?;
         file.seek(SeekFrom::Start(0))?;file.write_all(&envelope)?;
-        Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only:false,rotation:Some(state)})
+        Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only:false,rotation:Some(state),pq_only:false})
     }
     #[cfg(unix)]
     fn create_rekeyed(mut file:File,mode:u32,ps:u32,identity:[u8;16],generation:u64,password:&[u8],key:Option<&[u8;32]>)->Result<Self>{
         let (envelope,meta,state)=crate::rotatable_envelope::new_envelope_identity(mode,ps,identity,generation,password,key)?;
         let cipher=XChaCha20Poly1305::new_from_slice(&*state.dek).map_err(|_|crypto_error())?;
         file.seek(SeekFrom::Start(0))?;file.write_all(&envelope)?;
-        Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only:false,rotation:Some(state)})
+        Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only:false,rotation:Some(state),pq_only:false})
     }
     fn open(mut file:File,expected_mode:u32,password:&[u8],key:Option<&[u8;32]>,recovery_read_only:bool)->Result<Self>{
         let mut h=[0;ENVELOPE as usize];
         file.read_exact(&mut h)?;
+        if &h[..8]==b"ATOMENC3"||&h[2048..2056]==b"ATOMENC3"{
+            return Err(Error::Invalid("ATOMENC3 requires mandatory PQ owner credentials"));
+        }
         if &h[..8]==crate::rotatable_envelope::MAGIC2||&h[crate::rotatable_envelope::SLOT_SIZE..crate::rotatable_envelope::SLOT_SIZE+8]==crate::rotatable_envelope::MAGIC2 {
             let (meta,state)=crate::rotatable_envelope::open_envelope(&h,password,key)?;
             return Self::from_rotatable(file,expected_mode,meta,state,recovery_read_only);
@@ -98,15 +102,39 @@ impl EncryptedFile {
         cipher.decrypt_in_place_detached(XNonce::from_slice(&h[48..72]),&h[..AUTH_END],&mut [],Tag::from_slice(&h[AUTH_END..])).map_err(|_|crypto_error())?;
         if h[8] as u32!=expected_mode {return Err(Error::Invalid("encrypted raw/relational mode mismatch"));}
         if !recovery_read_only && file.metadata()?.len()<PAGE_BASE {return Err(Error::Corrupt("truncated encrypted superblocks"));}
-        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:h[8],ps,recovery_read_only,rotation:None})
+        Ok(Self{file,pos:0,cipher,identity:h[32..48].try_into().unwrap(),mode:h[8],ps,recovery_read_only,rotation:None,pq_only:false})
     }
     fn from_rotatable(file:File,expected_mode:u32,meta:crate::rotatable_envelope::SlotMeta,state:crate::rotatable_envelope::RotationState,recovery_read_only:bool)->Result<Self>{
         if meta.mode!=expected_mode{return Err(Error::Invalid("encrypted raw/relational mode mismatch"));}
         if !recovery_read_only&&file.metadata()?.len()<PAGE_BASE{return Err(Error::Corrupt("truncated encrypted superblocks"));}
         let cipher=XChaCha20Poly1305::new_from_slice(&*state.dek).map_err(|_|crypto_error())?;
-        Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only,rotation:Some(state)})
+        Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only,rotation:Some(state),pq_only:false})
+    }
+    #[cfg(feature="pq-identity")]
+    fn create_pq_only(mut file:File,mode:u32,ps:u32,recipient:&[u8])->Result<Self>{
+        let (envelope,meta,state)=crate::pq_only_envelope::create(mode,ps,recipient)?;
+        let cipher=XChaCha20Poly1305::new_from_slice(&*state.dek).map_err(|_|crypto_error())?;
+        file.seek(SeekFrom::Start(0))?;file.write_all(&envelope)?;
+        Ok(Self{file,pos:0,cipher,identity:meta.identity,mode:meta.mode as u8,ps:meta.ps,recovery_read_only:false,rotation:Some(state),pq_only:true})
+    }
+    #[cfg(feature="pq-identity")]
+    fn rotate_pq_only(&mut self,recipient:&[u8])->Result<crate::rotatable_envelope::CredentialStatus>{
+        if !self.pq_only||self.recovery_read_only{return Err(Error::Invalid("PQ-only owner rotation required"));}
+        let state=self.rotation.as_mut().ok_or(Error::Invalid("missing PQ credential state"))?;
+        let generation=state.status.generation.checked_add(1).ok_or(Error::Invalid("credential generation exhausted"))?;
+        let binding=crate::pq_dek_envelope::Binding{identity:self.identity,mode:self.mode as u32,page_size:self.ps,credential_generation:generation};
+        let first=1-state.active;let second=state.active;
+        let a=crate::pq_only_envelope::build_slot(first,binding,&state.dek,recipient)?;
+        let b=crate::pq_only_envelope::build_slot(second,binding,&state.dek,recipient)?;
+        self.file.seek(SeekFrom::Start(first as u64*crate::rotatable_envelope::SLOT_SIZE as u64))?;
+        self.file.write_all(&a)?;self.file.sync_all()?;
+        self.file.seek(SeekFrom::Start(second as u64*crate::rotatable_envelope::SLOT_SIZE as u64))?;
+        self.file.write_all(&b)?;self.file.sync_all()?;
+        state.status=crate::rotatable_envelope::CredentialStatus{generation,redundant:true};state.active=second;
+        Ok(state.status)
     }
     fn rotate_credentials(&mut self,password:&[u8],key:Option<&[u8;32]>)->Result<crate::rotatable_envelope::CredentialStatus>{
+        if self.pq_only{return Err(Error::Invalid("password rotation cannot downgrade ATOMENC3"));}
         if self.recovery_read_only{return Err(Error::Invalid("recovery source is read-only"));}
         let state=self.rotation.as_mut().ok_or(Error::Invalid("ATOMENC1 requires encrypted copy/rekey; not online rewrap capable"))?;
         let generation=state.status.generation.checked_add(1).ok_or(Error::Invalid("credential generation exhausted"))?;
@@ -208,7 +236,7 @@ impl Backing {
         lock_file(&f)?;
         let mut magic=[0u8;8];
         f.read_exact(&mut magic)?;
-        if &magic==MAGIC||&magic==crate::rotatable_envelope::MAGIC2{return Err(Error::Invalid("encrypted database requires explicit credentials"));}
+        if &magic==MAGIC||&magic==crate::rotatable_envelope::MAGIC2||&magic==b"ATOMENC3"{return Err(Error::Invalid("encrypted database requires explicit credentials"));}
         f.seek(SeekFrom::Start(0))?;
         Ok(Self::Plain(f))
     }
@@ -241,8 +269,28 @@ impl Backing {
         lock_file(&f)?;
         Ok(Self::Encrypted(EncryptedFile::open(f,mode,password,key,false)?))
     }
+    pub(crate) fn pq_only(&self)->bool{matches!(self,Self::Encrypted(f) if f.pq_only)}
     #[cfg(feature="pq-identity")]
-    pub(crate) fn open_pq_owner(path:&Path,mode:u32,envelope:&[u8],owner:&crate::pq_dek_envelope::OwnerKemKey)->Result<Self>{
+    pub(crate) fn create_pq_only(path:&Path,mode:u32,ps:u32,recipient:&[u8])->Result<Self>{
+        let mut opts=OpenOptions::new();opts.read(true).write(true).create_new(true);
+        #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
+        let file=opts.open(path)?;lock_file(&file)?;
+        Ok(Self::Encrypted(EncryptedFile::create_pq_only(file,mode,ps,recipient)?))
+    }
+    #[cfg(feature="pq-identity")]
+    pub(crate) fn open_pq_only(path:&Path,mode:u32,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator)->Result<Self>{
+        let mut file=OpenOptions::new().read(true).write(true).open(path)?;
+        lock_file(&file)?;let mut h=[0;4096];file.read_exact(&mut h)?;
+        let (meta,state)=crate::pq_only_envelope::open(&h,owner)?;
+        let mut f=EncryptedFile::from_rotatable(file,mode,meta,state,false)?;f.pq_only=true;
+        Ok(Self::Encrypted(f))
+    }
+    #[cfg(feature="pq-identity")]
+    pub(crate) fn rotate_pq_only(&mut self,recipient:&[u8])->Result<crate::rotatable_envelope::CredentialStatus>{
+        match self{Self::Encrypted(f)=>f.rotate_pq_only(recipient),_=>Err(Error::Invalid("PQ-only DB required"))}
+    }
+    #[cfg(feature="pq-identity")]
+    pub(crate) fn open_pq_owner(path:&Path,mode:u32,envelope:&[u8],owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator)->Result<Self>{
         let (binding,dek)=crate::pq_dek_envelope::unseal(envelope,owner)?;
         if binding.mode!=mode{return Err(Error::Invalid("PQ owner envelope mode mismatch"));}
         let mut file=OpenOptions::new().read(true).write(true).open(path)?;
@@ -254,6 +302,7 @@ impl Backing {
     pub(crate) fn seal_pq_owner(&self,recipient:&[u8])->Result<[u8;crate::pq_dek_envelope::ENVELOPE_BYTES]>{
         let Self::Encrypted(f)=self else{return Err(Error::Invalid("ATOMENC2 required"));};
         let state=f.rotation.as_ref().ok_or(Error::Invalid("ATOMENC2 required"))?;
+        if f.pq_only{return Err(Error::Invalid("ATOMENC3 cannot export ATOMENC2 detached credentials"));}
         if f.recovery_read_only||!state.status.redundant{return Err(Error::Invalid("healthy owner credential slots required"));}
         crate::pq_dek_envelope::seal(&state.dek,crate::pq_dek_envelope::Binding{
             mode:f.mode as u32,page_size:f.ps,identity:f.identity,credential_generation:state.status.generation,

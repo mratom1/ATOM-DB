@@ -1,0 +1,8 @@
+before_main_bytes=348864512 before_wal_bytes=0 before_shm_bytes=688128 before_total_bytes=349552640
+pinned_after_main_bytes=348864512 pinned_after_wal_bytes=232491632 pinned_after_shm_bytes=458752 pinned_after_total_bytes=581814896
+checkpoint_after_main_bytes=361832448 checkpoint_after_wal_bytes=0 checkpoint_after_shm_bytes=458752 checkpoint_after_total_bytes=362291200
+sqlite_version=3.50.4 records=1000000 mutation_triplets=10000 final_verified=1000000 old_snapshot_reads=20000 encryption=off synchronous=FULL journal=WAL cache_kib_per_connection=8192
+bulk_s=1.497759 index_s=0.817778 initial_verify_s=1.409719 write_s=0.917888 concurrent_wall_s=0.921095 final_verify_s=1.775942 total_wall_s=8.195040 peak_rss_kib=27992
+batch_commit_us p50=6611.289 p95=20020.226 p99=45111.804 max=58387.061
+snapshot_reader_0_us p50=3.446 p95=50.377 p99=83.628 max=464.390
+snapshot_reader_1_us p50=3.505 p95=42.876 p99=107.054 max=506.625

@@ -224,10 +224,7 @@ not in a shared verifier service. Owner recovery is opt-in and does not
 disable legacy password access to existing ATOMENC2 files. Revocation of
 a previously disclosed DEK requires actual new-DEK re-encryption; simply
 rewrapping credentials does not make old copied bytes or keys secret.
-Current support is ordinary raw/relational local Rust APIs; PITR/journaled
-recovery, managed/distributed ownership and C/Dart/JS bindings are separate
-gates. No compulsory PQ-only database header or independent certification
-is claimed.
+The detached ATOMENC2 recovery scope is ordinary raw/relational local Rust APIs. For separate mandatory ATOMENC3 and its C/Python/Node bindings, see the subsequent section. PITR/journaled recovery, managed/distributed ownership and independent certification remain separate gates.
 
 ```rust
 use atomdb::{Db, pq_dek_envelope::OwnerKemKey};
@@ -297,3 +294,35 @@ Linux core dump protection ကို kernel မှအတည်ပြုပြီ
 memory lock မရလျှင် server မဖွင့်ပါ။ Rekey မစမီ old/new disk headroom
 ကို စစ်သည်။ Host administrator၊ KMS/HSM/TEE နှင့် production
 security certification များသည် သီးခြား scope ဖြစ်သည်။
+
+### Mandatory local owner-only ATOMENC3 (separate from ATOMENC2)
+New files explicitly created through the `pq-identity` feature use a
+4,096-byte dual-slot ATOMENC3 envelope. Each slot contains an independent
+ML-KEM-768 encapsulation to the pinned owner recipient, domain-separated
+HKDF + XChaCha20-Poly1305 DEK envelope and an AEAD seal of the complete slot.
+Hot-path page frames retain authenticated symmetric encryption. Mode,
+identity, page size, recipient and credential generation are bound.
+Opening requires the matching owner private credential and an independently
+retained exact current anchor; legacy/password-only APIs reject ATOMENC3.
+A new owner can be wrapped in both generation-bound slots without rewriting
+data; this is credential rewrap, not fresh DEK rekey. Torn or inconsistent
+slots fail closed, not silent rollback. Operator must independently advance
+the anchor after a durable write/rotation, otherwise stale-anchor open fails.
+No automatic crash-safe external anchor store is provided. Exact anchor capture/verification streams the committed ciphertext prefix and is O(file bytes), not a constant-time per-transaction Merkle anchor. Large-scale routine anchor advancement remains a performance and operational gate.
+
+Rust `OwnerDecapsulator` permits an external key custody implementation,
+but actual hardware KMS/HSM/TEE interoperability is not verified. C ABI
+capability value 3 includes mandatory PQ access; default non-feature builds
+return zero and reject create/open/rotate. Linux tests exercised actual
+Rust and C-backed Python/Node create, corruption rejection, no password
+downgrade, wrong/stale owner anchor and credential rotation. Current scope:
+ordinary local raw/relational databases only; managed/journal/PITR/distributed
+and nonblocking PQ-only DEK replacement are not established. A compromised
+running engine with the plaintext DEK remains in scope of operational
+protection, and no independent certification is claimed.
+
+မြန်မာ။ ATOMENC3 ကို ရည်ရွယ်ပြီး ဖန်တီးမှ owner ML-KEM-768 key မရှိဘဲ
+ဖွင့်မရပါ။ Password fallback မရှိပါ။ Page တစ်ခုချင်းကို asymmetric
+encryption မသုံးဘဲ symmetric AEAD ဖြင့် ကာကွယ်သည်။ Owner key ပြောင်းခြင်း
+သည် DEK အစစ်အသစ် ပြောင်းခြင်းမဟုတ်ပါ။ Trusted anchor ကို DB ပြင်ဆင်ပြီးတိုင်း
+သီးခြား လုံခြုံစွာ သိမ်းထားရမည်။ HSM/TEE အစစ်ဖြင့် စမ်းပြီးဟု မဆိုလိုပါ။

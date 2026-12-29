@@ -75,7 +75,7 @@ jobs:
           rustup toolchain install 1.90.0-${{ matrix.target }} --profile minimal
           rustc -vV
       - name: Build native Rust embedded SDK (no server features)
-        run: cargo build --lib --release --locked
+        run: cargo build --lib --release --locked --features pq-identity
       - name: Build Node API addon and test offline consumer installation
         run: python tools/package_node_sdk.py --target-dir target/release --output node-artifacts --commit ${{ github.sha }}
       - uses: actions/upload-artifact@v4

@@ -103,3 +103,15 @@ path introduced by the ABI.
 ## မြန်မာလို အနှစ်ချုပ်
 
 C-compatible ABI သည် Rust engine ကို အခြား language များမှ ခေါ်သုံးရန် interface ဖြစ်သည်။ မိမိ OS/CPU ကိုက်ညီသော native library ကိုသာ load လုပ်ပါ။ Handle၊ pointer၊ length၊ error code၊ result buffer ပိုင်ဆိုင်မှုနှင့် memory လွှတ်ပေးရမည့် စည်းမျဉ်းများကို လိုက်နာပြီး ABI version မကိုက်ညီသော library မရောသုံးပါနှင့်။
+
+`atomdb_pq_owner_capability()` returns 3 with `pq-identity` (0 without).
+`atomdb_pq_owner_keypair` creates 1184-byte public and 2400-byte private
+owner buffers with caller-managed secure custody. New no-clobber
+`atomdb_pq_only_create` and `atomdb_pq_only_open_anchored` support raw (0)
+or relational (1) and require a trusted 112-byte external anchor on open.
+`atomdb_capture_rollback_anchor` exports the exact committed anchor;
+`atomdb_pq_only_rotate` rewraps to a new owner and returns its generation.
+It does not change the DEK or erase snapshots. No remote or password fallback.
+`atomdb_sql_batch_with_types` is an embedded relational atomic typed batch;
+`atomdb_relational_generation` returns its native durable header generation.
+All existing ABI1 signatures retained. See include/atomdb.h and SECURITY.md.

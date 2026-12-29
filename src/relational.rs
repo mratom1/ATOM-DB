@@ -802,10 +802,25 @@ impl RelDb {
         self.db.seal_pq_owner_dek(recipient)
     }
     #[cfg(feature="pq-identity")]
-    pub fn open_pq_owner_anchored(path:impl AsRef<Path>,envelope:&[u8],owner:&crate::pq_dek_envelope::OwnerKemKey,
+    pub fn open_pq_owner_anchored(path:impl AsRef<Path>,envelope:&[u8],owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator,
         anchor:&crate::rollback_anchor::RollbackAnchor)->Result<Self>{
         let mut db=Self::from_db(Db::open_pq_owner_mode(path,REL_VERSION,envelope,owner)?)?;
         db.verify_rollback_anchor(anchor)?;Ok(db)
+    }
+    #[cfg(feature="pq-identity")]
+    pub fn create_pq_only(path:impl AsRef<Path>,ps:u32,recipient:&[u8])->Result<Self>{
+        Self::from_db(Db::create_pq_only_mode(path,ps,REL_VERSION,recipient)?)
+    }
+    #[cfg(feature="pq-identity")]
+    pub fn open_pq_only_anchored(path:impl AsRef<Path>,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator,
+        anchor:&crate::rollback_anchor::RollbackAnchor)->Result<Self>{
+        let mut db=Self::from_db(Db::open_pq_only_mode(path,REL_VERSION,owner)?)?;
+        db.verify_rollback_anchor(anchor)?;Ok(db)
+    }
+    #[cfg(feature="pq-identity")]
+    pub fn rotate_pq_owner(&mut self,recipient:&[u8])->Result<crate::rotation::CredentialStatus>{
+        if self.journal_path.is_some(){return Err(Error::Invalid("journaled PQ-only credential rewrap unsupported"));}
+        self.db.rotate_pq_owner(recipient)
     }
     pub fn open_encrypted_anchored(path:impl AsRef<Path>,password:&[u8],key:Option<&[u8;32]>,anchor:&crate::rollback_anchor::RollbackAnchor)->Result<Self>{
         let mut db=Self::open_encrypted(path,password,key)?;
@@ -840,6 +855,12 @@ impl RelDb {
         if self.journal_path.is_some()||self.db.credential_status()?.is_some(){return Err(Error::Invalid("relational reuse excludes journaled/rotatable databases"));}
         self.check()?;
         self.db.configure_relational_reuse(policy)
+    }
+    pub(crate) fn enable_pinned_page_reuse(&mut self,policy:crate::packed_reuse::ReusePolicy,
+        pins:std::sync::Arc<crate::packed_reuse::SnapshotPins>)->Result<()>{
+        if self.journal_path.is_some()||self.db.credential_status()?.is_some(){return Err(Error::Invalid("shared reuse excludes journaled/rotatable databases"));}
+        self.check()?;
+        self.db.configure_relational_reuse_pinned(policy,Some(pins))
     }
     pub fn reuse_stats(&self)->crate::packed_reuse::ReuseStats{self.db.reuse.as_ref().map(|p|p.stats()).unwrap_or_default()}
     pub fn configure_buffers(&mut self, read: usize, dirty: usize) -> Result<()> {

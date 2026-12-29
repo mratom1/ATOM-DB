@@ -41,12 +41,22 @@ class Handle {
     },{maxRows:limit,maxBytes:4*1024*1024});
     return rows;
   }
+  executeAtomicBatch(sql,params=[],visit=null,{maxRows=1000,maxBytes=4*1024*1024}={}){bounds(maxRows,maxBytes);native.execute(this.#handle,sql,params,visit,false,maxRows,maxBytes,true);}
+  nativeGeneration(){return native.generation(this.#handle);}
+  captureRollbackAnchor(){return native.pqAnchor(this.#handle);}
+  rotatePqOwner(publicKey){return native.pqRotate(this.#handle,publicKey);}
   check(){return native.check(this.#handle);}
   close(){native.close(this.#handle);}
 }
 class Database extends Handle {
   constructor(file, options = {}) {
-    const {create=false, password=null, key=null, journaled=false}=options;
+    const {create=false, password=null, key=null, journaled=false,pqOnly=null}=options;
+    if(pqOnly!==null){
+      if(password!==null||key!==null||journaled)throw new TypeError('PQ-only database cannot use password/key fallback or journaled mode');
+      const {publicKey,privateKey=null,anchor=null}=pqOnly;
+      if(!Buffer.isBuffer(publicKey)||publicKey.length!==1184||(!create&&(!Buffer.isBuffer(privateKey)||privateKey.length!==2400||!Buffer.isBuffer(anchor)||anchor.length!==112)))throw new TypeError('PQ owner public key, and private key + trusted anchor for open, required');
+      super(native.pqOpen(file,create,publicKey,privateKey||Buffer.alloc(0),anchor||Buffer.alloc(0)));return;
+    }
     if(password!==null && (!Buffer.isBuffer(password)||password.length===0))throw new TypeError('password must be a non-empty Buffer');
     if(key!==null && (!Buffer.isBuffer(key)||key.length!==32||password===null))throw new TypeError('key requires password and a 32-byte Buffer');
     if(journaled && password===null)throw new TypeError('journaled requires encryption');
@@ -66,4 +76,6 @@ class RemoteDatabase extends Handle {
   check(){throw new Error('local integrity check requires embedded database');}
 }
 function int64(value){if(typeof value!=='bigint')throw new TypeError('int64 requires BigInt');return Object.freeze({type:'i64',value});}
-module.exports={Database,RemoteDatabase,int64};
+function generatePqOwner(){return native.pqGenerate();}
+function pqOwnerCapability(){return native.pqCapability();}
+module.exports={Database,RemoteDatabase,int64,generatePqOwner,pqOwnerCapability};

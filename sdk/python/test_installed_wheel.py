@@ -43,3 +43,29 @@ with tempfile.TemporaryDirectory() as td:
         assert db.get("items", 2) is None
         db.check()
 print("ACTUAL_INSTALLED_WHEEL_ENCRYPTED_CRUD_PASS", sys.platform, library.name)
+
+# Verify the actual installed wheel's new native capability, not source imports.
+with tempfile.TemporaryDirectory() as td, atomdb.PqOwnerKeyPair.generate(library) as owner, atomdb.PqOwnerKeyPair.generate(library) as next_owner:
+    f=Path(td)/"pq.atomdb"
+    with atomdb.Database.create_pq_only(library,f,owner.public_key) as db:
+        db.execute("CREATE TABLE t(id UNSIGNED PRIMARY KEY, word TEXT)")
+        db.execute_atomic_batch("INSERT INTO t VALUES(?,?); INSERT INTO t VALUES(?,?)",(Unsigned(1),"မြန်မာ",Unsigned(2),"🔐"))
+        anchor=db.capture_rollback_anchor()
+    assert f.read_bytes()[:8]==b"ATOMENC3"
+    try:
+        atomdb.Database(library,f,password=b"wrong")
+        raise AssertionError("legacy password fallback accepted")
+    except AtomError:
+        pass
+    with atomdb.Database.open_pq_only(library,f,owner,anchor) as db:
+        assert db.check()==(1,2)
+        assert db.rotate_pq_owner(next_owner.public_key)==1
+        next_anchor=db.capture_rollback_anchor()
+    try:
+        atomdb.Database.open_pq_only(library,f,owner,next_anchor)
+        raise AssertionError("retired owner accepted")
+    except AtomError:
+        pass
+    with atomdb.Database.open_pq_only(library,f,next_owner,next_anchor) as db:
+        assert db.check()==(1,2)
+print("ACTUAL_INSTALLED_WHEEL_PQ_ONLY_ATOMIC_ROTATION_PASS")

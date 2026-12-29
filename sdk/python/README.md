@@ -126,3 +126,12 @@ CI runtime အောင်သည့် OS များကိုသာ အတည�
 With a matching source-built native library, use `db.execute_atomic_batch("INSERT INTO words VALUES (?,?); UPDATE words SET word=? WHERE id=?", (Unsigned(1), "first", "မြန်မာ", Unsigned(1)))`. Both statements commit together or roll back together. Older released SDKs without the new symbol reject this API; the existing `execute` and remote APIs are unchanged.
 
 Current native header commit generation is available on the updated embedded library via `db.native_generation()`; it is not a logical WAL LSN or a replacement for a trusted rollback anchor.
+
+### Mandatory native-only owner protection
+`PqOwnerKeyPair.generate(library)`, `Database.create_pq_only(library,path,owner.public_key)`,
+`capture_rollback_anchor()`, `Database.open_pq_only(library,path,owner,anchor)`
+and `rotate_pq_owner(new_owner.public_key)` require a new native library
+built with `pq-identity`. Retain independent trusted anchor after every
+durable commit, and keep owner private key separate; the context manager
+clears the mutable software key buffer. See `test_pq_only.py` for actual
+integration. This is local ATOMENC3, not managed rekey or HSM certification.

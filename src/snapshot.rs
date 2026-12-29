@@ -135,9 +135,9 @@ impl RawSnapshot{
 /// Cloneable owner for one relational database; keeps captured catalog roots,
 /// schemas, table/index pages and row versions alive using existing COW.
 #[derive(Clone)]
-pub struct SharedRelDb{owner:Arc<Mutex<RelDb>>,points:Arc<mvcc_points::PointAdmission>}
+pub struct SharedRelDb{owner:Arc<Mutex<RelDb>>,points:Arc<mvcc_points::PointAdmission>,pins:Arc<crate::packed_reuse::SnapshotPins>}
 #[derive(Clone)]
-pub struct RelSnapshot{owner:Arc<Mutex<RelDb>>,m:Meta,logical_count:u64}
+pub struct RelSnapshot{owner:Arc<Mutex<RelDb>>,m:Meta,logical_count:u64,_pin:Arc<crate::packed_reuse::SnapshotPin>}
 /// Conservative table-granularity optimistic SQL transaction. SELECTs and
 /// supported EXPLAIN/analytics/joins/sort read the same immutable committed
 /// snapshot. Every parsed table and FK dependency is automatically tracked.
@@ -212,7 +212,7 @@ impl SqlSnapshotTx{
 impl SharedRelDb{
     pub fn begin_sql_snapshot(&self)->Result<SqlSnapshotTx>{Ok(SqlSnapshotTx{snapshot:self.snapshot()?,observed:BTreeSet::new(),failed:false})}
     pub fn new(db:RelDb)->Result<Self>{Self::new_with_point_budget(db,PointOwnerLimits::default())}
-    pub fn new_with_point_budget(db:RelDb,limits:PointOwnerLimits)->Result<Self>{healthy(&db.db)?;if db.db.reuse.is_some(){return Err(Error::Invalid("reuse-enabled relational database cannot enter shared snapshot mode"));}Ok(Self{owner:Arc::new(Mutex::new(db)),points:Arc::new(mvcc_points::PointAdmission::new(limits)?)})}
+    pub fn new_with_point_budget(db:RelDb,limits:PointOwnerLimits)->Result<Self>{healthy(&db.db)?;if db.db.reuse.is_some(){return Err(Error::Invalid("reuse-enabled relational database cannot enter shared snapshot mode"));}Ok(Self{owner:Arc::new(Mutex::new(db)),points:Arc::new(mvcc_points::PointAdmission::new(limits)?),pins:Arc::new(crate::packed_reuse::SnapshotPins::default())})}
     /// Internal managed cutover is serialized with all readers/writers.
     #[cfg(unix)]
     pub(crate) fn managed_access<T>(&self,op:impl FnOnce(&mut RelDb)->Result<T>)->Result<T>{
@@ -236,8 +236,15 @@ impl SharedRelDb{
         locked(&self.owner,|db|crate::pitr::export_relational_archive_bundle(db,output,after,target,max_bytes))
     }
     pub fn snapshot(&self)->Result<RelSnapshot>{
-        let (m,logical_count)=locked(&self.owner,|db|{healthy(&db.db)?;Ok((db.db.m,db.stats()?.record_count))})?;
-        Ok(RelSnapshot{owner:Arc::clone(&self.owner),m,logical_count})
+        let (m,logical_count,pin)=locked(&self.owner,|db|{
+            healthy(&db.db)?;let m=db.db.m;
+            // Newly captured current root cannot reference pages already
+            // in the free pool: those pages were not reachable at the last
+            // census and any subsequent allocation removed its ID. Future
+            // census visits this live lease before reusing retired pages.
+            Ok((m,db.stats()?.record_count,self.pins.pin(m)?))
+        })?;
+        Ok(RelSnapshot{owner:Arc::clone(&self.owner),m,logical_count,_pin:pin})
     }
     pub fn write<T>(&self,op:impl FnOnce(&mut RelTx<'_>)->Result<T>)->Result<T>{
         locked(&self.owner,|db|{
@@ -286,7 +293,18 @@ impl SharedRelDb{
     )->Result<()>{
         locked(&self.owner,|db|crate::sql::execute_remote_batch(db,text,params,control,authorize,visit))
     }
-    pub fn get(&self,table:&str,key:u64)->Result<Option<Row>>{self.snapshot()?.get(table,key)}
+    /// Current point lookup under the owner lock. No retained read snapshot
+    /// escapes this call, so ordinary gets do not churn the pin registry.
+    pub fn get(&self,table:&str,key:u64)->Result<Option<Row>>{locked(&self.owner,|db|{healthy(&db.db)?;db.get(table,key)})}
+    /// Opt-in shared relational free-page reuse protecting both durable
+    /// headers and all in-process captured snapshot roots. Managed/
+    /// journaled/rotatable/PITR paths remain explicitly excluded.
+    pub fn enable_snapshot_page_reuse(&self,policy:crate::packed_reuse::ReusePolicy)->Result<()>{
+        locked(&self.owner,|db|db.enable_pinned_page_reuse(policy,self.pins.clone()))
+    }
+    pub fn snapshot_reuse_stats(&self)->Result<(crate::packed_reuse::ReuseStats,usize)>{
+        locked(&self.owner,|db|Ok((db.reuse_stats(),self.pins.count()?)))
+    }
     pub fn stats(&self)->Result<Stats>{locked(&self.owner,|db|db.stats())}
     pub fn check(&self)->Result<(u64,u64)>{locked(&self.owner,|db|db.check())}
     pub fn rotate_credentials(&self,password:&[u8],key:Option<&[u8;32]>)->Result<crate::rotation::CredentialStatus>{locked(&self.owner,|db|db.rotate_credentials(password,key))}

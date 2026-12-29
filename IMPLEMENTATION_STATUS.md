@@ -311,3 +311,15 @@ two overlapping immutable snapshot readers (20,000 exact lookups) and
 File grew 398.95 MB to 1,706.87 MB during shared COW mutations; ongoing
 snapshot-aware reclamation remains an important bottleneck. No 1B general
 workload or parallel physical writer claim. See BENCHMARKS.md.
+
+### 2026-12-29 local shared snapshots and mandatory PQ owner path
+Ordinary shared relational pin-aware opt-in reuse protects both durable
+roots and active snapshot generation leases. 21 regression tests passed
+(two intentional child-process ignores); mixed workload exact at 1M rows,
+30k changes, 20k old-snapshot reads. File and time tradeoffs in BENCHMARKS.
+Mandatory ATOMENC3 local raw/relational owner-only envelope implemented;
+15 Rust security tests passed, one intentional child-process ignore;
+actual Python and Node native integration passed. New SDK package workflows
+must pass across the platform matrix before publication. No external
+monotonic anchor, managed PQ-only rekey, HSM, billion-row mutable/rekey or
+general remote live resume proof yet.

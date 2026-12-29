@@ -20,11 +20,11 @@ def platform_files():
     static_name="atomdb.lib" if system=="windows" else "libatomdb.a"
     cli="atomdb.exe" if system=="windows" else "atomdb"
     return system,arch,os_name,native_name,static_name,cli
-def add_licenses(stage,cargo):
+def add_licenses(stage,cargo,features=None):
     rustc_info=subprocess.check_output(["rustc","-vV"],cwd=ROOT,text=True)
     host=next((line.split(": ",1)[1] for line in rustc_info.splitlines() if line.startswith("host: ")),None)
     if not host:raise ValueError("rustc host target unavailable")
-    metadata=json.loads(subprocess.check_output([cargo,"metadata","--offline","--locked","--filter-platform",host,"--format-version","1"],cwd=ROOT))
+    metadata=json.loads(subprocess.check_output([cargo,"metadata","--offline","--locked","--filter-platform",host,"--format-version","1"]+ (["--features",features] if features else []),cwd=ROOT))
     inventory=[]
     for pkg in metadata["packages"]:
         if pkg["source"] is None:continue

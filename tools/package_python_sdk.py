@@ -91,7 +91,7 @@ def main():
             raise RuntimeError(f"Rust native host mismatch: expected {expected}")
     if args.build_native:
         subprocess.run(["cargo", "fetch", "--locked"], cwd=ROOT, env=cargo_env, check=True)
-        subprocess.run(["cargo", "build", "--release", "--locked", "--offline", "--lib"],
+        subprocess.run(["cargo", "build", "--release", "--locked", "--offline", "--features", "pq-identity", "--lib"],
                        cwd=ROOT, env=cargo_env, check=True)
     system, arch, _, name, _, _ = platform_files()
     native = args.target_dir.resolve() / name
@@ -103,6 +103,9 @@ def main():
     lib.atomdb_abi_version.restype = ctypes.c_uint32
     if lib.atomdb_abi_version() != 1:
         raise ValueError("native ABI mismatch")
+    lib.atomdb_pq_owner_capability.restype = ctypes.c_uint32
+    if lib.atomdb_pq_owner_capability() != 3:
+        raise ValueError("mandatory embedded PQ capability required")
     tag = wheel_tag(system, arch, native)
     dist = "atomdb_sdk-0.4.0.dist-info"
     entries = {
@@ -113,7 +116,7 @@ def main():
         "atomdb_native/BUILD.json": json.dumps({
             "commit":args.commit, "version":"0.4.0", "abi":1, "platform":tag,
             "pre_repair_native_sha256":hashlib.sha256(native.read_bytes()).hexdigest(),
-            "scope":"embedded native preview"
+            "scope":"embedded native preview", "pq_owner_capability":3
         }, indent=2).encode("utf-8"),
         f"{dist}/WHEEL": f"Wheel-Version: 1.0\nGenerator: atomdb-wheel-packager 1\nRoot-Is-Purelib: false\nTag: py3-none-{tag}\n".encode(),
     }
@@ -127,7 +130,7 @@ def main():
                 raise ValueError("unsafe symlink in dependency license inventory")
             shutil.copytree(inventory, stage/"third-party-licenses")
         else:
-            add_licenses(stage, "cargo")
+            add_licenses(stage, "cargo", "pq-identity")
         notices = list((stage/"third-party-licenses").rglob("*"))
         for notice in notices:
             if notice.is_file():

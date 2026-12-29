@@ -73,6 +73,24 @@ int32_t atomdb_rel_backup(atomdb_handle handle,const uint8_t *path,size_t path_l
 int32_t atomdb_restore_encrypted(const uint8_t *source,size_t source_len,const uint8_t *dest,size_t dest_len,
  const uint8_t *archive_password,size_t archive_password_len,const uint8_t *archive_key,size_t archive_key_len,
  const uint8_t *db_password,size_t db_password_len,const uint8_t *db_key,size_t db_key_len);
+/* Optional native PQ owner API. Feature capability bit 1: detached Rust
+ * recovery, bit 2: mandatory PQ-only ATOMENC3 C create/open/rotate.
+ * Owner private raw key bytes are high privilege: securely keep/zeroize
+ * caller-owned buffers, do not send/store them in a remote verifier.
+ * All output buffers must be valid and exact length; anchor retained
+ * independently and updated only after successful committed operations. */
+#define ATOMDB_PQ_PUBLIC_KEY_BYTES 1184
+#define ATOMDB_PQ_PRIVATE_KEY_BYTES 2400
+#define ATOMDB_ROLLBACK_ANCHOR_BYTES 112
+uint32_t atomdb_pq_owner_capability(void);
+int32_t atomdb_pq_owner_keypair(uint8_t *public_out,size_t public_len,uint8_t *private_out,size_t private_len);
+int32_t atomdb_pq_only_create(const uint8_t *path,size_t path_len,uint32_t relational,uint32_t page_size,
+ const uint8_t *public_key,size_t public_len,atomdb_handle *out);
+int32_t atomdb_pq_only_open_anchored(const uint8_t *path,size_t path_len,uint32_t relational,
+ const uint8_t *public_key,size_t public_len,const uint8_t *private_key,size_t private_len,
+ const uint8_t *anchor,size_t anchor_len,atomdb_handle *out);
+int32_t atomdb_capture_rollback_anchor(atomdb_handle handle,uint8_t *out,size_t out_len);
+int32_t atomdb_pq_only_rotate(atomdb_handle handle,const uint8_t *public_key,size_t public_len,uint64_t *generation);
 int32_t atomdb_close(atomdb_handle handle);
 /* Exclusive local embedded handle only. Read cache may be zero; both
  * budgets <=64 MiB; dirty staging >= page size. Not an OS memory quota. */

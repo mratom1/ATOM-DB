@@ -10,6 +10,12 @@ on:
       - 'src/server.rs'
       - 'src/remote_sql.rs'
       - 'src/pq_dek_envelope.rs'
+      - 'src/pq_only_envelope.rs'
+      - 'tests/pq_only.rs'
+      - 'src/packed_reuse.rs'
+      - 'src/snapshot.rs'
+      - 'tests/shared_snapshot_reuse.rs'
+      - 'sdk/python/test_pq_only.py'
       - 'src/rotatable_envelope.rs'
       - 'src/encrypted_file.rs'
       - 'src/managed_rotation.rs'
@@ -31,6 +37,12 @@ on:
       - 'src/server.rs'
       - 'src/remote_sql.rs'
       - 'src/pq_dek_envelope.rs'
+      - 'src/pq_only_envelope.rs'
+      - 'tests/pq_only.rs'
+      - 'src/packed_reuse.rs'
+      - 'src/snapshot.rs'
+      - 'tests/shared_snapshot_reuse.rs'
+      - 'sdk/python/test_pq_only.py'
       - 'src/rotatable_envelope.rs'
       - 'src/encrypted_file.rs'
       - 'src/managed_rotation.rs'
@@ -60,3 +72,4 @@ jobs:
           CARGO_BUILD_JOBS: "2"
       - run: cargo +1.90.0 build --release --locked --offline --features server-pq --lib
       - run: ATOMDB_NATIVE_LIBRARY="$PWD/target/release/libatomdb.so" python3 tools/migration/test_sqlite_migration.py
+      - run: ATOMDB_NATIVE_LIBRARY="$PWD/target/release/libatomdb.so" python3 sdk/python/test_pq_only.py -v
