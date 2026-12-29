@@ -1,0 +1,7 @@
+writer_profile total_s=2.465182 read_pages=81480 logical_read_bytes=333742080 read_s=0.166425 decode_calls=163186 decode_s=0.234144 leaf_layout_calls=103303 leaf_layout_s=0.008951 written_pages=87961 logical_write_bytes=360288256 recycled_pages=0 leaf=53421 inner=34540 blob=0 other=0 key_only_leaf=37560 key_only_entries=4817445 row_leaf_entries=227218 role_disabled=15883 role_plain=70779 role_catalog=100 role_numeric_posting=1199 role_hash_posting=0 alloc_s=0.010056 encode_s=0.153363 write_s=0.836236 data_sync_count=100 data_sync_s=0.349765 header_sync_count=100 header_sync_s=0.148904 unclassified_s=0.557340
+records=1000000 mutation_triplets=10000 final_verified=1000000 old_snapshot_reads=20000 encryption=false compact=false page_size=4096 cache_mib=8 dirty_mib=8 reuse=false
+reuse_enable_s=0.000000 refresh_growth_pages=2048 reused_allocations=0 refreshes=0 available_pages=0 pinned_generations=0 bitmap_limited=false
+bulk_s=0.973307 index_s=0.442613 initial_verify_s=2.156077 write_s=2.465182 concurrent_wall_s=2.768434 final_verify_s=2.227050 before_bytes=395091968 after_bytes=755380224
+batch_commit_us p50=21292.533 p95=39377.815 p99=57679.040 max=57929.441
+snapshot_reader_0_us p50=16.545 p95=60.262 p99=1915.252 max=92238.302
+snapshot_reader_1_us p50=16.645 p95=44.187 p99=1430.087 max=90412.665

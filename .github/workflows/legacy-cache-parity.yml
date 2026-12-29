@@ -1,0 +1,63 @@
+name: ATOM DB legacy cache parity verification
+on:
+  push:
+    branches: ['performance/legacy-cache-parity']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 8c3fe6048e68686f130efb82335aa2ecea9fbc7a
+          path: prior
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - name: Durability, hostile files, rollback and PQ regression
+        run: cargo +1.90.0 test --release --locked --features pq-identity --test batch_update --test relational_reuse --test shared_snapshot_reuse --test hostile_files --test property_model --test pq_only --test compact_relational -- --test-threads=1
+      - name: Build exact candidates
+        run: |
+          set -euo pipefail
+          mkdir -p result "$RUNNER_TEMP/scratch"
+          uname -a > result/platform.txt
+          lscpu >> result/platform.txt
+          df -h "$RUNNER_TEMP" >> result/platform.txt
+          cargo +1.90.0 build --release --locked --example variable_sql_concurrency_bench
+          cp target/release/examples/variable_sql_concurrency_bench "$RUNNER_TEMP/current"
+          (cd prior && cargo +1.90.0 build --release --locked --example variable_sql_concurrency_bench)
+          cp prior/target/release/examples/variable_sql_concurrency_bench "$RUNNER_TEMP/prior"
+          cc -O3 tools/benchmarks/sqlite_variable_sql_concurrency.c -lsqlite3 -pthread -o "$RUNNER_TEMP/sqlite-bench"
+      - name: Same-host durable parity, three runs each
+        run: |
+          set -euo pipefail
+          run_one() {
+            local mode="$1" n="$2" rep="$3"
+            case "$mode" in
+              sqlite) "$RUNNER_TEMP/sqlite-bench" "$n" "$RUNNER_TEMP/scratch" 10000 ;;
+              before) "$RUNNER_TEMP/prior" "$n" "$RUNNER_TEMP/scratch" 10000 plain append 2048 legacy 4096 ;;
+              after) "$RUNNER_TEMP/current" "$n" "$RUNNER_TEMP/scratch" 10000 plain append 2048 legacy 4096 ;;
+            esac | tee "result/$mode-$n-$rep.log"
+          }
+          for n in 1000000 10000000; do
+            for rep in 1 2 3; do
+              case "$rep" in
+                1) order="before after sqlite" ;;
+                2) order="sqlite after before" ;;
+                3) order="after sqlite before" ;;
+              esac
+              for mode in $order; do run_one "$mode" "$n" "$rep"; done
+            done
+          done
+          python3 tools/benchmarks/summarize_matched.py result --modes before after sqlite > result/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: legacy-cache-parity-evidence
+          path: result/
+          if-no-files-found: warn
