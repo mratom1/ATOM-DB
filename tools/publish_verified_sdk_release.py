@@ -132,9 +132,14 @@ def release_list():
 def publish(manifest, temp):
     need(os.environ.get("GITHUB_REPOSITORY")==REPO and os.environ.get("GITHUB_REF")=="refs/heads/main","publish restricted to approved main repo")
     target=manifest["target"];tag=manifest["tag"]
-    need(bool(SHA.fullmatch(target)) and tag=="sdk-0.4.0-licensed-20261227","unexpected approved release identity")
+    need(bool(SHA.fullmatch(target)) and tag in {"sdk-0.4.0-licensed-20261227", "sdk-0.4.0-cache-hotfix-20261229"},"unexpected approved release identity")
+    hotfix=tag=="sdk-0.4.0-cache-hotfix-20261229"
+    retire={} if hotfix else RETIRE
+    if hotfix:
+        need(target=="995d2e1ef914b641730f87b899a8dfb44fe43bc1","unexpected hotfix target")
+        need(all(it["source"]==target and (it["platform"]!="android" or it["runtime"]["source"]==target) for it in manifest["packages"]),"hotfix artifacts must use exact target")
     need(set(x["platform"] for x in manifest["packages"])==PLATFORMS and len(manifest["packages"])==len(PLATFORMS),"all eight target packages required")
-    need({int(x["id"]):x["tag"] for x in manifest["retire"]}==RETIRE,"unexpected retirement manifest")
+    need({int(x["id"]):x["tag"] for x in manifest["retire"]}==retire,"unexpected retirement manifest")
     # No native engine, SDK ABI or storage changes between the exact licensed source artifacts and target.
     def compare_source(source):
         if source==target:return
@@ -211,11 +216,11 @@ Download the native asset for your OS/CPU; verify SHA256SUMS before use. LICENSE
     need(ref["type"]=="commit" and ref["sha"]==target,"release tag not pinned to approved source")
     # Only remove exact approved old release objects, not their corresponding Git tags.
     for old in release_list():
-        if old["id"] in RETIRE:
-            need(old["tag_name"]==RETIRE[old["id"]],"retirement identity mismatch")
+        if old["id"] in retire:
+            need(old["tag_name"]==retire[old["id"]],"retirement identity mismatch")
             api(f"releases/{old['id']}","--method","DELETE")
     final=release_list()
-    need(not any(x["id"] in RETIRE for x in final),"old releases still visible")
+    need(not any(x["id"] in retire for x in final),"old releases still visible")
     need(any(x["tag_name"]==tag and not x["draft"] for x in final),"new release missing")
     print(f"Published and readback-verified: https://github.com/{REPO}/releases/tag/{tag}")
 
