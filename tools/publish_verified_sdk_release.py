@@ -132,13 +132,15 @@ def release_list():
 def publish(manifest, temp):
     need(os.environ.get("GITHUB_REPOSITORY")==REPO and os.environ.get("GITHUB_REF")=="refs/heads/main","publish restricted to approved main repo")
     target=manifest["target"];tag=manifest["tag"]
-    need(bool(SHA.fullmatch(target)) and tag in {"sdk-0.4.0-licensed-20261227", "sdk-0.4.0-cache-hotfix-20261229"},"unexpected approved release identity")
-    hotfix=tag=="sdk-0.4.0-cache-hotfix-20261229"
+    need(bool(SHA.fullmatch(target)) and tag in {"sdk-0.4.0-licensed-20261227", "sdk-0.4.0-cache-hotfix-20261229", "sdk-0.4.0-cache-hotfix-20261229-seven-platforms"},"unexpected approved release identity")
+    partial=tag=="sdk-0.4.0-cache-hotfix-20261229-seven-platforms"
+    hotfix=partial or tag=="sdk-0.4.0-cache-hotfix-20261229"
     retire={} if hotfix else RETIRE
     if hotfix:
         need(target=="995d2e1ef914b641730f87b899a8dfb44fe43bc1","unexpected hotfix target")
         need(all(it["source"]==target and (it["platform"]!="android" or it["runtime"]["source"]==target) for it in manifest["packages"]),"hotfix artifacts must use exact target")
-    need(set(x["platform"] for x in manifest["packages"])==PLATFORMS and len(manifest["packages"])==len(PLATFORMS),"all eight target packages required")
+    required=PLATFORMS-{"macos-arm64"} if partial else PLATFORMS
+    need(set(x["platform"] for x in manifest["packages"])==required and len(manifest["packages"])==len(required),"exact approved target packages required")
     need({int(x["id"]):x["tag"] for x in manifest["retire"]}==retire,"unexpected retirement manifest")
     # No native engine, SDK ABI or storage changes between the exact licensed source artifacts and target.
     def compare_source(source):
@@ -177,7 +179,7 @@ def publish(manifest, temp):
         shutil.copy2(binary,staging/binary.name)
         inventory.append({"platform":platform,"filename":binary.name,"bytes":binary.stat().st_size,"sha256":digest,"source":it["source"],"run":it["run"],"artifact":artifact_id,"verified_files":files})
     (staging/"LICENSE").write_bytes(license_bytes);(staging/"NOTICE").write_bytes(notice_bytes)
-    (staging/"RELEASE-MANIFEST.json").write_text(json.dumps({"tag":tag,"target":target,"license":"Apache-2.0","packages":inventory},indent=2)+"\n")
+    (staging/"RELEASE-MANIFEST.json").write_text(json.dumps({"tag":tag,"target":target,"license":"Apache-2.0","packages":inventory,"missing_platforms":sorted(PLATFORMS-required)},indent=2)+"\n")
     (staging/"SHA256SUMS").write_text("".join(f"{sha256(p)}  {p.name}\n" for p in sorted(staging.iterdir())))
     notes=temp/"notes.md"
     notes.write_text("""# ATOM DB 0.4.0 — licensed developer preview
@@ -189,11 +191,14 @@ Download the native asset for your OS/CPU; verify SHA256SUMS before use. LICENSE
 
 မြန်မာ။ Apache 2.0 အောက်ရှိ native SDK developer preview ဖြစ်သည်။ စစ်ဆေးထားသော OS/CPU package ကို ရွေး၍ SHA256SUMS စစ်ပါ။ Android x86_64 emulator၊ iOS simulator စစ်ဆေးချက်နှင့် desktop native package များကိုသာ အတည်ပြုထားသည်။ Android ARM64 ဖုန်းအစစ်၊ iOS ဖုန်းအစစ်နှင့် Web/WASM runtime မပြီးသေးပါ။ Commercial app တွင် license စည်းကမ်းအတိုင်း အခမဲ့အသုံးပြုနိုင်သည်။
 """,encoding="utf-8")
+    if partial:
+        with notes.open("a", encoding="utf-8") as f:
+            f.write("\n**Seven-platform cache hotfix preview.** Apple Silicon embedded SDK packaging was repeatedly cancelled by GitHub Actions; this release does not include macOS ARM64. Separate Apple Silicon PQ runtime CI passed, but that is not an embedded package. The previous eight-platform preview remains available: https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227. The npm and PyPI releases are unchanged.\n\nမြန်မာ။ ယခု hotfix တွင် platform ၇ ခုသာပါသည်။ macOS Apple Silicon embedded SDK build ကို GitHub က ပယ်ဖျက်ခဲ့၍ မပါသေးပါ။ ယခင် ၈ ခုပါ release ကို ဆက်လက်ရယူနိုင်ပါသည်။ npm/PyPI မပြောင်းလဲသေးပါ။\n")
     # A retry after publication can finish retirement, but cannot overwrite any asset.
     existing=[x for x in release_list() if x["tag_name"]==tag]
     need(len(existing)<=1,"duplicate release tag")
     if not existing:
-        gh("release","create",tag,"--repo",REPO,"--target",target,"--draft","--prerelease","--title","ATOM DB 0.4.0 — Apache-2.0 Native SDK Preview","--notes-file",notes,*sorted(staging.iterdir()))
+        gh("release","create",tag,"--repo",REPO,"--target",target,"--draft","--prerelease","--title",("ATOM DB 0.4.0 — Seven-platform Cache Hotfix Preview" if partial else "ATOM DB 0.4.0 — Apache-2.0 Native SDK Preview"),"--notes-file",notes,*sorted(staging.iterdir()))
     current=[x for x in release_list() if x["tag_name"]==tag]
     need(len(current)==1 and current[0]["prerelease"],"new release absent or not preview")
     actual={x["name"]:x for x in current[0]["assets"]}
