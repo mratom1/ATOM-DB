@@ -211,3 +211,12 @@ JNIEXPORT jlong JNICALL Java_com_atomdb_AtomDatabase_nativePqOpen(JNIEnv *e,jcla
 JNIEXPORT jlong JNICALL Java_com_atomdb_AtomDatabase_nativeCommittedGeneration(JNIEnv *e,jclass c,jlong h){(void)c;uint64_t g=0;error(e,atomdb_relational_generation((uint64_t)h,&g));return (jlong)g;}
 JNIEXPORT jbyteArray JNICALL Java_com_atomdb_AtomDatabase_nativeAnchor(JNIEnv *e,jclass c,jlong h){(void)c;uint8_t a[ATOMDB_ROLLBACK_ANCHOR_BYTES];int32_t rc=atomdb_capture_rollback_anchor((uint64_t)h,a,sizeof a);error(e,rc);return rc==ATOMDB_OK?output(e,a,sizeof a):NULL;}
 JNIEXPORT jlong JNICALL Java_com_atomdb_AtomDatabase_nativePqRotate(JNIEnv *e,jclass c,jlong h,jbyteArray pub){(void)c;bytes p={0};uint64_t g=0;if(input(e,pub,ATOMDB_PQ_PUBLIC_KEY_BYTES,&p))error(e,atomdb_pq_only_rotate((uint64_t)h,p.p,p.n,&g));wipe(&p);return (jlong)g;}
+
+JNIEXPORT jbyteArray JNICALL Java_com_atomdb_AtomDatabase_nativePqFreshCopy(JNIEnv *e,jclass c,jlong h,jbyteArray path,jbyteArray pub,jbyteArray priv){
+    (void)c;bytes p={0},u={0},k={0};uint8_t a[ATOMDB_ROLLBACK_ANCHOR_BYTES];jbyteArray result=NULL;
+    if(input(e,path,32768,&p)&&input(e,pub,ATOMDB_PQ_PUBLIC_KEY_BYTES,&u)&&input(e,priv,ATOMDB_PQ_PRIVATE_KEY_BYTES,&k)){
+        int32_t rc=atomdb_pq_fresh_copy((uint64_t)h,p.p,p.n,u.p,u.n,k.p,k.n,a,sizeof a);
+        error(e,rc);if(rc==ATOMDB_OK)result=output(e,a,sizeof a);
+    }
+    wipe(&p);wipe(&u);wipe(&k);return result;
+}

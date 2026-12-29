@@ -1,0 +1,47 @@
+name: ATOM DB PostgreSQL matched workload
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['tools/benchmarks/postgres_variable_sql_concurrency.py','.github/workflows/real-workload-comparison.yml']
+permissions:
+  contents: read
+jobs:
+  comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: atomqa
+          POSTGRES_PASSWORD: fixture-only-not-production
+          POSTGRES_DB: atomqa
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U atomqa -d atomqa"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      ATOMDB_POSTGRES_TEST_DSN: postgresql://atomqa:fixture-only-not-production@127.0.0.1:5432/atomqa
+      ATOMDB_DISPOSABLE_BENCH: '1'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'psycopg[binary]==3.3.11'
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo +1.90.0 build --release --locked --example variable_sql_concurrency_bench
+      - name: Matched plaintext dataset on same host
+        run: |
+          mkdir result
+          target/release/examples/variable_sql_concurrency_bench 1000000 "$RUNNER_TEMP" 10000 plain append 2048 | tee result/atomdb.log
+          python tools/benchmarks/postgres_variable_sql_concurrency.py 1000000 10000 | tee result/postgres.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: matched-workload-results
+          path: result/
+          if-no-files-found: warn

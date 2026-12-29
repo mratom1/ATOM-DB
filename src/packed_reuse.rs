@@ -90,9 +90,12 @@ pub(crate) struct ReusePool{
     last_release:u64,
     cached_pin_roots:Vec<Meta>,
     cached_pin_bits:Vec<u8>,
+    last_scan_pages:u64,
+    last_scan_reused:u64,
+    refresh_backoff:u64,
 }
 impl ReusePool{
-    fn new(policy:ReusePolicy,relational:bool)->Self{Self{policy,relational,free:BTreeSet::new(),quarantine:BTreeSet::new(),next_refresh:0,stats:ReuseStats::default(),pins:None,last_release:0,cached_pin_roots:Vec::new(),cached_pin_bits:Vec::new()}}
+    fn new(policy:ReusePolicy,relational:bool)->Self{Self{policy,relational,free:BTreeSet::new(),quarantine:BTreeSet::new(),next_refresh:0,stats:ReuseStats::default(),pins:None,last_release:0,cached_pin_roots:Vec::new(),cached_pin_bits:Vec::new(),last_scan_pages:0,last_scan_reused:0,refresh_backoff:1}}
     pub(crate) fn stats(&self)->ReuseStats{ReuseStats{available:self.free.len() as u64,..self.stats}}
     pub(crate) fn has_after(&self,minimum:u64)->bool{
         minimum.checked_add(1).is_some_and(|from|self.free.range(from..).next().is_some())
@@ -122,11 +125,29 @@ impl ReusePool{
     }
     fn refresh(&mut self,db:&mut Db)->Result<()>{
         self.free.clear();
+        // Shared relational mixed runs can recycle their own private pages,
+        // making frequent full-root censuses almost useless. Adapt the next
+        // scan interval to actual reclaimed vs newly allocated frames. This
+        // only delays discovery of free pages, never expands eligibility.
+        if self.pins.is_some()&&self.stats.refreshes>0{
+            let growth=db.m.pages.saturating_sub(self.last_scan_pages);
+            let reused=self.stats.reused_allocations.saturating_sub(self.last_scan_reused);
+            if growth>0&&reused.saturating_mul(4)<growth{
+                self.refresh_backoff=self.refresh_backoff.saturating_mul(2).min(16);
+            }else{self.refresh_backoff=1;}
+        }
+        self.last_scan_pages=db.m.pages;
+        self.last_scan_reused=self.stats.reused_allocations;
         self.stats.refreshes=self.stats.refreshes.saturating_add(1);
-        self.next_refresh=db.m.pages.saturating_add(self.policy.refresh_growth_pages.max(db.m.pages/20));
+        self.next_refresh=db.m.pages.saturating_add(self.policy.refresh_growth_pages.max(db.m.pages/20).saturating_mul(self.refresh_backoff));
         self.stats.bitmap_limited=false;
         let pinned=if let Some(pins)=&self.pins{
-            let (roots,revision)=pins.capture()?;self.last_release=revision;
+            let (roots,revision)=pins.capture()?;
+            if revision!=self.last_release{
+                self.refresh_backoff=1;
+                self.next_refresh=db.m.pages.saturating_add(self.policy.refresh_growth_pages.max(db.m.pages/20));
+            }
+            self.last_release=revision;
             let Some(roots)=roots else{
                 self.cached_pin_roots.clear();self.cached_pin_bits=Vec::new();
                 self.stats.bitmap_limited=true;return Ok(());

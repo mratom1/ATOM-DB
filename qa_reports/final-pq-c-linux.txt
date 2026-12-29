@@ -1,0 +1,2 @@
+C ABI mandatory PQ-only atomic rollback and owner rotation passed
+C ABI smoke passed

@@ -297,17 +297,41 @@ impl GroupCountSorter{
 }
 /// Internal bounded encrypted external sort of unsigned hash/row-ID pairs.
 /// Keeps no row payload or original key text in spill runs.
-pub(crate) struct IndexPairSorter(Sorter);
+pub(crate) struct IndexPairSorter{
+    pairs:Vec<(u64,u64)>,
+    max_pairs:usize,
+    spill_run_bytes:usize,
+    external:Option<Sorter>,
+}
 impl IndexPairSorter{
-    pub(crate) fn new()->Self{Self(Sorter::new(Order::single(0,false),RUN_BYTES,DISK_BYTES))}
-    pub(crate) fn push(&mut self,hash:u64,row_id:u64)->Result<()>{
-        self.0.push(SortRow{id:row_id,values:vec![Value::Unsigned(hash)]})
+    /// Compact fixed-size pairs fit eight times as many keys in a bounded
+    /// working set as the general row representation. Larger workloads
+    /// switch to the existing fully authenticated encrypted external sort.
+    pub(crate) fn new(memory_bytes:usize)->Self{
+        let budget=memory_bytes.clamp(4096,16*1024*1024);
+        Self{pairs:Vec::new(),max_pairs:budget/16,spill_run_bytes:budget.min(RUN_BYTES),external:None}
     }
-    pub(crate) fn finish(self,mut visit:impl FnMut(u64,u64)->Result<()>)->Result<()>{
-        self.0.finish(|row|{
-            if let [Value::Unsigned(hash)]=row.values.as_slice(){visit(*hash,row.id)}
-            else{Err(Error::Corrupt("index sort pair shape"))}
-        })
+    pub(crate) fn push(&mut self,hash:u64,row_id:u64)->Result<()>{
+        if self.external.is_none()&&self.pairs.len()==self.max_pairs{
+            let mut sorter=Sorter::new(Order::single(0,false),self.spill_run_bytes,DISK_BYTES);
+            for (key,id) in std::mem::take(&mut self.pairs){sorter.push(SortRow{id,values:vec![Value::Unsigned(key)]})?;}
+            self.external=Some(sorter);
+        }
+        if let Some(s)=self.external.as_mut(){s.push(SortRow{id:row_id,values:vec![Value::Unsigned(hash)]})}
+        else{
+            if self.pairs.len()==self.pairs.capacity(){
+                let cap=self.pairs.capacity();let next=cap.saturating_mul(2).max(64).min(self.max_pairs);
+                self.pairs.try_reserve_exact(next-cap).map_err(|_|Error::Invalid("index pair memory allocation"))?;
+            }
+            self.pairs.push((hash,row_id));Ok(())
+        }
+    }
+    pub(crate) fn finish(mut self,mut visit:impl FnMut(u64,u64)->Result<()>)->Result<()>{
+        if let Some(s)=self.external.take(){
+            return s.finish(|row|if let [Value::Unsigned(hash)]=row.values.as_slice(){visit(*hash,row.id)}else{Err(Error::Corrupt("index sort pair shape"))});
+        }
+        self.pairs.sort_unstable();
+        for (key,id) in self.pairs{visit(key,id)?;}Ok(())
     }
 }
 fn ordered_desc_index<'a>(t:&'a crate::relational::TableInfo,q:&SortQuery)->Option<&'a str>{
@@ -379,6 +403,15 @@ pub(super) fn execute(tx:&mut RelTx<'_>,q:SortQuery,control:&mut QueryControl,ou
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn compact_pair_sort_exact_in_memory_and_authenticated_external_fallback(){
+        for count in [200usize,1200]{
+            let mut sorter=IndexPairSorter::new(4096);let mut expected=Vec::new();
+            for id in (0..count as u64).rev(){let key=(id.wrapping_mul(7919))%37;sorter.push(key,id).unwrap();expected.push((key,id));}
+            assert_eq!(sorter.external.is_some(),count>256);
+            expected.sort_unstable();let mut got=Vec::new();sorter.finish(|k,id|{got.push((k,id));Ok(())}).unwrap();assert_eq!(got,expected);
+        }
+    }
     fn row(id:u64,text:&str)->SortRow{SortRow{id,values:vec![Value::Text(text.into())]}}
     fn make_run(spill:&mut Spill)->Run{
         let mut w=spill.writer().unwrap();w.row(spill,&row(1,"private-marker-aaaaaaaa")).unwrap();w.row(spill,&row(2,"private-marker-bbbbbbbb")).unwrap();w.finish(spill).unwrap()

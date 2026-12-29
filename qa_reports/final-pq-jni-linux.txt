@@ -1,0 +1,2 @@
+JNI PQ-only atomic rollback and anchored owner rotation PASS
+JNI smoke passed

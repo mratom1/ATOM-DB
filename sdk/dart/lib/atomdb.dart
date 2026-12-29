@@ -529,6 +529,12 @@ final class AtomDatabase {
     final f=_lib._native.lookupFunction<Int32 Function(Uint64,Pointer<Uint8>,Size),int Function(int,Pointer<Uint8>,int)>('atomdb_capture_rollback_anchor');
     final a=calloc<Uint8>(112);try{_lib._ok(f(_handle,a,112));return _bytes(a,112);}finally{_wipeFree(a,112);}
   });
+  Uint8List freshPqCopy(String destination,AtomPqOwner owner)=>_call((){
+    final f=_lib._native.lookupFunction<Int32 Function(Uint64,Pointer<Uint8>,Size,Pointer<Uint8>,Size,Pointer<Uint8>,Size,Pointer<Uint8>,Size),int Function(int,Pointer<Uint8>,int,Pointer<Uint8>,int,Pointer<Uint8>,int,Pointer<Uint8>,int)>('atomdb_pq_fresh_copy');
+    final b=utf8.encode(destination),p=_copy(b),k=_copy(owner.publicKey),q=_copy(owner.privateKey),a=calloc<Uint8>(112);
+    try{_lib._ok(f(_handle,p,b.length,k,1184,q,2400,a,112));return _bytes(a,112);}
+    finally{_wipeFree(p,b.length);_wipeFree(k,1184);_wipeFree(q,2400);_wipeFree(a,112);}
+  });
   /// Changes owner wrapping, NOT the current DEK.
   BigInt rotatePqOwner(Uint8List publicKey)=>_call((){
     if(publicKey.length!=1184)throw ArgumentError('invalid PQ public key');

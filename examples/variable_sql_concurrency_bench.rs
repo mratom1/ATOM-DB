@@ -59,9 +59,12 @@ fn main()->Result<()>{
     let enable_s=enable_start.elapsed().as_secs_f64();
     let stride=n/(2*m);let updates:BTreeSet<u64>=(0..m).map(|i|2*i*stride).collect();
     let deletes:BTreeSet<u64>=updates.iter().map(|k|k+1).collect();
+    // Hold the original generation until writer and both readers finish,
+    // independently of reader scheduling; equivalent to a pinned SQLite WAL snapshot.
+    let retained=shared.snapshot()?;
     let b=Arc::new(Barrier::new(3));let mut handles=Vec::new();
     for i in 0..2{
-        let snapshot=shared.snapshot()?;let gate=b.clone();
+        let snapshot=retained.clone();let gate=b.clone();
         handles.push(thread::spawn(move ||->Result<Lat>{
             let mut seed=501+i;let mut times=Vec::with_capacity(10000);gate.wait();
             for _ in 0..10000{let id=splitmix(&mut seed)%n;let t=Instant::now();
@@ -83,7 +86,7 @@ fn main()->Result<()>{
     }
     let write_s=start.elapsed().as_secs_f64();let mut readers=Vec::new();
     for h in handles{readers.push(h.join().map_err(|_|Error::Invalid("reader panicked"))??);}
-    let concurrent_s=start.elapsed().as_secs_f64();let w=lat(writes);
+    let concurrent_s=start.elapsed().as_secs_f64();let w=lat(writes);drop(retained);
     let after=shared.stats()?.physical_file_bytes;let (reuse_stats,pins)=shared.snapshot_reuse_stats()?;drop(shared);
     let mut db=if encrypted{RelDb::open_encrypted(&path,PW,None)?}else{RelDb::open(&path)?};db.configure_buffers(8*1024*1024,8*1024*1024)?;
     let start=Instant::now();let mut id=0;let mut final_count=0u64;

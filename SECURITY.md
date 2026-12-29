@@ -326,3 +326,26 @@ protection, and no independent certification is claimed.
 encryption မသုံးဘဲ symmetric AEAD ဖြင့် ကာကွယ်သည်။ Owner key ပြောင်းခြင်း
 သည် DEK အစစ်အသစ် ပြောင်းခြင်းမဟုတ်ပါ။ Trusted anchor ကို DB ပြင်ဆင်ပြီးတိုင်း
 သီးခြား လုံခြုံစွာ သိမ်းထားရမည်။ HSM/TEE အစစ်ဖြင့် စမ်းပြီးဟု မဆိုလိုပါ။
+
+#### Verified fresh-DEK owner copy
+`compact::pq_only_raw` / `pq_only_relational` and C ABI
+`atomdb_pq_fresh_copy` create a **new** ATOMENC3 file with a new randomly
+generated DEK and identity and a recipient owner KEM envelope. They
+verify the reopened staging file using the recipient's private credential
+and exact anchor, compare all source/destination records and relational
+indexes, and publish without replacing an existing pathname. Legacy
+encrypted ATOMENC1/2 may be migrated through this explicit operation.
+No source file mutation or plaintext staging occurs. Unix checks source
+physical size plus 64 MiB free space before staging; this is not a future
+disk reservation, and Windows does not yet have the same preflight.
+Password-wrapped compaction and password archives of an ATOMENC3 source
+are refused; use a fresh owner copy instead. The old source/DEK remains,
+so external retention and revocation of old copies still matter. This
+does not provide online managed epoch cutover, secure erasure, 1B rekey
+proof or external monotonic anchor custody.
+
+မြန်မာ။ Owner key ပြန်ချုပ်ခြင်းသာမဟုတ်ဘဲ DEK အသစ်နှင့် identity အသစ်သုံး၍
+မူရင်းဖိုင်မပျက်ဘဲ ATOMENC3 မိတ္တူအသစ်ကို စစ်ဆေးထုတ်နိုင်သည်။ မူရင်း
+ATOMENC1/2 database ကိုလည်း ဒီနည်းဖြင့် PQ-only format သို့ ရွှေ့နိုင်သည်။
+Existing destination ကို overwrite မလုပ်ပါ။ အရင် key/copy ကို အလိုအလျောက်
+ဖျက်ခြင်း သို့မဟုတ် 1B live managed rekey အောင်ပြီးဟု မဆိုလိုပါ။

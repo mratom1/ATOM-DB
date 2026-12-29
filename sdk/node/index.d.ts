@@ -16,6 +16,7 @@ declare class Handle {
   nativeGeneration():bigint;
   captureRollbackAnchor():Buffer;
   rotatePqOwner(publicKey:Buffer):bigint;
+  freshPqCopy(destination:string,owner:{publicKey:Buffer,privateKey:Buffer}):Buffer;
   check():{tables:bigint,records:bigint};
   close():void;
 }

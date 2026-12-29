@@ -374,3 +374,11 @@ Public key ဖြင့် database ဖန်တီးနိုင်သော�
 Password fallback မရှိ၊ သက်တမ်းကုန် key နှင့် stale anchor တို့ကို
 ငြင်းပယ်သည်။ Android/iOS စက်အစစ်နှင့် cross-platform CI အောင်မှသာ
 အဆိုပါ binaries ကို release အဖြစ် သတ်မှတ်ရမည်။
+
+Fresh owner-DEK copy methods are additive: C `atomdb_pq_fresh_copy`,
+Rust `compact::pq_only_raw/relational`, Python `fresh_pq_copy`,
+Node/Dart/Java `freshPqCopy`, Go/.NET `FreshPqCopy`. Supply a **new path**
+and locally held owner keypair. Result is the exact new anchor; the old
+source remains available unchanged. No existing destination overwrite.
+This is not online managed rotation. Guard version/capability and use
+actual newly built binaries, not the older registry versions.

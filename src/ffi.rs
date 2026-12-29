@@ -277,6 +277,32 @@ pub unsafe extern "C" fn atomdb_pq_only_rotate(handle:u64,public_key:*const u8,p
         }
     })
 }
+/// Verified fresh owner-DEK copy into a new destination; source remains
+/// unchanged. Caller supplies the new local owner keypair for reopen proof.
+#[unsafe(no_mangle)]
+#[allow(unused_variables)]
+pub unsafe extern "C" fn atomdb_pq_fresh_copy(handle:u64,path:*const u8,path_len:usize,
+    public_key:*const u8,public_len:usize,private_key:*const u8,private_len:usize,anchor_out:*mut u8,anchor_len:usize)->i32{
+    boundary(||{
+        if anchor_out.is_null()||anchor_len!=crate::rollback_anchor::ANCHOR_BYTES{return Err(failure(INVALID,"invalid anchor output size"));}
+        #[cfg(not(feature="pq-identity"))] {Err(failure(INVALID,"PQ owner capability unavailable"))}
+        #[cfg(feature="pq-identity")] {
+            let p=unsafe{read_utf8(path,path_len,MAX_PATH)?};
+            if p.is_empty()||p.contains('\0'){return Err(failure(INVALID,"invalid PQ copy destination"));}
+            let public=unsafe{read_bytes(public_key,public_len,crate::pq_dek_envelope::PUBLIC_KEY_BYTES)?};
+            let private=unsafe{read_bytes(private_key,private_len,crate::pq_dek_envelope::PRIVATE_KEY_BYTES)?};
+            let owner=crate::pq_dek_envelope::OwnerKemKey::from_raw(private,public)?;
+            with_db(handle,|db|{
+                let report=match db{
+                    Database::Raw(d)=>crate::compact::pq_only_raw(d,p,&owner)?,
+                    Database::Rel(d)=>crate::compact::pq_only_relational(d,p,&owner)?,
+                    _=>return Err(failure(INVALID,"ordinary encrypted local database required")),
+                };
+                let a=report.anchor.to_bytes();unsafe{ptr::copy_nonoverlapping(a.as_ptr(),anchor_out,anchor_len);}Ok(())
+            })
+        }
+    })
+}
 /// Required length including terminating NUL. If capacity is insufficient,
 /// the copied text is truncated and NUL terminated. Null/0 queries length.
 #[unsafe(no_mangle)]

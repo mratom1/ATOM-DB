@@ -83,4 +83,25 @@ func TestMandatoryPqOwnerAndAtomicBatch(t *testing.T) {
 	if tables != 1 || rows != 2 {
 		t.Fatal(tables, rows)
 	}
+	copyPath := filepath.Join(t.TempDir(), "fresh.atomdb")
+	before, e := db.CaptureRollbackAnchor()
+	must(e)
+	anchor2, e := db.FreshPqCopy(copyPath, owner)
+	must(e)
+	after, e := db.CaptureRollbackAnchor()
+	must(e)
+	if !bytes.Equal(before, after) {
+		t.Fatal("source modified")
+	}
+	if _, e := db.FreshPqCopy(copyPath, owner); e == nil {
+		t.Fatal("clobbered existing file")
+	}
+	copied, e := OpenPqOnly(copyPath, owner, anchor2)
+	must(e)
+	defer copied.Close()
+	tables, rows, e = copied.Check()
+	must(e)
+	if tables != 1 || rows != 2 {
+		t.Fatal(tables, rows)
+	}
 }

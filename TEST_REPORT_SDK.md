@@ -330,3 +330,11 @@ consumer environments (commit 8297ff6731496f7a54dda52260f15dadaa2cf249).
 Windows/macOS/Android/iOS new binary builds and runtimes must be verified
 by their new CI runs; Linux JVM does not establish physical Android runtime.
 See `qa_reports/pq3-*-linux.txt` for actual output.
+
+Fresh DEK/identity verified new PQ owner copy now also passed in the actual
+Linux native C, Python, Node, Go, .NET, Dart and Java/JNI SDKs, including
+no-clobber and exact snapshot anchor/source check. Tests use native locks
+and independent captured anchors; the .NET fixture originally attempted
+to read the locked source directly and was corrected to compare exact
+native anchors instead. No physical Android/Apple fresh-copy claim.
+See `qa_reports/final-pq-*-linux.txt`.

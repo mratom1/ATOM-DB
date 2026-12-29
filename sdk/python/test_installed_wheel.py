@@ -68,4 +68,7 @@ with tempfile.TemporaryDirectory() as td, atomdb.PqOwnerKeyPair.generate(library
         pass
     with atomdb.Database.open_pq_only(library,f,next_owner,next_anchor) as db:
         assert db.check()==(1,2)
+        fresh=Path(td)/"new-pq.atomdb";before=db.capture_rollback_anchor()
+        copy_anchor=db.fresh_pq_copy(fresh,owner);assert db.capture_rollback_anchor()==before
+        with atomdb.Database.open_pq_only(library,fresh,owner,copy_anchor) as copied:assert copied.check()==(1,2)
 print("ACTUAL_INSTALLED_WHEEL_PQ_ONLY_ATOMIC_ROTATION_PASS")

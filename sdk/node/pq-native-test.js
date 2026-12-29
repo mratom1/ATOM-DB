@@ -27,6 +27,12 @@ function testPq(){
   assert.throws(()=>new Database(file,{pqOnly:{...second,anchor}}));
   db=new Database(file,{pqOnly:{...second,anchor:next}});
   assert.deepEqual(db.check(),{tables:1n,records:2n});
+  const copy=path.join(tmp,'fresh.atomdb'),before=db.captureRollbackAnchor();
+  const fresh=db.freshPqCopy(copy,first);
+  assert.deepEqual(db.captureRollbackAnchor(),before);
+  assert.throws(()=>db.freshPqCopy(copy,first));
+  const reopened=new Database(copy,{pqOnly:{...first,anchor:fresh}});
+  try{assert.deepEqual(reopened.check(),{tables:1n,records:2n});}finally{reopened.close();}
   console.log('NODE PQ-ONLY: native atomic/rollback/generation, exact reopen, ML-KEM owner rotation and downgrade denial PASS');
  }finally{if(db)db.close();first.privateKey.fill(0);second.privateKey.fill(0);fs.rmSync(tmp,{recursive:true,force:true});}
 }

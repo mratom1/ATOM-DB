@@ -145,3 +145,16 @@ The single-statement remote SQL surface now supports ACL-filtered `SHOW TABLES [
 ### Embedded atomic typed batch (optional new ABI)
 
 The Rust `sql::execute_local_atomic_batch`, C `atomdb_sql_batch_with_types` and Python `Database.execute_atomic_batch` submit bounded statements in one native transaction. Up to 512 parsed statements and 16 MiB total bound parameter bytes; tokenizer token and text bounds still apply. All statements parsed/bound before transaction; bound values are typed, never reinterpreted as SQL source. Explicit transaction controls in the batch and identifier placeholders are rejected. Failed statement, invalid bind, or precommit callback cancellation rolls back the entire batch. A postcommit notification is not permission to repeat a resolved write. Existing local single-statement prepare, remote authorization and read-only APIs remain unchanged. No remote capability is implied by this embedded symbol.
+
+Adjacent same-table indexed INSERT/UPDATE/DELETE statements now share one
+private catalog run in local scripts/typed batches and already-authorized
+remote batches. Each statement retains order, checked row semantics, affected
+events, cancellation and transaction rollback. SELECT/DDL/table/savepoint
+boundaries close the run. For nonunique numeric indexes on tables without FK
+dependencies, an independently bounded 16,384-member overlay checks
+original/current membership, stages the primary tree within the dirty
+budget, and packs grouped index deltas before publishing the catalog.
+Other index shapes and FK-dependent tables use the existing ordered path.
+Compact fixed-size index-pair sorting uses 4 KiB–16 MiB derived from configured
+read+dirty budgets, then falls back to authenticated external sorting. It
+does not create plaintext spill or load an entire large database.

@@ -1,0 +1,56 @@
+   Compiling atomdb v0.4.0 (<source-checkout>)
+warning: method `sign_topology_body` is never used
+  --> src/pq_identity.rs:63:19
+   |
+18 | impl OwnerSigningKey{
+   | -------------------- method in this implementation
+...
+63 |     pub(crate) fn sign_topology_body(&self,body:&[u8])->Result<[u8;SIGNATURE_BYTES]>{
+   |                   ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: function `verify_account_key_request` is never used
+   --> src/pq_identity.rs:162:15
+    |
+162 | pub(crate) fn verify_account_key_request(public:&[u8],request:&[u8],proof:&[u8])->Result<()>{
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `topology_message` is never used
+   --> src/pq_identity.rs:168:4
+    |
+168 | fn topology_message(body:&[u8])->Result<Vec<u8>>{
+    |    ^^^^^^^^^^^^^^^^
+
+warning: function `verify_topology_body` is never used
+   --> src/pq_identity.rs:173:15
+    |
+173 | pub(crate) fn verify_topology_body(public:&[u8],body:&[u8],signature:&[u8])->Result<()>{
+    |               ^^^^^^^^^^^^^^^^^^^^
+
+warning: method `body` is never used
+   --> src/consensus_log.rs:217:8
+    |
+216 | impl CoveredCommitReceipt{
+    | ------------------------- method in this implementation
+217 |     fn body(self,m:&VerifiedMembership)->Vec<u8>{
+    |        ^^^^
+
+warning: method `body` is never used
+   --> src/consensus_log.rs:274:8
+    |
+265 | impl CommitReceipt{
+    | ------------------ method in this implementation
+...
+274 |     fn body(self,m:&VerifiedMembership)->Vec<u8>{
+    |        ^^^^
+
+warning: `atomdb` (lib test) generated 6 warnings
+    Finished `release` profile [optimized] target(s) in 39.05s
+     Running unittests src/lib.rs (target/release/deps/atomdb-d37af8c96fbf713f)
+
+running 1 test
+test sql::sorting::tests::compact_pair_sort_exact_in_memory_and_authenticated_external_fallback ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 95 filtered out; finished in 0.02s
+

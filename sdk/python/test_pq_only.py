@@ -25,4 +25,16 @@ class Tests(unittest.TestCase):
             with self.assertRaises(AtomError):Database.open_pq_only(LIB,p,next_key,anchor)
             with Database.open_pq_only(LIB,p,next_key,new_anchor) as db:
                 self.assertEqual(db.check(),(1,1))
+    def test_fresh_pq_copy_from_existing_encrypted_database(self):
+        with tempfile.TemporaryDirectory() as d, PqOwnerKeyPair.generate(LIB) as owner:
+            src=Path(d)/"source.atomdb";dest=Path(d)/"new.atomdb"
+            with Database(LIB,src,create=True,password=b"source fixture") as db:
+                db.execute("CREATE TABLE t(id UNSIGNED PRIMARY KEY, word TEXT)")
+                db.execute("INSERT INTO t VALUES(1,'မြန်မာ')")
+                before=db.capture_rollback_anchor()
+                a=db.fresh_pq_copy(dest,owner)
+                self.assertEqual(db.capture_rollback_anchor(),before)
+                with self.assertRaises(AtomError):db.fresh_pq_copy(dest,owner)
+            self.assertEqual(dest.read_bytes()[:8],b"ATOMENC3")
+            with Database.open_pq_only(LIB,dest,owner,a) as db:self.assertEqual(db.check(),(1,1))
 if __name__=="__main__":unittest.main()

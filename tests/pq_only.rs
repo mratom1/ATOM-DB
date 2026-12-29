@@ -46,3 +46,38 @@ fn corrupted_pq_only_slots_and_provider_boundary(){
     }
     let mut db=Db::open_pq_only_anchored(&p,&owner,&anchor).unwrap();assert_eq!(db.get(1).unwrap().unwrap(),b"actual");
 }
+#[test]
+fn fresh_dek_copy_preserves_pq_only_and_data_without_mutating_source(){
+    use atomdb::compact;
+    let dir=tempfile::tempdir().unwrap();
+    let owner=OwnerKemKey::generate().unwrap();let next=OwnerKemKey::generate().unwrap();
+    let src=dir.path().join("raw");let out=dir.path().join("new-raw");
+    let mut db=Db::create_pq_only(&src,4096,owner.public_key()).unwrap();
+    for i in 0..1000{db.put(i,format!("မြန်မာ-{i}").as_bytes()).unwrap();}
+    let old=db.capture_rollback_anchor().unwrap();let before=old.clone();
+    assert!(compact::encrypted_raw(&mut db,dir.path().join("downgrade"),b"pw",None).is_err());
+    assert!(atomdb::backup::raw(&mut db,dir.path().join("password-archive"),b"pw",None).is_err());
+    assert!(!dir.path().join("password-archive").exists());
+    let pq=compact::pq_only_raw(&mut db,&out,&next).unwrap();
+    assert_eq!(pq.copy.records,1000);assert_ne!(pq.anchor.identity(),old.identity());
+    assert_eq!(db.capture_rollback_anchor().unwrap(),before);
+    assert!(compact::pq_only_raw(&mut db,&out,&next).is_err());
+    drop(db);
+    assert!(Db::open_encrypted(&out,b"pw",None).is_err());
+    assert!(Db::open_pq_only_anchored(&out,&owner,&pq.anchor).is_err());
+    assert!(Db::open_pq_only_anchored(&out,&next,&old).is_err());
+    let mut db=Db::open_pq_only_anchored(&out,&next,&pq.anchor).unwrap();
+    assert_eq!(db.get(999).unwrap().unwrap(),"မြန်မာ-999".as_bytes());assert_eq!(db.check().unwrap(),1000);drop(db);
+    let src=dir.path().join("rel");let out=dir.path().join("new-rel");
+    let mut db=RelDb::create_encrypted_rotatable(&src,4096,b"legacy",None).unwrap();
+    sql::execute_script(&mut db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,v TEXT); INSERT INTO t VALUES(1,'မြန်မာ'),(2,'🌍'); CREATE INDEX ix ON t(v)",|_|Ok(())).unwrap();
+    let before=db.capture_rollback_anchor().unwrap();
+    let pq=compact::pq_only_relational(&mut db,&out,&next).unwrap();
+    assert_eq!((pq.copy.tables,pq.copy.records),(1,2));
+    assert_eq!(db.capture_rollback_anchor().unwrap(),before);drop(db);
+    let mut db=RelDb::open_pq_only_anchored(&out,&next,&pq.anchor).unwrap();
+    assert_eq!(db.get("t",1).unwrap().unwrap().values[0],Value::Text("မြန်မာ".into()));
+    assert_eq!(db.check().unwrap(),(1,2));
+    assert!(compact::encrypted_relational(&mut db,dir.path().join("downgrade-rel"),b"pw",None).is_err());
+    assert!(atomdb::backup::relational(&mut db,dir.path().join("password-rel-archive"),b"pw",None).is_err());
+}

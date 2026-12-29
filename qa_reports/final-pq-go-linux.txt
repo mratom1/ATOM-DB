@@ -1,0 +1,6 @@
+=== RUN   TestRealEncryptedCRUDAndSavepoint
+--- PASS: TestRealEncryptedCRUDAndSavepoint (0.61s)
+=== RUN   TestMandatoryPqOwnerAndAtomicBatch
+--- PASS: TestMandatoryPqOwnerAndAtomicBatch (0.04s)
+PASS
+ok  	github.com/mratom1/ATOM-DB/sdk/go	0.658s

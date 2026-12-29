@@ -178,7 +178,15 @@ public final class MainActivity extends Activity {
             boolean oldDenied=false;
             try(AtomDatabase ignored=AtomDatabase.openPqOnly(pqPath,true,owner,next)){ignored.check();}catch(AtomDatabase.AtomDbException e){oldDenied=true;}
             require(oldDenied,"old PQ owner accepted");
-            try(AtomDatabase db=AtomDatabase.openPqOnly(pqPath,true,second,next)){require(db.check().records.equals(BigInteger.valueOf(2)),"PQ reopen exact");}
+            try(AtomDatabase db=AtomDatabase.openPqOnly(pqPath,true,second,next)){
+                require(db.check().records.equals(BigInteger.valueOf(2)),"PQ reopen exact");
+                File fresh=new File(fixtureDir,"pq-fresh.atomdb");byte[] oldHash=db.captureRollbackAnchor();
+                byte[] freshAnchor=db.freshPqCopy(fresh.getAbsolutePath(),owner);
+                require(Arrays.equals(oldHash,db.captureRollbackAnchor()),"fresh copy modified source");
+                try(AtomDatabase copied=AtomDatabase.openPqOnly(fresh.getAbsolutePath(),true,owner,freshAnchor)){
+                    require(copied.check().records.equals(BigInteger.valueOf(2)),"fresh PQ copy exact");
+                }
+            }
         }
 
         return "abi=" + Build.SUPPORTED_ABIS[0] + " api=" + Build.VERSION.SDK_INT +

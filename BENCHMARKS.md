@@ -804,3 +804,51 @@ logs under `benchmarks/`.
 766 MB သို့ လျော့သော်လည်း census အကြိမ်များကြောင့် write ပိုနှေးသည်။
 Threshold 16,384 တွင် 868 MB၊ 34.32 စက္ကန့် ဖြစ်သည်။ SQLite နှင့်
 တူညီသော plaintext workload တွင် latency အားနည်းချက် အမှန်ရှိသေးသည်။
+
+### General mixed indexed DML and compact pair sorting
+On the same 1M deterministic high-entropy fixture, fixed the workload
+harness to retain the original immutable snapshot until **both** readers and
+the writer complete, regardless of their scheduling. New implementation
+groups adjacent same-table point DML in one private catalog run, batches
+checked numeric nonunique membership and primary/outer posting tree staging,
+and backs off ineffective shared reclamation censuses. Compact pair sorting
+uses bounded 16-byte pairs (4 KiB–16 MiB configurable via existing buffers);
+larger sets still spill with authenticated encryption. All rows/indexes and
+20,000 old-snapshot lookups were exact; SQLite is plaintext and synchronous
+FULL/WAL. These are single measured runs, not broad speed rankings.
+
+| Configuration | Initial bytes | After bytes | Index build s | Writer s | Batch P95 ms |
+|--|--:|--:|--:|--:|--:|
+| Native old plaintext append | 395,091,968 | 1,690,357,760 | 12.554 | 9.536 | 111.671 |
+| Native staged plaintext append | 395,091,968 | 755,380,224 | 0.545 | 2.821 | 35.704 |
+| Native old encrypted append | 398,954,384 | 1,706,869,256 | 13.680 | 21.171 | 250.669 |
+| Native staged encrypted append | 398,954,384 | 762,761,080 | 1.388 | 5.631 | 70.737 |
+| SQLite plaintext snapshot pinned | 349,552,640 | 581,814,896 | 0.681 | 1.051 | 21.440 |
+| SQLite plaintext after checkpoint | 349,552,640 | 362,291,200 | — | — | — |
+
+Native plaintext index construction is faster in this specific test (~20%),
+and a prior staggered candidate run measured 0.430 s. Native writer and
+physical size are still worse than SQLite for this particular workload;
+do not compare encrypted native latency as if SQLite provided equivalent
+encryption. No disabled durability. The SQLite main+WAL+SHM and ATOM native
+physical file measurements are separately identified. Same input rows, 100
+durable transactions, 30,000 row changes, old pinned snapshot.
+Fixed 100k CI gate retains exact old snapshots, 3,000 mutations, and checks
+both append/reuse absolute 80 MB ceilings with timings recorded. New
+PostgreSQL comparator uses the same deterministic byte fixture on a
+disposable loopback server with synchronous_commit/fsync enabled; do not
+equate relation+index size with whole-cluster WAL or client TCP timings.
+
+မြန်မာ။ Index build တွင် အခု workload အတွက် SQLite ထက် မြန်သော်လည်း
+write နှင့် file size တွင် SQLite ကို မမီသေးပါ။ Mixed transaction တစ်ခုတွင်
+catalog descriptor အကြိမ်ကြိမ် မရေးဘဲ index နှင့် row tree ကို bounded
+private stage အဖြစ် စုရေးခြင်းဖြင့် encrypted write 21.17s မှ 5.63s သို့
+လျော့သည်။ 100k file-size regression ကို CI ဖြင့် တားထားသည်။ လုံခြုံရေး
+မလျော့ဘဲ ဆက်တိုက်တိုင်းတာရမည်။
+
+The final adaptive encrypted **shared reuse** run recorded 606,734,616 bytes
+after 1M/30k changes, 37,724 reused allocations and five censuses;
+15.883 s writer time (including census overhead) and 5.520 s enable time.
+Encrypted append remains the better writer-latency policy for this run.
+The physical footprint is close to the plaintext SQLite pinned footprint,
+but not smaller and not an equivalent encryption/security comparison.

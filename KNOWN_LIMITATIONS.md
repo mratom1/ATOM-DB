@@ -46,3 +46,16 @@ Exclusive native mode 5/6 can reuse unreachable pages after both superblocks per
 - **Detached owner PQ recovery and Linux hardening:** Rust-only optional ML-KEM-768 envelope wraps the actual ATOMENC2 DEK with mandatory independently trusted exact rollback anchor and redundant credential generation fence. The detached API does not disable existing ATOMENC2 password access. Separate opt-in ATOMENC3 requires ML-KEM-768 and a trusted exact anchor; it has local raw/relational Rust, C, Python and Node source validation. Neither API grants AUTH3 read-only permissions or provides managed/PITR/shared recovery, integrated hardware custody, or fresh-DEK PQ-only rekey. Linux core protection actually verified; strict memory-lock startup denied on the 8 MiB memlock test host (not a successful strict lock). Disk capacity is checked before managed rekey; no capacity reservation or general billion-row rekey proof. Hardware key custody, swap policy and independent security testing remain operational requirements.
 
 - **Strict multi-table SQLite resume:** a read-only consistent SQLite backup snapshot can be captured explicitly as a protected plaintext file and imported using authenticated native typed checkpoints, actual native committed generation and keyset cursors across tables. This requires a closed immutable snapshot/no WAL or journal sidecars, a matching new native atomic-batch ABI and supported strict schema. Unsupported mapped schema, general remote connector crash resume and arbitrary mutable source cursor recovery remain separate.
+
+- **Fresh mandatory PQ owner copy:** local out-of-place verified fresh DEK and
+  identity, including conversion from old encrypted formats, implemented.
+  Source/old ciphertext retained; not managed same-identity live PQ rekey,
+  external HSM/TEE, automatic monotonic anchors, cross-platform power-loss
+  certification or billion-row rekey proof. Unix disk capacity is checked;
+  Windows capacity preflight remains incomplete.
+- **Performance gate:** private mixed DML and compact numeric overlays reduce
+  catalog/index writes; adaptive shared mark scans defer reclamation discovery
+  only. Fixed 100k high-entropy encrypted mixed workload guards both append
+  and reuse size budgets; latency is measured rather than guaranteed on
+  shared CI. No claim of beating all databases, general row size shrink or
+  lock-free MVCC. Compare like durability and encryption.

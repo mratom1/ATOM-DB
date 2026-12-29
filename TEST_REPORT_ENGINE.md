@@ -966,3 +966,13 @@ Ran `cargo test --release --locked --features server-pq --tests -- --test-thread
 ### Live packed/raw reclamation final release gate
 `cargo test --offline --release --locked --features server-pq --tests --no-fail-fast -- --test-threads=1` completed **366 passed, 0 failed, 19 deliberate helper ignores**, 69 result groups; no-default capability check passed, release doc-test command succeeded (0 doc cases). New tests include both-mode exact CRUD, rollback, pool bounds, prior reachable corruption rejection, old superblock exact after reuse, actual child abort with ciphertext bytes overwritten in an unreferenced physical frame but both headers intact, incremental quarantine promotion after the next durable commit and refresh excluding retired private pages. Actual logs in `qa_reports/packed-reuse-final-full-gate.log`, `packed-reuse-final-portable.log`, and `packed-reuse-final-doc.log`. No unexecuted platform tests claimed.
 မြန်မာ။ Live reuse နောက်ဆုံး source ကို Linux release test 366 ခုလုံး အမှန်တကယ်စစ်ပြီး အောင်ခဲ့သည်။ Data page overwrite ဖြစ်နေစဉ် process ကို abort ပြုလုပ်ရာ superblock နှစ်ခုအတိုင်း data မပျက်ဘဲ ပြန်ဖတ်နိုင်ခဲ့သည်။ Platform အားလုံးအတွက် runtime အတည်ပြုချက် မဟုတ်ပါ။
+
+### 2026-12-29 mixed index write and compact pair sort
+31 integration tests passed, three intentionally ignored abort-child
+fixtures executed by their parent tests. Actual bounded overlay segment
+flush (9,000 inserted rows with low dirty/cache buffers), repeated IDs,
+partial postings, unique/FK fallback, callback rollback and reopened
+integrity passed. Compact pair sorter exercised in-memory and authenticated
+external fallback. Actual fixed 100k growth CI gate passed and 1M mutable
+encrypted/plain workloads plus durable SQLite comparator ran. See
+BENCHMARKS.md and qa_reports/parent-stage-tests-linux.txt.

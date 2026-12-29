@@ -1,0 +1,27 @@
+name: ATOM DB shared COW regression
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['src/**','examples/variable_sql_concurrency_bench.rs','tools/benchmarks/shared_reuse_gate.py','tests/shared_snapshot_reuse.rs','.github/workflows/shared-reuse-validation.yml']
+permissions:
+  contents: read
+jobs:
+  pinned:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo +1.90.0 test --locked --release --test shared_snapshot_reuse --test relational_reuse -- --test-threads=1
+      - run: cargo +1.90.0 build --locked --release --example variable_sql_concurrency_bench
+      - run: python3 tools/benchmarks/shared_reuse_gate.py --engine target/release/examples/variable_sql_concurrency_bench --scratch "$RUNNER_TEMP" --output cow-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cow-regression-evidence
+          path: cow-results/
+          if-no-files-found: warn

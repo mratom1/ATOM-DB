@@ -129,3 +129,23 @@ func (d *DB) RotatePqOwner(public []byte) (uint64, error) {
 	err := nativeError(C.atomdb_pq_only_rotate(d.h, bytesPtr(public), C.size_t(len(public)), &g))
 	return uint64(g), err
 }
+
+// FreshPqCopy creates and verifies a new owner-only DEK and identity, no source
+// mutation or destination overwrite. Store the returned anchor independently.
+func (d *DB) FreshPqCopy(path string, owner *PqOwnerKeyPair) ([]byte, error) {
+	if len(path) == 0 || len(path) > 32768 || owner == nil || len(owner.PublicKey) != C.ATOMDB_PQ_PUBLIC_KEY_BYTES || len(owner.PrivateKey) != C.ATOMDB_PQ_PRIVATE_KEY_BYTES {
+		return nil, errors.New("invalid PQ copy destination/owner")
+	}
+	if err := d.localHandleLock(); err != nil {
+		return nil, err
+	}
+	defer d.mu.Unlock()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	p := []byte(path)
+	a := make([]byte, C.ATOMDB_ROLLBACK_ANCHOR_BYTES)
+	if err := nativeError(C.atomdb_pq_fresh_copy(d.h, bytesPtr(p), C.size_t(len(p)), bytesPtr(owner.PublicKey), C.size_t(len(owner.PublicKey)), bytesPtr(owner.PrivateKey), C.size_t(len(owner.PrivateKey)), bytesPtr(a), C.size_t(len(a)))); err != nil {
+		return nil, err
+	}
+	return a, nil
+}

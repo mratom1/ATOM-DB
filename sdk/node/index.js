@@ -45,6 +45,7 @@ class Handle {
   nativeGeneration(){return native.generation(this.#handle);}
   captureRollbackAnchor(){return native.pqAnchor(this.#handle);}
   rotatePqOwner(publicKey){return native.pqRotate(this.#handle,publicKey);}
+  freshPqCopy(destination,owner){return native.pqFreshCopy(this.#handle,destination,owner.publicKey,owner.privateKey);}
   check(){return native.check(this.#handle);}
   close(){native.close(this.#handle);}
 }

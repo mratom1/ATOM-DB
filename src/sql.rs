@@ -1400,6 +1400,11 @@ pub fn execute_script_controlled(
     let mut tx = db.transaction()?;
     let mut stmts=stmts.into_iter().peekable();
     while let Some(s)=stmts.next() {
+        if let Some(table)=point_mutation_table(&s){
+            if stmts.peek().and_then(point_mutation_table)==Some(table)&&!tx.table(table)?.indexes.is_empty(){
+                execute_mixed_local_run(&mut tx,s,&mut stmts,control,&mut out,false)?;control.check()?;continue;
+            }
+        }
         match s{
             Stmt::Savepoint(name)=>tx.savepoint(&name)?,
             Stmt::RollbackTo(name)=>tx.rollback_to_savepoint(&name)?,
@@ -1665,6 +1670,11 @@ pub(crate) fn execute_remote_batch(
     }
     let mut stmts=stmts.into_iter().peekable();
     while let Some(stmt)=stmts.next(){
+        if let Some(table)=point_mutation_table(&stmt){
+            if stmts.peek().and_then(point_mutation_table)==Some(table)&&!tx.table(table)?.indexes.is_empty(){
+                execute_mixed_local_run(&mut tx,stmt,&mut stmts,control,&mut out,true)?;control.check()?;continue;
+            }
+        }
         match stmt{
             update@Stmt::Update(..)=>execute_update_run(&mut tx,update,&mut stmts,control,&mut out,true)?,
             delete@Stmt::Delete(..)=>execute_delete_run(&mut tx,delete,&mut stmts,control,&mut out,true)?,
@@ -1705,6 +1715,51 @@ fn parse_batch_with_limit(sql:&str,parameters:&[Value],statement_limit:usize)->R
     if stmts.is_empty()||offset!=parameters.len(){return Err(Error::Invalid("empty batch or SQL parameter count mismatch"));}
     Ok(stmts)
 }
+fn point_mutation_table(stmt:&Stmt)->Option<&str>{
+    match stmt{Stmt::Insert(n,..)|Stmt::Update(n,..)|Stmt::Delete(n,..)=>Some(n),_=>None}
+}
+/// Adjacent same-table point DML in a local atomic batch is one indexed
+/// catalog run, even if verbs alternate. Every statement still executes in
+/// original order, charges work and emits its own provisional affected count.
+/// SELECT/DDL/table/savepoint changes terminate the run. Remote execution
+/// calls this only after its existing all-statement ACL pass and retains
+/// the extra remote statement charge.
+fn execute_mixed_local_run(
+    tx:&mut RelTx<'_>,first:Stmt,rest:&mut std::iter::Peekable<std::vec::IntoIter<Stmt>>,
+    control:&mut QueryControl,out:&mut dyn FnMut(Event)->Result<()>,remote:bool,
+)->Result<()>{
+    let table=point_mutation_table(&first).ok_or(Error::Invalid("mixed mutation statement"))?.to_owned();
+    let mut first=Some(first);
+    tx.mixed_indexed_run(&table,|rel,t|{
+        let mut changed=false;
+        loop{
+            control.check()?;
+            let next=if let Some(stmt)=first.take(){Some(stmt)}else if rest.peek().and_then(point_mutation_table)==Some(table.as_str()){rest.next()}else{None};
+            let Some(stmt)=next else{break;};
+            if remote{control.charge()?;}
+            match stmt{
+                Stmt::Insert(_,names,rows)=>{
+                    let positions=insert_positions(t,names)?;let mut high=t.auto_high_water;let mut count=0u64;
+                    for row in rows{control.charge()?;let row=materialize_insert_row(t,&positions,row,&mut high)?;
+                        rel.mixed_insert(t,row)?;count=count.checked_add(1).ok_or(Error::Invalid("count overflow"))?;}
+                    changed|=count!=0;out(Event::Affected(count))?;
+                }
+                Stmt::Update(_,assign,id)=>{
+                    control.charge()?;rel.mixed_update(t,id,|schema,row|{
+                        for(col,value)in assign{let i=schema.column_index(&col)?;row.values[i]=value.typed(schema.columns[i].data_type)?;}Ok(())
+                    })?;
+                    changed=true;out(Event::Affected(1))?;
+                }
+                Stmt::Delete(_,id)=>{
+                    control.charge()?;let removed=rel.mixed_delete(t,id)?;changed|=removed;out(Event::Affected(u64::from(removed)))?;
+                }
+                _=>return Err(Error::Corrupt("nonmutation in mixed indexed run")),
+            }
+            control.check()?;
+        }
+        Ok(changed)
+    })
+}
 /// Embedded-only atomic typed batch. The entire batch is syntactically
 /// parsed and value-bound before opening a transaction. Explicit BEGIN/
 /// COMMIT, savepoints and identifiers as bindings are rejected. The 16 MiB
@@ -1716,6 +1771,11 @@ pub fn execute_local_atomic_batch(db:&mut RelDb,sql:&str,params:&[Value],mut out
     let mut tx=db.transaction()?;
     let mut stmts=stmts.into_iter().peekable();
     while let Some(stmt)=stmts.next(){
+        if let Some(table)=point_mutation_table(&stmt){
+            if stmts.peek().and_then(point_mutation_table)==Some(table)&&!tx.table(table)?.indexes.is_empty(){
+                execute_mixed_local_run(&mut tx,stmt,&mut stmts,&mut control,&mut out,false)?;control.check()?;continue;
+            }
+        }
         match stmt{
             update@Stmt::Update(..)=>execute_update_run(&mut tx,update,&mut stmts,&mut control,&mut out,false)?,
             delete@Stmt::Delete(..)=>execute_delete_run(&mut tx,delete,&mut stmts,&mut control,&mut out,false)?,

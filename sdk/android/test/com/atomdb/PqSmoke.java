@@ -24,7 +24,13 @@ public final class PqSmoke {
    reject(()->openPqOnly(p,true,next,anchor).close());
    try(AtomDatabase db=openPqOnly(p,true,owner,anchor)){expect(db.rotatePqOwner(next.publicKey).equals(BigInteger.ONE));newAnchor=db.captureRollbackAnchor();}
    reject(()->openPqOnly(p,true,owner,newAnchor).close());reject(()->openPqOnly(p,true,next,anchor).close());
-   try(AtomDatabase db=openPqOnly(p,true,next,newAnchor)){expect(db.check().records.equals(BigInteger.TWO));}
+   try(AtomDatabase db=openPqOnly(p,true,next,newAnchor)){
+    expect(db.check().records.equals(BigInteger.TWO));
+    String copy=file.resolveSibling("fresh.atomdb").toString();byte[] before=db.captureRollbackAnchor();
+    byte[] fresh=db.freshPqCopy(copy,owner);expect(Arrays.equals(before,db.captureRollbackAnchor()));
+    reject(()->db.freshPqCopy(copy,owner));
+    try(AtomDatabase reopened=openPqOnly(copy,true,owner,fresh)){expect(reopened.check().records.equals(BigInteger.TWO));}
+   }
    System.out.println("JNI PQ-only atomic rollback and anchored owner rotation PASS");
   }
  }

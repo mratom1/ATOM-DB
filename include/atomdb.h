@@ -91,6 +91,9 @@ int32_t atomdb_pq_only_open_anchored(const uint8_t *path,size_t path_len,uint32_
  const uint8_t *anchor,size_t anchor_len,atomdb_handle *out);
 int32_t atomdb_capture_rollback_anchor(atomdb_handle handle,uint8_t *out,size_t out_len);
 int32_t atomdb_pq_only_rotate(atomdb_handle handle,const uint8_t *public_key,size_t public_len,uint64_t *generation);
+/* Fresh independent DEK and identity, verified no-clobber copy; source unchanged. */
+int32_t atomdb_pq_fresh_copy(atomdb_handle handle,const uint8_t *path,size_t path_len,
+ const uint8_t *public_key,size_t public_len,const uint8_t *private_key,size_t private_len,uint8_t *anchor_out,size_t anchor_len);
 int32_t atomdb_close(atomdb_handle handle);
 /* Exclusive local embedded handle only. Read cache may be zero; both
  * budgets <=64 MiB; dirty staging >= page size. Not an OS memory quota. */

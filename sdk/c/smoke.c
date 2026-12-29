@@ -65,7 +65,11 @@ static void pq_smoke(const char *base){
  ok(atomdb_pq_only_rotate(h,q,sizeof q,&g));assert(g==1);ok(atomdb_capture_rollback_anchor(h,b,sizeof b));ok(atomdb_close(h));
  assert(atomdb_pq_only_open_anchored((const uint8_t*)path,(size_t)len,1,p,sizeof p,k,sizeof k,b,sizeof b,&h)!=ATOMDB_OK);
  assert(atomdb_pq_only_open_anchored((const uint8_t*)path,(size_t)len,1,q,sizeof q,n,sizeof n,a,sizeof a,&h)!=ATOMDB_OK);
- ok(atomdb_pq_only_open_anchored((const uint8_t*)path,(size_t)len,1,q,sizeof q,n,sizeof n,b,sizeof b,&h));ok(atomdb_check(h,&t,&r));assert(t==1&&r==2);ok(atomdb_close(h));
+ ok(atomdb_pq_only_open_anchored((const uint8_t*)path,(size_t)len,1,q,sizeof q,n,sizeof n,b,sizeof b,&h));ok(atomdb_check(h,&t,&r));assert(t==1&&r==2);
+ char fresh[4096];int f=snprintf(fresh,sizeof fresh,"%s.fresh",path);assert(f>0&&(size_t)f<sizeof fresh);
+ ok(atomdb_pq_fresh_copy(h,(const uint8_t*)fresh,(size_t)f,p,sizeof p,k,sizeof k,a,sizeof a));
+ assert(atomdb_pq_fresh_copy(h,(const uint8_t*)fresh,(size_t)f,p,sizeof p,k,sizeof k,a,sizeof a)!=ATOMDB_OK);
+ ok(atomdb_close(h));ok(atomdb_pq_only_open_anchored((const uint8_t*)fresh,(size_t)f,1,p,sizeof p,k,sizeof k,a,sizeof a,&h));ok(atomdb_check(h,&t,&r));assert(t==1&&r==2);ok(atomdb_close(h));
  volatile uint8_t *w=k,*z=n;for(size_t i=0;i<sizeof k;i++){w[i]=0;z[i]=0;}
  puts("C ABI mandatory PQ-only atomic rollback and owner rotation passed");
 }

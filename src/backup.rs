@@ -72,6 +72,7 @@ pub(crate) fn publish(tmp: tempfile::TempPath, path: &Path) -> Result<()> {
 }
 fn write_backup(db: &mut Db, records: u64, dest: &Path, password: &[u8], key_file: Option<&[u8; 32]>) -> Result<BackupReport> {
     let stats = db.stats()?;
+    if db.file.pq_only(){return Err(Error::Invalid("PQ-only source requires explicit PQ-only fresh-DEK copy; password archive disabled"));}
     if stats.header_degraded { return Err(Error::Corrupt("backup requires healthy headers")); }
     require_new(dest)?;
     let h = header(stats.format_version as u8, key_file, stats.committed_bytes, stats.encrypted)?;

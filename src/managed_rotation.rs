@@ -27,7 +27,7 @@ pub struct RekeyDiskBudget{
 impl RekeyDiskBudget{
     pub fn sufficient(&self)->bool{self.available_bytes>=self.required_bytes}
 }
-fn disk_budget(parent:&Path,candidate_bytes:u64,reserve_bytes:u64)->Result<RekeyDiskBudget>{
+pub(crate) fn disk_budget(parent:&Path,candidate_bytes:u64,reserve_bytes:u64)->Result<RekeyDiskBudget>{
     use std::os::unix::ffi::OsStrExt;
     let path=std::ffi::CString::new(parent.as_os_str().as_bytes()).map_err(|_|Error::Invalid("invalid rekey directory"))?;
     let mut data=std::mem::MaybeUninit::<libc::statvfs>::uninit();

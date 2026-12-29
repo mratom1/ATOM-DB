@@ -1,0 +1,13 @@
+records=100000 mutation_triplets=1000 final_verified=100000 old_snapshot_reads=20000 encryption=true cache_mib=8 dirty_mib=8 reuse=false
+reuse_enable_s=0.000000 refresh_growth_pages=2048 reused_allocations=0 refreshes=0 available_pages=0 pinned_generations=0 bitmap_limited=false
+bulk_s=0.203500 index_s=0.145694 initial_verify_s=0.502041 write_s=0.307073 concurrent_wall_s=1.058760 final_verify_s=0.462864 before_bytes=41103528 after_bytes=61841432
+batch_commit_us p50=32540.738 p95=36347.461 p99=36347.461 max=36347.461
+snapshot_reader_0_us p50=29.053 p95=65.368 p99=1048.052 max=53927.121
+snapshot_reader_1_us p50=28.543 p95=121.381 p99=971.829 max=133411.192
+records=100000 mutation_triplets=1000 final_verified=100000 old_snapshot_reads=20000 encryption=true cache_mib=8 dirty_mib=8 reuse=true
+reuse_enable_s=0.489265 refresh_growth_pages=2048 reused_allocations=579 refreshes=2 available_pages=0 pinned_generations=0 bitmap_limited=false
+bulk_s=0.239960 index_s=0.158429 initial_verify_s=0.574569 write_s=0.647468 concurrent_wall_s=1.260553 final_verify_s=0.461527 before_bytes=41103528 after_bytes=59446688
+batch_commit_us p50=28450.220 p95=352530.836 p99=352530.836 max=352530.836
+snapshot_reader_0_us p50=28.112 p95=46.711 p99=551.755 max=385271.972
+snapshot_reader_1_us p50=27.842 p95=43.586 p99=503.552 max=351476.360
+COW GROWTH GATE PASS; latency recorded, not a speed target

@@ -164,6 +164,7 @@ pub(crate) fn recover_raw_snapshot_rotatable(source:&mut Db,destination:&Path,pa
 }
 fn encrypted_raw_impl(source:&mut Db,dest:&Path,password:&[u8],key:Option<&[u8;32]>,recovering:bool,rotatable:bool)->Result<EncryptedCompactReport>{
     let stats=source.stats()?;
+    if source.file.pq_only(){return Err(Error::Invalid("PQ-only source requires explicit PQ-only fresh-DEK copy"));}
     if recovering {
         if !source.file.recovery_read_only()||!stats.encrypted||!stats.header_degraded{
             return Err(Error::Invalid("explicit read-only recovery source required"));
@@ -204,6 +205,7 @@ pub(crate) fn recover_relational_snapshot_rotatable(source:&mut crate::relationa
 }
 fn encrypted_relational_impl(source:&mut crate::relational::RelDb,dest:&Path,password:&[u8],key:Option<&[u8;32]>,recovering:bool,rotatable:bool)->Result<EncryptedCompactReport>{
     let stats=source.stats()?;
+    if source.db.file.pq_only(){return Err(Error::Invalid("PQ-only source requires explicit PQ-only fresh-DEK copy"));}
     if recovering {
         if !source.db.file.recovery_read_only()||!stats.encrypted||!stats.header_degraded{
             return Err(Error::Invalid("explicit read-only recovery source required"));
@@ -224,4 +226,60 @@ fn encrypted_relational_impl(source:&mut crate::relational::RelDb,dest:&Path,pas
     drop(target);
     crate::backup::publish(path,dest)?;
     Ok(result)
+}
+
+/// Verified fresh-DEK owner copy. The source identity and old file remain
+/// untouched. The destination must be a new path and has a new identity,
+/// new random DEK, and a mandatory owner-only envelope. Not an in-place
+/// managed epoch switch or secure historical erasure.
+#[cfg(feature="pq-identity")]
+#[derive(Debug,Clone)]
+pub struct PqCompactReport{
+    pub copy:EncryptedCompactReport,
+    pub anchor:crate::rollback_anchor::RollbackAnchor,
+}
+#[cfg(feature="pq-identity")]
+fn pq_staging(dest:&Path,stats:crate::Stats,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator)->Result<(tempfile::TempPath,Db)>{
+    check_source(stats)?;
+    crate::backup::require_new(dest)?;
+    crate::journal::ensure_no_pending(dest)?;
+    crate::journal::ensure_no_association(dest)?;
+    #[cfg(unix)] {
+        let budget=crate::managed_rotation::disk_budget(crate::backup::parent_of(dest),stats.physical_file_bytes,64*1024*1024)?;
+        if !budget.sufficient(){return Err(Error::Invalid("insufficient free space for fresh PQ DEK copy plus reserve"));}
+    }
+    let (file,path)=tempfile::NamedTempFile::new_in(crate::backup::parent_of(dest))?.into_parts();
+    let storage=crate::encrypted_file::Backing::init_pq_only(file,stats.format_version,stats.page_size,owner.recipient_public_key())?;
+    Ok((path,Db::create_on(storage,stats.page_size,stats.format_version)?))
+}
+#[cfg(feature="pq-identity")]
+pub fn pq_only_raw(source:&mut Db,destination:impl AsRef<Path>,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator)->Result<PqCompactReport>{
+    let dest=destination.as_ref();let stats=source.stats()?;
+    if stats.format_version!=1{return Err(Error::Invalid("raw PQ copy requires ordinary raw mode"));}
+    check_source(stats)?;let expected=source.check()?;
+    let (path,mut target)=pq_staging(dest,stats,owner)?;
+    let mut tx=target.transaction()?;let actual=tx.bulk_load_sorted(source.cursor()?)?;
+    if actual!=expected{return Err(Error::Corrupt("PQ copied raw count mismatch"));}tx.commit()?;
+    let anchor=target.capture_rollback_anchor()?;drop(target);
+    let mut target=Db::open_pq_only_anchored(&path,owner,&anchor)?;
+    if target.check()?!=expected{return Err(Error::Corrupt("PQ copied raw integrity mismatch"));}
+    compare_cursors(source.cursor()?,target.cursor()?)?;
+    let copy=report(stats,target.stats()?,0,actual);drop(target);
+    crate::backup::publish(path,dest)?;Ok(PqCompactReport{copy,anchor})
+}
+#[cfg(feature="pq-identity")]
+pub fn pq_only_relational(source:&mut crate::relational::RelDb,destination:impl AsRef<Path>,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator)->Result<PqCompactReport>{
+    let dest=destination.as_ref();let stats=source.stats()?;
+    if stats.format_version!=2{return Err(Error::Invalid("relational PQ copy requires native relational mode"));}
+    check_source(stats)?;let expected=source.check()?;
+    let (path,db)=pq_staging(dest,stats,owner)?;
+    let mut target=crate::relational::RelDb::from_db(db)?;
+    let actual=crate::relational::build_packed(source,&mut target)?;
+    if actual!=expected{return Err(Error::Corrupt("PQ copied relational count mismatch"));}
+    let anchor=target.capture_rollback_anchor()?;drop(target);
+    let mut target=crate::relational::RelDb::open_pq_only_anchored(&path,owner,&anchor)?;
+    if target.check()?!=expected{return Err(Error::Corrupt("PQ copied relational integrity mismatch"));}
+    crate::relational::compare_packed(source,&mut target)?;
+    let copy=report(stats,target.stats()?,actual.0,actual.1);drop(target);
+    crate::backup::publish(path,dest)?;Ok(PqCompactReport{copy,anchor})
 }

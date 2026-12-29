@@ -115,3 +115,9 @@ It does not change the DEK or erase snapshots. No remote or password fallback.
 `atomdb_sql_batch_with_types` is an embedded relational atomic typed batch;
 `atomdb_relational_generation` returns its native durable header generation.
 All existing ABI1 signatures retained. See include/atomdb.h and SECURITY.md.
+
+`atomdb_pq_fresh_copy(handle,destination,owner_public,owner_private,anchor_out)`
+is additive. Source must be an ordinary open encrypted raw/relational file.
+The new owner private credential is used locally only to prove actual reopen.
+The function returns the exact new independent 112-byte trusted anchor; it
+does not switch a managed service or overwrite the source.

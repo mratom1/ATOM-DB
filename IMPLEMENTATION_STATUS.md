@@ -323,3 +323,16 @@ actual Python and Node native integration passed. New SDK package workflows
 must pass across the platform matrix before publication. No external
 monotonic anchor, managed PQ-only rekey, HSM, billion-row mutable/rekey or
 general remote live resume proof yet.
+
+### 2026-12-29 general mixed-write performance
+Mixed indexed point DML runs now update one private catalog descriptor;
+bounded deferred numeric nonunique memberships, staged primary/outer index
+trees, adaptive shared census backoff and bounded compact pair sorting are
+implemented. Local and prior remote ACL semantics remain preserved (new
+remote CI gate must pass). Measured 1M plaintext index build 0.545s vs SQLite
+0.681s, native plaintext write 2.821s vs SQLite 1.051s; native encrypted
+write 5.631s vs prior 21.171s. All actual source rows, final rows/indexes,
+and old snapshot reads exact. New 100k file regression gate passed.
+Fresh PQ copy into a new destination creates independent random DEK and
+identity, reopens/compares exact data/indexes and denies no-clobber violations.
+Not a managed online PQ rekey or production-readiness determination.

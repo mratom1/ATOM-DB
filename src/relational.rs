@@ -920,6 +920,8 @@ impl RelDb {
             journal_path:self.journal_path.as_deref(),
             savepoints:Vec::new(),
             last_table:&mut self.last_table,
+            mixed_numeric:None,
+            mixed_catalog:None,
         })
     }
     /// Internal SQL snapshot reader. Even a mistaken write path may not
@@ -930,7 +932,7 @@ impl RelDb {
         }
         let pending_history=read_history(&mut self.db,m)?.is_some();
         let mut tx=self.db.transaction()?;tx.m=m;tx.snapshot_only=true;
-        Ok(RelTx{tx,failed:false,history_present:&mut self.history_present,pending_history,journal_path:None,savepoints:Vec::new(),last_table:&mut self.last_table})
+        Ok(RelTx{tx,failed:false,history_present:&mut self.history_present,pending_history,journal_path:None,savepoints:Vec::new(),last_table:&mut self.last_table,mixed_numeric:None,mixed_catalog:None})
     }
     pub fn check(&mut self) -> Result<(u64, u64)> {
         self.db.usable()?;
@@ -1000,6 +1002,9 @@ pub struct RelTx<'a> {
     journal_path:Option<&'a Path>,
     savepoints:Vec<(String,Meta,bool)>,
     last_table:&'a mut Option<(Meta,TableInfo)>,
+    // Original and current membership for deferred nonunique numeric postings.
+    mixed_numeric:Option<BTreeMap<(usize,u64,u64),(bool,bool)>>,
+    mixed_catalog:Option<Meta>,
 }
 impl RelTx<'_> {
     fn ensure(&self) -> Result<()> {
@@ -2491,7 +2496,7 @@ impl RelTx<'_>{
                 next=following;
             }
         }else{
-            let mut sorter=crate::sql::IndexPairSorter::new();
+            let mut sorter=crate::sql::IndexPairSorter::new(self.tx.db.cache_pages.saturating_add(self.tx.db.dirty_budget_pages).saturating_mul(self.tx.m.ps as usize));
             let mut next=Some(0);
             while let Some(start)=next{
                 let(keys,following)=row_key_batch(self.tx.db,cat,t,i,start)?;
@@ -2612,14 +2617,148 @@ impl RelTx<'_>{
         })();
         self.fail(result)
     }
+    /// Keep a contiguous same-table mixed index mutation run private until
+    /// its catalog descriptor is saved once. No intermediate statement can
+    /// expose a root outside this transaction. All row/index checks are
+    /// the same ones used by single-kind adjacent mutation runs.
+    pub(crate) fn mixed_indexed_run(&mut self,name:&str,mut f:impl FnMut(&mut Self,&mut TableInfo)->Result<bool>)->Result<()>{
+        let result=self.with_private_index_run(|rel|{
+            let mut t=rel.find(name)?;
+            if t.indexes.is_empty(){return Err(Error::Invalid("mixed indexed run requires an index"));}
+            // Nonunique numeric membership cannot reject an intermediate
+            // row due to uniqueness. No FK dependency may inspect these
+            // private postings. All other index shapes use the proven
+            // ordered per-row path. Each deferred membership is checked
+            // against the original index or its private overlay.
+            let defer=t.foreign_keys.is_empty()&&t.referenced_by.is_empty()&&
+                t.indexes.iter().all(|i|i.key_kind==IndexKeyKind::Numeric&&!i.unique&&i.included.is_empty());
+            if defer{
+                rel.mixed_numeric=Some(BTreeMap::new());
+                let cat=rel.tx.m;rel.mixed_catalog=Some(cat);rel.tx.m=table_meta(cat,&t);
+            }
+            let changed=f(rel,&mut t)?;
+            if defer{rel.flush_mixed_numeric(&mut t)?;rel.mixed_numeric=None;}
+            if changed{rel.save_table(&t)?;}Ok(())
+        });
+        self.mixed_numeric=None;self.mixed_catalog=None;
+        self.fail(result)
+    }
+    fn flush_mixed_numeric(&mut self,t:&mut TableInfo)->Result<()>{
+        // Commit the bounded staged PRIMARY tree only once per overlay
+        // segment, not after every row. Its roots remain transaction-private.
+        if let Some(cat)=self.mixed_catalog.take(){
+            self.tx.flush_staged()?;
+            t.root=self.tx.m.root;t.rows=self.tx.m.count;
+            self.tx.m=Meta{pages:self.tx.m.pages,..cat};
+            self.tx.publish_private_run_retired()?;
+        }
+        let Some(states)=self.mixed_numeric.as_mut() else{return Ok(());};
+        let states=std::mem::take(states);
+        let mut groups:BTreeMap<(usize,u64),(Vec<u64>,Vec<u64>)>=BTreeMap::new();
+        for ((idx,key,id),(initial,current)) in states{
+            if initial!=current{
+                let group=groups.entry((idx,key)).or_default();
+                if current{group.1.push(id);}else{group.0.push(id);}
+            }
+        }
+        let mut cat=self.tx.m;
+        let mut grouped=groups.into_iter().peekable();
+        while let Some(((idx,key),(removes,adds)))=grouped.next(){
+            let index=t.indexes.get_mut(idx).ok_or(Error::Corrupt("deferred index slot"))?;
+            let mut keys=std::iter::once((key,removes,adds)).chain(std::iter::from_fn(||{
+                if !grouped.peek().is_some_and(|((next,_),_)|*next==idx){return None;}
+                grouped.next().map(|((_,k),(r,a))|(k,r,a))
+            }));
+            // Build each changed child posting, then stage the outer index
+            // tree in one run. Old descriptors remain immutable until the
+            // parent changes have materialized; retirements are not promoted
+            // while any old descriptor could still reference them.
+            let mut buckets=Vec::new();
+            let mut removed=0u64;let mut added=0u64;
+            for (k,r,a) in &mut keys{
+                let (before,after)=build_posting_after(&mut self.tx,&mut cat,index,k,&r,&a)?;
+                removed=removed.checked_add(r.len() as u64).ok_or(Error::Corrupt("posting removal count"))?;
+                added=added.checked_add(a.len() as u64).ok_or(Error::Corrupt("posting addition count"))?;
+                buckets.push((k,before.is_some(),after));
+            }
+            self.tx.m=index_meta(cat,index);
+            self.tx.with_rel_reuse_role(crate::RelReuseRole::NumericPosting,|tx|{
+                for(k,existed,after)in buckets{
+                    if let Some(bucket)=after{tx.put(k,&numeric_bucket_encode(bucket))?;}
+                    else if !existed||!tx.delete(k)?{return Err(Error::Corrupt("deferred posting missing parent"));}
+                }
+                tx.flush_staged()
+            })?;
+            index.root=self.tx.m.root;index.distinct_values=self.tx.m.count;
+            index.entries=index.entries.checked_sub(removed).and_then(|n|n.checked_add(added)).ok_or(Error::Corrupt("grouped posting count overflow"))?;
+            cat.pages=self.tx.m.pages;self.tx.m=cat;
+            self.tx.publish_private_run_retired()?;
+        }
+        Ok(())
+    }
+    pub(crate) fn mixed_insert(&mut self,t:&mut TableInfo,row:Row)->Result<()>{
+        let id=row.id;let old=self.read_batch_row(t,id)?;
+        self.indexed_change_resolved(t,id,Some(row),old,Change::Insert)?;Ok(())
+    }
+    pub(crate) fn mixed_update(&mut self,t:&mut TableInfo,id:u64,transform:impl FnOnce(&Schema,&mut Row)->Result<()>)->Result<()>{
+        let old=self.read_batch_row(t,id)?.ok_or(Error::NotFound)?;
+        let mut row=old.clone();transform(&t.schema,&mut row)?;
+        if row.id!=id{return Err(Error::Invalid("primary ID cannot be updated"));}
+        self.indexed_change_resolved(t,id,Some(row),Some(old),Change::Update)?;Ok(())
+    }
+    pub(crate) fn mixed_delete(&mut self,t:&mut TableInfo,id:u64)->Result<bool>{
+        let old=self.read_batch_row(t,id)?;
+        if old.is_none(){return Ok(false);}
+        if self.mixed_catalog.is_none(){foreign_keys::restrict(self.tx.db,self.tx.m,t.id,id)?;}
+        self.indexed_change_resolved(t,id,None,old,Change::Delete)
+    }
     fn read_batch_row(&mut self,t:&TableInfo,id:u64)->Result<Option<Row>>{
-        self.tx.db.get_at(table_meta(self.tx.m,t),id)?.map(|bytes|decode_checked_row(t,id,&bytes)).transpose()
+        let bytes=if self.mixed_catalog.is_some(){self.tx.get(id)?}
+            else{self.tx.db.get_at(table_meta(self.tx.m,t),id)?};
+        bytes.map(|bytes|decode_checked_row(t,id,&bytes)).transpose()
+    }
+    fn indexed_change_deferred(&mut self,t:&mut TableInfo,id:u64,row:Option<Row>,old:Option<Row>,change:Change)->Result<bool>{
+        match change{
+            Change::Insert if old.is_some()=>return Err(Error::Exists),
+            Change::Update if old.is_none()=>return Err(Error::NotFound),
+            Change::Delete if old.is_none()=>return Ok(false),_=>{}
+        }
+        if self.mixed_numeric.as_ref().is_some_and(|m|m.len().saturating_add(t.indexes.len().saturating_mul(2))>16_384){
+            self.flush_mixed_numeric(t)?;
+            let cat=self.tx.m;self.mixed_catalog=Some(cat);self.tx.m=table_meta(cat,t);
+        }
+        let cat=Meta{pages:self.tx.m.pages,..self.mixed_catalog.ok_or(Error::Corrupt("missing mixed catalog"))?};
+        let encoded=row.as_ref().map(|r|encode_checked_row(t,&r.values)).transpose()?;
+        let states=self.mixed_numeric.as_mut().ok_or(Error::Corrupt("missing mixed posting overlay"))?;
+        for (idx,i) in t.indexes.iter().enumerate(){
+            let a=row_key(t,i,old.as_ref())?;let b=row_key(t,i,row.as_ref())?;
+            if let Some(key)=a{
+                let state=checked_deferred_member(states,self.tx.db,cat,i,idx,key,id)?;
+                if !state.1{return Err(Error::Corrupt("deferred old posting missing"));}
+                if b!=a{state.1=false;}
+            }
+            if let Some(key)=b.filter(|_|a!=b){
+                let state=checked_deferred_member(states,self.tx.db,cat,i,idx,key,id)?;
+                if state.1{return Err(Error::Corrupt("deferred new posting already exists"));}
+                state.1=true;
+            }
+        }
+        self.tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{
+            match change{
+                Change::Insert=>{tx.insert(id,encoded.as_deref().unwrap())?;t.observe_insert_id(id);},
+                Change::Update=>tx.update(id,encoded.as_deref().unwrap())?,
+                Change::Delete=>{if !tx.delete(id)?{return Err(Error::Corrupt("table delete missing"));}},
+            }
+            Ok(())
+        })?;
+        t.rows=self.tx.m.count;Ok(true)
     }
     /// Update the resolved descriptor and all its physical tree roots, but do
     /// not publish the catalog descriptor until the enclosing contiguous run
     /// ends. The descriptor is private to the same transaction. Current row
     /// and unique/index lookups always use this updated descriptor.
     fn indexed_change_resolved(&mut self,t:&mut TableInfo,id:u64,row:Option<Row>,old:Option<Row>,change:Change)->Result<bool>{
+        if self.mixed_catalog.is_some(){return self.indexed_change_deferred(t,id,row,old,change);}
         let mut cat=self.tx.m;
             match change{
                 Change::Insert if old.is_some()=>return Err(Error::Exists),
@@ -2798,13 +2937,48 @@ fn check_posting_member(db:&mut Db,m:Meta,i:&IndexInfo,key:u64,id:u64)->Result<(
     }
     Ok(())
 }
+fn checked_deferred_member<'a>(states:&'a mut BTreeMap<(usize,u64,u64),(bool,bool)>,db:&mut Db,m:Meta,i:&IndexInfo,idx:usize,key:u64,id:u64)->Result<&'a mut (bool,bool)>{
+    use std::collections::btree_map::Entry;
+    match states.entry((idx,key,id)){
+        Entry::Occupied(o)=>Ok(o.into_mut()),
+        Entry::Vacant(v)=>{
+            let present=match numeric_bucket_for(db,m,i,key)?{
+                None=>false,Some(NumericBucket::Single(existing))=>existing==id,
+                Some(NumericBucket::Small{len,ids})=>ids[..len as usize].binary_search(&id).is_ok(),
+                Some(NumericBucket::Tree(p))=>match db.get_at(posting_meta(m,p),id)?{
+                    None=>false,Some(data) if data.is_empty()=>true,
+                    Some(_)=>return Err(Error::Corrupt("posting member payload must be empty")),
+                },
+            };
+            Ok(v.insert((present,present)))
+        }
+    }
+}
 fn mutate_posting(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:Option<u64>,adds:&[u64])->Result<()>{
+    mutate_posting_many(tx,cat,i,key,remove.as_slice(),adds)
+}
+fn mutate_posting_many(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,removes:&[u64],adds:&[u64])->Result<()>{
+    let (before,after)=build_posting_after(tx,cat,i,key,removes,adds)?;
+    cat.pages=tx.m.pages;tx.m=index_meta(*cat,i);
+    tx.with_rel_reuse_role(crate::RelReuseRole::NumericPosting,|tx|{
+        if let Some(bucket)=after{tx.put(key,&numeric_bucket_encode(bucket))?;}
+        else if before.is_none()||!tx.delete(key)?{return Err(Error::Corrupt("posting empty value missing"));}
+        tx.flush_staged()
+    })?;
+    i.root=tx.m.root;i.distinct_values=tx.m.count;
+    i.entries=i.entries.checked_sub(removes.len() as u64).and_then(|n|n.checked_add(adds.len() as u64)).ok_or(Error::Corrupt("posting entry count overflow"))?;
+    cat.pages=tx.m.pages;tx.m=*cat;
+    Ok(())
+}
+/// Materialize only a changed child posting, leaving the original parent
+/// descriptor untouched. All caller-owned deltas refer to distinct keys.
+fn build_posting_after(tx:&mut Tx<'_>,cat:&mut Meta,i:&IndexInfo,key:u64,removes:&[u64],adds:&[u64])->Result<(Option<NumericBucket>,Option<NumericBucket>)>{
     let before=numeric_bucket_for(tx.db,*cat,i,key)?;
-    if before.is_none()&&remove.is_some(){return Err(Error::Corrupt("posting remove missing value"));}
+    if before.is_none()&&!removes.is_empty(){return Err(Error::Corrupt("posting remove missing value"));}
     let after=tx.with_rel_reuse_role(crate::RelReuseRole::Plain,|tx|{Ok(match before{
         Some(NumericBucket::Tree(p))=>{
             tx.m=posting_meta(*cat,p);
-            if let Some(id)=remove{
+            for &id in removes{
                 let existing=tx.get(id)?.ok_or(Error::Corrupt("posting delete missing ID"))?;
                 if !existing.is_empty()||!tx.delete(id)?{return Err(Error::Corrupt("posting delete invalid ID"));}
             }
@@ -2816,7 +2990,7 @@ fn mutate_posting(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:O
         }
         existing=>{
             let mut ids=if let Some(b)=existing{numeric_small_ids(tx.db,*cat,b)?}else{Vec::new()};
-            if let Some(r)=remove{let pos=ids.binary_search(&r).map_err(|_|Error::Corrupt("inline delete missing ID"))?;ids.remove(pos);}
+            for &r in removes{let pos=ids.binary_search(&r).map_err(|_|Error::Corrupt("inline delete missing ID"))?;ids.remove(pos);}
             ids.extend_from_slice(adds);ids.sort_unstable();
             if ids.windows(2).any(|w|w[0]==w[1]){return Err(Error::Exists);}
             match ids.len(){
@@ -2825,16 +2999,8 @@ fn mutate_posting(tx:&mut Tx<'_>,cat:&mut Meta,i:&mut IndexInfo,key:u64,remove:O
             }
         }
     })})?;
-    cat.pages=tx.m.pages;tx.m=index_meta(*cat,i);
-    tx.with_rel_reuse_role(crate::RelReuseRole::NumericPosting,|tx|{
-        if let Some(bucket)=after{tx.put(key,&numeric_bucket_encode(bucket))?;}
-        else if before.is_none()||!tx.delete(key)?{return Err(Error::Corrupt("posting empty value missing"));}
-        tx.flush_staged()
-    })?;
-    i.root=tx.m.root;i.distinct_values=tx.m.count;
-    i.entries=i.entries.checked_sub(u64::from(remove.is_some())).and_then(|n|n.checked_add(adds.len() as u64)).ok_or(Error::Corrupt("posting entry count overflow"))?;
     cat.pages=tx.m.pages;tx.m=*cat;
-    Ok(())
+    Ok((before,after))
 }
 impl RelTx<'_>{
     // For low-cardinality indexes, stream row-ID-ordered groups directly.
@@ -2889,7 +3055,7 @@ impl RelTx<'_>{
         if self.build_postings_low_cardinality(t,i,source)?{return Ok(());}
         // Read from a stable table snapshot, spill only fixed-size key/id pairs
         // using the bounded authenticated sorter, and pack each posting tree once.
-        let mut sorter=crate::sql::IndexPairSorter::new();
+        let mut sorter=crate::sql::IndexPairSorter::new(self.tx.db.cache_pages.saturating_add(self.tx.db.dirty_budget_pages).saturating_mul(self.tx.m.ps as usize));
         let mut next=Some(0);
         while let Some(start)=next{
             let(keys,following)=row_key_batch(self.tx.db,source,t,i,start)?;
@@ -3478,7 +3644,7 @@ impl RelTx<'_>{
         // Collect fixed-size pairs from a stable table snapshot, not row values.
         // Spill, if required, uses the same authenticated private external sorter.
         // No index pages are appended until all source rows have been read.
-        let mut sorter=crate::sql::IndexPairSorter::new();let mut next=Some(0);
+        let mut sorter=crate::sql::IndexPairSorter::new(self.tx.db.cache_pages.saturating_add(self.tx.db.dirty_budget_pages).saturating_mul(self.tx.m.ps as usize));let mut next=Some(0);
         while let Some(start)=next{
             let(keys,following)=row_key_batch(self.tx.db,source,t,i,start)?;
             for (key,id) in keys{sorter.push(key,id)?;}

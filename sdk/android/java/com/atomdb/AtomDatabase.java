@@ -110,6 +110,7 @@ public final class AtomDatabase implements AutoCloseable {
     public BigInteger nativeGeneration(){long h=begin();try{return unsignedBits(nativeCommittedGeneration(h));}finally{end();}}
     public byte[] captureRollbackAnchor(){long h=begin();try{return nativeAnchor(h);}finally{end();}}
     /** Owner rewrap only, not fresh DEK rotation. */
+    public byte[] freshPqCopy(String path,PqOwner owner){long h=begin();try{return nativePqFreshCopy(h,utf8(path),owner.publicKey,owner.privateKey);}finally{end();}}
     public BigInteger rotatePqOwner(byte[] publicKey){if(publicKey==null||publicKey.length!=1184)throw new IllegalArgumentException("invalid owner public key");long h=begin();try{return unsignedBits(nativePqRotate(h,publicKey));}finally{end();}}
     private long handle;
     private boolean busy;
@@ -205,4 +206,5 @@ public final class AtomDatabase implements AutoCloseable {
     private static native long nativeCommittedGeneration(long handle);
     private static native byte[] nativeAnchor(long handle);
     private static native long nativePqRotate(long handle,byte[] publicKey);
+    private static native byte[] nativePqFreshCopy(long handle,byte[] path,byte[] publicKey,byte[] privateKey);
 }

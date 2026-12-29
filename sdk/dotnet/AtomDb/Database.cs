@@ -37,6 +37,7 @@ internal static unsafe class Native {
     [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern int atomdb_pq_only_rotate(ulong h,byte* pub,nuint len,out ulong generation);
     [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern int atomdb_relational_generation(ulong h,out ulong generation);
     [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern int atomdb_sql_batch_with_types(ulong h,byte* sql,nuint len,Value* parameters,nuint count,ulong mask,Callback? cb,IntPtr user);
+    [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern int atomdb_pq_fresh_copy(ulong h,byte* path,nuint pathLen,byte* pub,nuint pubLen,byte* priv,nuint privLen,byte* anchor,nuint anchorLen);
     internal static void CheckAbi(){if(atomdb_abi_version()!=1)throw new AtomDbException(2,"unsupported native ABI");}
     internal static void Check(int status,Exception? inner=null){
         if(status==0)return;
@@ -90,6 +91,12 @@ public sealed unsafe class Database:IDisposable {
     }
     public ulong NativeGeneration(){Enter();try{if(remote)throw new AtomDbException(2,"local database required");Native.Check(Native.atomdb_relational_generation(handle,out ulong g));return g;}finally{Exit();}}
     public byte[] CaptureRollbackAnchor(){Enter();try{if(remote)throw new AtomDbException(2,"local database required");var a=new byte[112];fixed(byte* p=a)Native.Check(Native.atomdb_capture_rollback_anchor(handle,p,112));return a;}finally{Exit();}}
+    public byte[] FreshPqCopy(string path,PqOwnerKeyPair owner){Enter();try{
+        if(remote)throw new AtomDbException(2,"local encrypted database required");
+        var f=Encoding.UTF8.GetBytes(Path.GetFullPath(path));var anchor=new byte[112];
+        fixed(byte* p=f)fixed(byte* k=owner.PublicKey)fixed(byte* q=owner.PrivateKey)fixed(byte* a=anchor)Native.Check(Native.atomdb_pq_fresh_copy(handle,p,(nuint)f.Length,k,1184,q,2400,a,112));
+        return anchor;
+    }finally{Exit();}}
     public ulong RotatePqOwner(byte[] publicKey){if(publicKey.Length!=1184)throw new ArgumentException("invalid PQ owner public key");Enter();try{if(remote)throw new AtomDbException(2,"local database required");fixed(byte* p=publicKey){Native.Check(Native.atomdb_pq_only_rotate(handle,p,1184,out ulong g));return g;}}finally{Exit();}}
     public static Database ConnectRemote(RemoteOptions o){
         Native.CheckAbi();uint cap=Native.atomdb_remote_capability();

@@ -246,6 +246,18 @@ class Database(_Handle):
             if not self.handle.value:raise AtomError("closed handle")
             buf=(c.c_ubyte*112)();self._check(fn(self.handle,buf,112));return bytes(buf)
         finally:self._mutex.release()
+    def fresh_pq_copy(self,destination,owner):
+        """Verified fresh-DEK PQ-only destination; source remains unchanged."""
+        if not isinstance(owner,PqOwnerKeyPair):raise AtomError("new owner keypair required")
+        try:fn=self.lib.atomdb_pq_fresh_copy
+        except AttributeError:raise AtomError("native SDK lacks fresh PQ copy")
+        fn.argtypes=[c.c_uint64,c.c_char_p,c.c_size_t,c.c_char_p,c.c_size_t,c.c_void_p,c.c_size_t,c.c_void_p,c.c_size_t];fn.restype=c.c_int32
+        p=str(Path(destination).resolve()).encode("utf-8");private=(c.c_ubyte*2400).from_buffer(owner.private_key)
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            a=(c.c_ubyte*112)();self._check(fn(self.handle,p,len(p),owner.public_key,1184,private,2400,a,112));return bytes(a)
+        finally:self._mutex.release()
     def rotate_pq_owner(self,owner_public):
         """Rewrap owner access, not DEK rotation; capture new anchor after success."""
         if not isinstance(owner_public,bytes) or len(owner_public)!=1184:raise AtomError("invalid owner public key")

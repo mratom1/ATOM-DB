@@ -274,7 +274,11 @@ impl Backing {
     pub(crate) fn create_pq_only(path:&Path,mode:u32,ps:u32,recipient:&[u8])->Result<Self>{
         let mut opts=OpenOptions::new();opts.read(true).write(true).create_new(true);
         #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;opts.mode(0o600);}
-        let file=opts.open(path)?;lock_file(&file)?;
+        Self::init_pq_only(opts.open(path)?,mode,ps,recipient)
+    }
+    #[cfg(feature="pq-identity")]
+    pub(crate) fn init_pq_only(file:File,mode:u32,ps:u32,recipient:&[u8])->Result<Self>{
+        lock_file(&file)?;
         Ok(Self::Encrypted(EncryptedFile::create_pq_only(file,mode,ps,recipient)?))
     }
     #[cfg(feature="pq-identity")]

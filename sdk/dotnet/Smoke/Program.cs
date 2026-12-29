@@ -63,7 +63,13 @@ if((Database.PqOwnerCapability()&2)!=0){
         }
         Reject(()=>Database.OpenPqOnly(data,first,newAnchor));
         Reject(()=>Database.OpenPqOnly(data,second,anchor));
-        using(var d=Database.OpenPqOnly(data,second,newAnchor)){Assert(d.Check()==(1UL,2UL));}
+        using(var d=Database.OpenPqOnly(data,second,newAnchor)){
+            Assert(d.Check()==(1UL,2UL));
+            var copy=Path.Combine(dir.FullName,"fresh.atomdb");var before=d.CaptureRollbackAnchor();
+            var a=d.FreshPqCopy(copy,first);Assert(d.CaptureRollbackAnchor().SequenceEqual(before));
+            Reject(()=>d.FreshPqCopy(copy,first));
+            using var reopened=Database.OpenPqOnly(copy,first,a);Assert(reopened.Check()==(1UL,2UL));
+        }
         Console.WriteLine("C# native PQ-only create, atomic rollback, owner rotation and anchored reopen PASS");
     }finally{dir.Delete(true);}
 }else if(Environment.GetEnvironmentVariable("ATOMDB_REQUIRE_PQ")=="1"){throw new Exception("PQ-only capability mandatory for this test");}

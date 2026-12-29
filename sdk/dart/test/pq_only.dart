@@ -27,6 +27,11 @@ void main(List<String> args){
   reject(()=>lib.openPqOnly(p,owner,b).close());
   reject(()=>lib.openPqOnly(p,next,a).close());
   db=lib.openPqOnly(p,next,b);expect(db.check().records==BigInt.two);
+  final copy='${d.path}/fresh.atomdb',before=db.captureRollbackAnchor(),fresh=db.freshPqCopy(copy,owner);
+  final after=db.captureRollbackAnchor();expect(before.length==after.length);
+  for(var n=0;n<before.length;n++){expect(before[n]==after[n]);}
+  reject(()=>db!.freshPqCopy(copy,owner));
+  final reopened=lib.openPqOnly(copy,owner,fresh);try{expect(reopened.check().records==BigInt.two);}finally{reopened.close();}
   print('Dart FFI native PQ-only atomic rollback, rotation, no downgrade PASS');
  }finally{db?.close();owner.close();next.close();d.deleteSync(recursive:true);}
 }
