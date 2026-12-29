@@ -1,0 +1,45 @@
+name: Private page ownership matched comparison
+on:
+  push:
+    branches: ['performance/private-page-ownership']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 4c40ca83bfa4bcc55b3a4709d5caedda38d3e1f5
+          path: baseline
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - name: Regression
+        run: cargo +1.90.0 test --release --locked --features pq-identity --test private_page_ownership --test property_model --test batch_update --test local_atomic_batch --test packed_raw --test shared_snapshot_reuse --test pq_only -- --test-threads=1
+      - name: Build candidates
+        run: |
+          cargo +1.90.0 build --release --locked --example variable_sql_concurrency_bench
+          cp target/release/examples/variable_sql_concurrency_bench "$RUNNER_TEMP/candidate"
+          (cd baseline && cargo +1.90.0 build --release --locked --example variable_sql_concurrency_bench)
+          cp baseline/target/release/examples/variable_sql_concurrency_bench "$RUNNER_TEMP/baseline"
+          cc -O3 tools/benchmarks/sqlite_variable_sql_concurrency.c -lsqlite3 -pthread -o "$RUNNER_TEMP/sqlite-bench"
+      - name: Matched durable workloads
+        run: |
+          set -euo pipefail
+          mkdir -p result "$RUNNER_TEMP/scratch"
+          for n in 1000000 10000000; do
+            "$RUNNER_TEMP/baseline" "$n" "$RUNNER_TEMP/scratch" 10000 plain append 2048 | tee "result/baseline-$n.log"
+            "$RUNNER_TEMP/candidate" "$n" "$RUNNER_TEMP/scratch" 10000 plain append 2048 | tee "result/candidate-$n.log"
+            "$RUNNER_TEMP/sqlite-bench" "$n" "$RUNNER_TEMP/scratch" 10000 | tee "result/sqlite-$n.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: matched-private-page-evidence
+          path: result/
+          if-no-files-found: warn

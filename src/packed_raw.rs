@@ -135,7 +135,7 @@ pub(super) fn decompress(codec:u8,raw_len:u16,data:&[u8])->Result<Vec<u8>>{
         _=>Err(Error::Corrupt("unknown compression codec"))
     }
 }
-fn var_len(mut v:u64)->usize {let mut n=1;while v>=128{v>>=7;n+=1;} n}
+fn var_len(v:u64)->usize { ((64-v.leading_zeros()).max(1) as usize+6)/7 }
 fn put_delta(b:&mut [u8],pos:&mut usize,mut v:u64){
     while v>=128 { b[*pos]=(v as u8&127)|128;*pos+=1;v>>=7;}
     b[*pos]=v as u8;*pos+=1;

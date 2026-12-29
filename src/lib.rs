@@ -1550,11 +1550,24 @@ impl Tx<'_> {
             len: v.len() as u32,
         })
     }
+    fn stage_edited(&mut self,id:u64,p:Page,moved:bool)->Result<u64>{
+        if !moved{return self.stage(id,p);}
+        if self.snapshot_only||id<VIRTUAL_ID||self.staged.contains_key(&id){
+            return Err(Error::Corrupt("invalid private edit page ownership"));
+        }
+        self.staged.insert(id,p);
+        Ok(id)
+    }
     fn edit(&mut self, id: u64, key: u64, value: &Option<Value>, depth: usize) -> Result<Edit> {
         if depth >= MAX_DEPTH {
             return Err(Error::Corrupt("tree depth"));
         }
-        let p = if id == 0 {
+        // Move a private page into the edit. Failed modifications poison the
+        // transaction; no committed or snapshot page is modified in place.
+        let moved = id >= VIRTUAL_ID;
+        let p = if moved {
+            self.staged.remove(&id).ok_or(Error::Corrupt("missing private edit page"))?
+        } else if id == 0 {
             Page::Leaf(Vec::new())
         } else {
             self.read_node(id)?
@@ -1576,6 +1589,7 @@ impl Tx<'_> {
                         },
                     ),
                     (Err(_), None) => {
+                        if moved { self.stage_edited(id, Page::Leaf(e), true)?; }
                         return Ok(Edit {
                             id,
                             split: None,
@@ -1585,7 +1599,7 @@ impl Tx<'_> {
                 }
                 if leaf_bytes_mode(&e,self.m.version) <= self.m.ps as usize {
                     return Ok(Edit {
-                        id: self.stage(id, Page::Leaf(e))?,
+                        id: self.stage_edited(id, Page::Leaf(e), moved)?,
                         split: None,
                         existed,
                     });
@@ -1597,7 +1611,7 @@ impl Tx<'_> {
                 if leaf_bytes_mode(&e,self.m.version) > self.m.ps as usize || leaf_bytes_mode(&right,self.m.version) > self.m.ps as usize {
                     return Err(Error::Invalid("leaf split overflow"));
                 }
-                let left = self.stage(id, Page::Leaf(e))?;
+                let left = self.stage_edited(id, Page::Leaf(e), moved)?;
                 let right = self.stage(0, Page::Leaf(right))?;
                 Ok(Edit {
                     id: left,
@@ -1613,6 +1627,7 @@ impl Tx<'_> {
                 let child = if i == 0 { first } else { slots[i - 1].1 };
                 let edit = self.edit(child, key, value, depth + 1)?;
                 if edit.id == child && edit.split.is_none() {
+                    if moved { self.stage_edited(id, Page::Inner { first, slots }, true)?; }
                     return Ok(Edit {
                         id,
                         split: None,
@@ -1629,7 +1644,7 @@ impl Tx<'_> {
                 }
                 if PAGE_HEADER + slots.len() * INNER_SLOT <= self.m.ps as usize {
                     return Ok(Edit {
-                        id: self.stage(id, Page::Inner { first, slots })?,
+                        id: self.stage_edited(id, Page::Inner { first, slots }, moved)?,
                         split: None,
                         existed: edit.existed,
                     });
@@ -1637,7 +1652,7 @@ impl Tx<'_> {
                 let mid = slots.len() / 2;
                 let right = slots.split_off(mid + 1);
                 let (sep, rfirst) = slots.pop().unwrap();
-                let left = self.stage(id, Page::Inner { first, slots })?;
+                let left = self.stage_edited(id, Page::Inner { first, slots }, moved)?;
                 let right = self.stage(
                     0,
                     Page::Inner {
