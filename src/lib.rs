@@ -877,7 +877,7 @@ impl Db {
         // Private-run pages repeatedly consulted by index membership and
         // COW edits can reuse the same decrypted point-page cache entries.
         if self.cache_pages>0&&(self.private_run_read_floor.is_some_and(|floor|id>floor)||
-            (self.m.version==COMPACT_REL_VERSION&&id<=self.m.pages)){
+            (is_rel_version(self.m.version)&&id<=self.m.pages)){
             let p=self.read_point_page(id,limit)?;
             return match p.as_ref(){
                 // The point cache contains immutable authenticated/CRC-checked
