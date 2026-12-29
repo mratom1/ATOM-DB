@@ -1874,9 +1874,25 @@ impl Tx<'_> {
             return Ok(None);
         }
         for _ in 0..MAX_DEPTH {
-            let p = if id >= VIRTUAL_ID {
-                Arc::new(PointPage::Other(self.read_node(id)?))
-            } else if self.db.reuse.is_some()&&self.m.version!=REL_VERSION{
+            if id >= VIRTUAL_ID {
+                // Transaction-private lookups borrow a staged node directly;
+                // copy only the requested value, not every row in its page.
+                match self.staged.get(&id).ok_or(Error::Corrupt("missing private lookup page"))? {
+                    Page::Leaf(entries) => {
+                        return match entries.binary_search_by_key(&key,|v|v.key){
+                            Ok(i)=>Ok(Some(self.db.read_value(&entries[i].value,self.m.pages)?)),
+                            Err(_)=>Ok(None),
+                        };
+                    }
+                    Page::Inner{first,slots} => {
+                        let i=slots.partition_point(|(k,_)|*k<=key);
+                        id=if i==0{*first}else{slots[i-1].1};
+                        continue;
+                    }
+                    _=>return Err(Error::Corrupt("blob in index")),
+                }
+            }
+            let p = if self.db.reuse.is_some()&&self.m.version!=REL_VERSION{
                 // Raw reuse retains its original conservative bypass.
                 // Relational reuse invalidates the specific physical ID at
                 // allocation; each eligible ID is issued at most once until
