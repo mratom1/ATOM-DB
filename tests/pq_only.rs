@@ -81,3 +81,28 @@ fn fresh_dek_copy_preserves_pq_only_and_data_without_mutating_source(){
     assert!(compact::encrypted_relational(&mut db,dir.path().join("downgrade-rel"),b"pw",None).is_err());
     assert!(atomdb::backup::relational(&mut db,dir.path().join("password-rel-archive"),b"pw",None).is_err());
 }
+
+#[test]
+fn generic_encrypted_copy_and_compaction_cannot_downgrade_pq_only(){
+    let dir=tempfile::tempdir().unwrap();
+    let owner=OwnerKemKey::generate().unwrap();
+    let path=dir.path().join("raw");
+    let mut db=Db::create_pq_only(&path,4096,owner.public_key()).unwrap();
+    db.put(1,b"protected").unwrap();
+    let anchor=db.capture_rollback_anchor().unwrap();
+    for (dest,compressed) in [("bad-compact",false),("bad-compressed",true)]{
+        let p=dir.path().join(dest);
+        let r=if compressed{atomdb::packed_raw::copy_to_compressed(&mut db,&p,Some((b"pw",None)))}else{atomdb::packed_raw::copy_to_compact(&mut db,&p,Some((b"pw",None)))};
+        assert!(r.is_err()&&!p.exists());
+    }
+    let bad=dir.path().join("bad-raw");
+    assert!(atomdb::encryption::copy_raw(&mut db,&bad,b"pw",None).is_err()&&!bad.exists());
+    assert_eq!(db.capture_rollback_anchor().unwrap(),anchor);
+    let rel=dir.path().join("rel");
+    let mut db=RelDb::create_pq_only(&rel,4096,owner.public_key()).unwrap();
+    sql::execute_script(&mut db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,n INTEGER);INSERT INTO t VALUES(1,9)",|_|Ok(())).unwrap();
+    let anchor=db.capture_rollback_anchor().unwrap();
+    let bad=dir.path().join("bad-rel");
+    assert!(atomdb::encryption::copy_relational(&mut db,&bad,b"pw",None).is_err()&&!bad.exists());
+    assert_eq!(db.capture_rollback_anchor().unwrap(),anchor);
+}

@@ -1,0 +1,55 @@
+name: Production-compatible cache hotfix gate
+on:
+  push:
+    branches: ['production/cache-hotfix']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 4c40ca83bfa4bcc55b3a4709d5caedda38d3e1f5
+          path: baseline
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - name: Native, crash/recovery, hostile data and PQ no-downgrade gate
+        run: cargo +1.90.0 test --release --locked --features pq-identity --test private_page_ownership --test property_model --test batch_update --test relational_reuse --test shared_snapshot_reuse --test hostile_files --test pq_only --test backup --test ffi --test packed_raw -- --test-threads=1
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p result "$RUNNER_TEMP/scratch"
+          cargo +1.90.0 build --release --locked --example variable_sql_concurrency_bench
+          cp target/release/examples/variable_sql_concurrency_bench "$RUNNER_TEMP/current"
+          (cd baseline && cargo +1.90.0 build --release --locked --example variable_sql_concurrency_bench)
+          cp baseline/target/release/examples/variable_sql_concurrency_bench "$RUNNER_TEMP/baseline"
+          cc -O3 tools/benchmarks/sqlite_variable_sql_concurrency.c -lsqlite3 -pthread -o "$RUNNER_TEMP/sqlite-bench"
+      - name: Equal-host durable quick verification (three 1M runs and one 10M)
+        run: |
+          set -euo pipefail
+          run_one() {
+            local mode="$1" n="$2" rep="$3"
+            if [ "$mode" = sqlite ]; then "$RUNNER_TEMP/sqlite-bench" "$n" "$RUNNER_TEMP/scratch" 10000
+            else "$RUNNER_TEMP/$mode" "$n" "$RUNNER_TEMP/scratch" 10000 plain append 2048; fi | tee "result/$mode-$n-$rep.log"
+          }
+          for rep in 1 2 3; do
+            case "$rep" in
+              1) order="baseline current sqlite";;
+              2) order="sqlite current baseline";;
+              3) order="current baseline sqlite";;
+            esac
+            for mode in $order; do run_one "$mode" 1000000 "$rep"; done
+          done
+          for mode in baseline current sqlite; do run_one "$mode" 10000000 1; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: production-compatible-cache-evidence
+          path: result/
+          if-no-files-found: warn

@@ -65,6 +65,7 @@ pub fn copy_to_compressed(source:&mut Db,dest:impl AsRef<Path>,credentials:Optio
     copy_to_mode(source,dest.as_ref(),credentials,COMPRESSED_RAW_VERSION)
 }
 fn copy_to_mode(source:&mut Db,dest:&Path,credentials:Option<(&[u8],Option<&[u8;32]>)>,target_mode:u32)->Result<crate::compact::CompactReport>{
+    if source.file.pq_only(){return Err(Error::Invalid("PQ-only source requires fresh owner-encrypted copy"));}
     let stats=source.stats()?;
     if (stats.format_version!=super::VERSION&&stats.format_version!=target_mode)||stats.header_degraded||stats.encrypted!=credentials.is_some(){
         return Err(Error::Invalid("healthy native raw source required; encrypted source requires encrypted destination"));
@@ -135,7 +136,7 @@ pub(super) fn decompress(codec:u8,raw_len:u16,data:&[u8])->Result<Vec<u8>>{
         _=>Err(Error::Corrupt("unknown compression codec"))
     }
 }
-fn var_len(mut v:u64)->usize {let mut n=1;while v>=128{v>>=7;n+=1;} n}
+fn var_len(v:u64)->usize { ((64-v.leading_zeros()).max(1) as usize+6)/7 }
 fn put_delta(b:&mut [u8],pos:&mut usize,mut v:u64){
     while v>=128 { b[*pos]=(v as u8&127)|128;*pos+=1;v>>=7;}
     b[*pos]=v as u8;*pos+=1;

@@ -17,6 +17,7 @@ pub(crate) fn validate(path:&Path, mode:u32, expected:u64, password:&[u8],key:Op
     Ok(BackupReport{format_version:mode,database_bytes:expected,records})
 }
 fn copy(db:&mut Db, expected_records:u64, dest:&Path,password:&[u8],key:Option<&[u8;32]>)->Result<BackupReport>{
+    if db.file.pq_only(){return Err(Error::Invalid("PQ-only source requires fresh owner-encrypted copy"));}
     let stats=db.stats()?;
     if stats.header_degraded{return Err(Error::Corrupt("degraded source header"));}
     require_new(dest)?;
