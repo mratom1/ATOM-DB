@@ -1,0 +1,10 @@
+test_dynamic_type_denial (__main__.Tests.test_dynamic_type_denial) ... ok
+test_negative_key_denial (__main__.Tests.test_negative_key_denial) ... ok
+test_real_encrypted_migration_and_reopen (__main__.Tests.test_real_encrypted_migration_and_reopen) ... ok
+test_schema_plan_does_not_touch_source_and_includes_similarly_named_table (__main__.Tests.test_schema_plan_does_not_touch_source_and_includes_similarly_named_table) ... ok
+test_unsupported_schema_and_source_unchanged (__main__.Tests.test_unsupported_schema_and_source_unchanged) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.944s
+
+OK

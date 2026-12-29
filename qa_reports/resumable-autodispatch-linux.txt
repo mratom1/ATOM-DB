@@ -1,0 +1,8 @@
+test_detect_connection_schemes_without_connect (__main__.AutoMigrate.test_detect_connection_schemes_without_connect) ... ok
+test_detect_header_and_native_strict (__main__.AutoMigrate.test_detect_header_and_native_strict) ... ok
+test_reject_unknown_file (__main__.AutoMigrate.test_reject_unknown_file) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.446s
+
+OK

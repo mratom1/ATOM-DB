@@ -720,3 +720,50 @@ relational database ထဲ အမှန်တကယ်ထည့်ပြီး p
 exact verification အောင်သည်။ 551.24 စက္ကန့်၊ ဖိုင် 1.817 GB၊ process
 RAM 80 MiB ဝန်းကျင်။ Shared host တွင် အခြား build/test ပြေးနေခြင်းကို
 ထည့်တွက်ရမည်။ 1B အတွက် disk မလုံလောက်သေးပါ။
+
+## Variable-width high-entropy mutable relational SQL and concurrent snapshots
+
+Actual native encrypted 1,000,000-row workload on Linux x86_64 virtual ext4.
+Deterministic SplitMix64 pseudorandom bytes (48–511 byte variable BLOBs),
+Myanmar labels and 1,024 indexed integer groups. This does not use
+compressible zero-tail fixtures. Durable sorted initial load then secondary
+index, exact closed/reopened scan and native integrity; 100 typed atomic SQL
+transactions each performing 100 disjoint UPDATE/DELETE/INSERT triplets.
+Two threads concurrently performed 10,000 deterministic old-generation
+snapshot lookups each while the writer ran, each checked every value against
+the original generation. Final database reopened, every surviving or inserted
+row checked exactly, native table/index integrity verified. Physical writer
+and readers share the native serialized owner lock; this is not an assertion
+of parallel physical writes or a distributed SQL MVCC workload.
+
+| Metric | Actual |
+|--|--:|
+| Rows initial/final exact | 1,000,000 |
+| SQL mutations | 30,000 |
+| Old-snapshot lookups exact | 20,000 |
+| Initial load | 2.426300 s |
+| Secondary-index build | 13.679696 s |
+| Initial exact scan/integrity | 5.072236 s |
+| Writer elapsed | 21.171362 s |
+| Concurrent wall | 21.498285 s |
+| Final verify/integrity | 5.212508 s |
+| Entire process | 48.827477 s |
+| Peak process RSS | 80,572 KiB |
+| Batch commit P50/P95/P99 | 206.267 / 250.669 / 291.864 ms |
+| Snapshot reader 0 P50/P95/P99 | 38.317 / 75.114 / 2237.350 us |
+| Snapshot reader 1 P50/P95/P99 | 37.086 / 75.705 / 3804.778 us |
+| Before/after physical bytes | 398,954,384 / 1,706,869,256 |
+
+The large COW growth and high tail latency are **real limitations** of this
+shared snapshot workload; local exclusive opt-in reuse does not cover
+active shared snapshots. Do not extrapolate a speed ranking or claim
+automatic shared reclamation from these numbers. 8 MiB read and 8 MiB
+dirty budgets; RSS excludes OS page cache. No independent cold-cache control.
+
+```sh
+cargo build --release --locked --example variable_sql_concurrency_bench
+target/release/examples/variable_sql_concurrency_bench 1000000 /owned/scratch 10000
+# 1B requires >=1 KiB/record + reserve (~1 TB); insufficient here, unexecuted.
+```
+
+[Actual log](benchmarks/variable-sql-concurrency-1m-linux.log).

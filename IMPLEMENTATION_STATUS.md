@@ -279,3 +279,35 @@ tests explicitly skipped. Source build and real native C/Python bindings,
 not a registry release or claim of arbitrary-size records.
 
 Native Rust atomic batch integration passed 1/1 and no-default-features check passed. Separate prior source-built 10M snapshot abrupt-resume benchmark exact-verified every value (ext4 551.24s, file 1.817 GB). See BENCHMARKS.md.
+
+### 2026-12-29 strict multi-table SQLite immutable snapshot resume
+
+Read-only consistent SQLite backup capture with explicit protected-plaintext
+snapshot consent, authenticated native typed checkpoint including table
+ordinal/keyset cursor and per-table counts, atomic index/table transition,
+exact native verification and no-clobber publication, source auto-dispatch
+opt-in. Source-built library: 7/7 integration tests passed, real WAL backup
+and four actual subprocess interruptions. Original live data not modified.
+Mapped SQLite and remote-source resumable snapshots still require their
+own compatibility and consistency gates.
+
+### 2026-12-29 actual committed generation binding and concurrent variable-width data
+
+C ABI and Python expose the actual native committed relational header
+generation. New JSONL/SQLite checkpoints bind the expected next generation
+in the same atomic data/metadata transaction, verify the committed generation
+after execution, and reject valid checkpoint blobs presented with later
+out-of-band commits even when the logical values were restored. Metadata-drop
+recovery requires the expected subsequent generation. Legacy checkpoints
+without this field retain the old scope until a new authenticated generation
+is committed. Source-built JSONL 19/19 and SQLite 8/8 tests passed; original
+auto-detect 3/3 and SQLite 5/5 passed before the generation change.
+This is native COW header generation, not a full logical WAL LSN.
+
+Actual high-entropy variable-width encrypted SQL workload: 1M indexed rows,
+10,000 updates + 10,000 deletes + 10,000 inserts in 100 atomic batches,
+two overlapping immutable snapshot readers (20,000 exact lookups) and
+1M final rows exact after reopen. 48.83s overall, 78.7 MiB peak RSS.
+File grew 398.95 MB to 1,706.87 MB during shared COW mutations; ongoing
+snapshot-aware reclamation remains an important bottleneck. No 1B general
+workload or parallel physical writer claim. See BENCHMARKS.md.

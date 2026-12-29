@@ -113,8 +113,12 @@ unexpected multi-step checkpoints fail closed. Do not roll the external
 anchor back with the staging file. True hostile-storage rollback protection
 requires independently retained monotonic custody (not a second file on
 the same compromised filesystem); the local-file interface alone is not a
-remote monotonic service. Physical page generation/LSN is not exposed by
-this SDK checkpoint and is not claimed as an explicit binding.
+remote monotonic service. New source-built SDKs bind the actual committed native header generation
+through the C ABI and verify it before/after each atomic commit. A checkpoint
+with this field cannot fall back to an SDK lacking the generation symbol.
+Older checkpoints retain their original scope and bind the new generation
+on the next commit when using the updated SDK. This is a native COW header
+generation, not a logical WAL LSN.
 
 On restart the source snapshot is hashed again; reading resumes at its
 committed byte boundary, not by reinserting preceding rows. Publication is
@@ -163,3 +167,56 @@ database ကို ထုတ်ပေးသည်။ လက်ရှိ JSONL sn
 connector များကို process ပြတ်သွားပြီး တိုက်ရိုက် resume လုပ်နိုင်သည်ဟု
 မဆိုလိုပါ။ Anchor ကို staging file နှင့်အတူ ပြန်လှည့်၍ မရအောင် သီးခြား
 ယုံကြည်ရသည့် monotonic storage တွင် သိမ်းထားရန်လိုသည်။
+
+### Strict multi-table immutable SQLite snapshot resume
+
+With the updated native typed atomic batch ABI, the migration dispatcher can
+resume a strict multi-table SQLite snapshot. The optional snapshot command
+uses SQLite's read-only consistent backup interface, verifies the captured
+file and publishes it without overwriting. The plaintext snapshot is an
+explicit user-owned intermediate: keep it in a protected directory on an
+encrypted filesystem, and use the separately secured password/checkpoint key.
+Do not point immutable mode directly at a live WAL database.
+
+```sh
+umask 077
+python tools/migration/resumable_sqlite.py snapshot live.sqlite source.snapshot.sqlite --allow-plaintext-snapshot
+python tools/migration/migrate.py --source-file source.snapshot.sqlite \
+  --destination converted.atomdb --password-file /secure/atomdb.password \
+  --report conversion.json --immutable-snapshot \
+  --resume-stage-dir .sqlite-stage --resume-anchor /trusted/convert.anchor \
+  --checkpoint-key-file /secure/import-checkpoint.key
+# After interruption, same import parameters plus --resume.
+```
+
+Every checkpoint binds the whole immutable SQLite file SHA-256 and size,
+validated schema/index mapping, import identity, committed table ordinal,
+per-table row count, keyset cursor, batch digest, typed output digest, sequence,
+attempt and predecessor tag. Rows and the checkpoint commit in a single
+native typed batch. Index construction and table advancement are likewise
+atomic. Exactly one authenticated successor can repair an interrupted
+external anchor advance. All tables, index metadata, native integrity and
+typed values are rechecked before publishing. Original live rows are unchanged;
+if the original SQLite file changes later, the completed snapshot still
+defines the input. Live SQLite transactions cannot be resumed across process
+death without a persistent immutable snapshot.
+
+Currently strict schema only (single nonnegative integer ID, supported base
+types, compatible indexes, maximum 128 tables); not mapped composite/negative
+IDs, views, triggers or unsupported constraints. Source snapshots with WAL or
+journal sidecars are refused. Bound typed API required. PostgreSQL/MySQL/
+MongoDB source-specific persistent snapshot export and crash resume remain
+separate work; ordinary nonresumable connectors are unchanged.
+
+မြန်မာ။ SQLite live database ကို မပြင်ဘဲ consistent backup snapshot ထုတ်ပြီး
+ပိုင်ရှင်၏ အကာအကွယ်ရှိသော storage တွင်ထားနိုင်သည်။ Native ATOM DB သို့
+table များနှင့် index များကို checkpoint ပါသော transaction ဖြင့် ဆက်သွင်းသည်။
+Process ပြတ်လျှင် နောက်ဆုံး commit ဖြစ်ထားသော table နှင့် primary ID မှ
+ဆက်သွင်းနိုင်သည်။ Source snapshot ပြောင်းလဲမှု၊ checkpoint rollback၊
+wrong key တို့ ပယ်ထားသည်။ Unsupported schema ကို လွဲမှားစွာ ပြောင်းမပေးပါ။
+
+Verify: `ATOMDB_NATIVE_LIBRARY="$PWD/target/release/libatomdb.so" python tools/migration/test_resumable_sqlite.py -v`.
+Actual source-built integration: 8 passed, 0 failed, 0 skipped (including native generation fence), including
+real live WAL backup, original mutations after the backup, four abrupt
+subprocess boundaries, rollback of a valid earlier staging file, wrong key/
+changed snapshot, indexed exact rows and unified CLI.

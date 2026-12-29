@@ -49,7 +49,7 @@ def decode(blob, key, context):
         raise ValueError("invalid checkpoint")
     s=obj["state"]
     expected=set(context)|{"seq","offset","rows","attempt","output_digest","batch_digest","previous","phase","ordered","last_id","import_id"}
-    if set(s)!=expected or any(s[k]!=v for k,v in context.items()):
+    if set(s) not in (expected,expected|{"native_generation"}) or any(s[k]!=v for k,v in context.items()):
         raise ValueError("checkpoint belongs to different source, schema, or destination")
     if not hmac.compare_digest(sign(s,key),blob):
         raise ValueError("checkpoint authentication failed")
@@ -58,6 +58,8 @@ def decode(blob, key, context):
             raise ValueError("invalid checkpoint counter")
     if type(s["ordered"]) is not bool or (s["last_id"] is not None and (type(s["last_id"]) is not int or not 0<=s["last_id"]<2**64)):
         raise ValueError("invalid checkpoint ordering state")
+    if "native_generation" in s and (type(s["native_generation"]) is not int or not 0<=s["native_generation"]<2**64):
+        raise ValueError("invalid native generation")
     if s["offset"]>context["source_size"] or s["phase"] not in ("loading","indexed","verified"):
         raise ValueError("invalid checkpoint phase or offset")
     for k in ("output_digest","batch_digest","previous","attempt","import_id"):
@@ -161,6 +163,20 @@ def _checkpoint(db):
     if len(rows)!=1 or type(rows[0][0]) is not bytes:raise ValueError("native checkpoint missing")
     return rows[0][0]
 
+def enforce_generation(db,state,*,after_drop=False):
+    if "native_generation" not in state:return
+    if not hasattr(db.lib,"atomdb_relational_generation"):raise ValueError("checkpoint requires native generation API")
+    expected=state["native_generation"]+(1 if after_drop else 0)
+    if db.native_generation()!=expected:raise ValueError("native committed generation does not match authenticated checkpoint")
+
+def bind_next_generation(db,state):
+    if hasattr(db.lib,"atomdb_relational_generation"):
+        generation=db.native_generation()
+        if generation>=2**64-1:raise ValueError("native generation exhausted")
+        return {**state,"native_generation":generation+1}
+    if "native_generation" in state:raise ValueError("checkpoint requires native generation API")
+    return state
+
 def _table_exists(db, name):
     # SHOW TABLES is an actual native query, not inspection of an external DB.
     return any(row[1]==name for row in db.query("SHOW TABLES"))
@@ -246,19 +262,21 @@ def resumable_import(source,destination,spec,stage_dir,anchor,key,library=None,*
                 s={**context,"seq":0,"offset":0,"rows":0,"attempt":secrets.token_hex(32),
                    "output_digest":ZERO,"batch_digest":ZERO,"previous":ZERO,"phase":"loading",
                    "import_id":secrets.token_hex(32),"ordered":True,"last_id":None}
-                blob=sign(s,key)
                 with Database(library,stage,create=True,password=password,key=db_key) as db:
+                    s=bind_next_generation(db,s);blob=sign(s,key)
                     ddl=f"CREATE TABLE {table} ({definition}); CREATE TABLE {META} (id UNSIGNED PRIMARY KEY,state BLOB NOT NULL)"
                     if hasattr(db.lib,"atomdb_sql_batch_with_types"):
                         db.execute_atomic_batch(ddl+f"; INSERT INTO {META} VALUES (1,?)",(blob,))
                     else:
                         db.execute(ddl+f"; INSERT INTO {META} VALUES (1,{sql_value(blob)})")
+                    enforce_generation(db,s)
                 sync_dir(stage_dir);write_anchor(anchor,blob,create=True)
                 a,atag=decode(blob,key,context)
             with Database(library,stage,password=password,key=db_key) as db:
                 verified_here=False;bound=hasattr(db.lib,"atomdb_sql_batch_with_types")
                 if _table_exists(db,META):
                     blob=_checkpoint(db);s,tag=decode(blob,key,context)
+                    enforce_generation(db,s)
                     if s["seq"]==a["seq"] and tag==atag:
                         pass
                     elif s["seq"]==a["seq"]+1 and s["previous"]==atag and s["import_id"]==a["import_id"]:
@@ -269,12 +287,13 @@ def resumable_import(source,destination,spec,stage_dir,anchor,key,library=None,*
                     else:raise ValueError("checkpoint rollback, divergence or unexpected gap")
                     def commit(new_state,script,label,params=()):
                         nonlocal s,tag
-                        new_blob=sign(new_state,key)
+                        new_state=bind_next_generation(db,new_state);new_blob=sign(new_state,key)
                         if bound:
                             db.execute_atomic_batch((script+"; " if script else "")+f"UPDATE {META} SET state=? WHERE id=1",(*params,new_blob))
                         else:
                             if params:raise ValueError("typed batch requires updated native SDK")
                             db.execute((script+"; " if script else "")+f"UPDATE {META} SET state={sql_value(new_blob)} WHERE id=1")
+                        enforce_generation(db,new_state)
                         fault(label+"-after-native-commit")
                         write_anchor(anchor,new_blob);s,tag=decode(new_blob,key,context)
                         fault(label+"-after-anchor")
@@ -311,6 +330,7 @@ def resumable_import(source,destination,spec,stage_dir,anchor,key,library=None,*
                 else:
                     if a["phase"]!="verified":raise ValueError("missing checkpoint before verification")
                     s=a
+                enforce_generation(db,s,after_drop=True)
                 # A restart after DROP must independently re-verify the full
                 # target against authenticated source and output digest.
                 count=s["rows"] if verified_here else verify_rows(db,raw,spec,s,cancel)

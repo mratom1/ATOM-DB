@@ -256,6 +256,15 @@ impl SharedRelDb{
             if final_event{Ok(())}else{result}
         }))
     }
+    /// Embedded owner's typed atomic batch under the existing shared lock.
+    /// Does not expose remote ACL bypass or claim parallel physical writers.
+    pub fn local_atomic_batch(&self,text:&str,params:&[Value],mut visit:impl FnMut(crate::sql::Event)->Result<()>)->Result<()>{
+        locked(&self.owner,|db|crate::sql::execute_local_atomic_batch(db,text,params,|event|{
+            let final_event=matches!(event,crate::sql::Event::Transaction(_));
+            let result=visit(event);
+            if final_event{Ok(())}else{result}
+        }))
+    }
     pub fn prepared(&self,text:&str,params:&[Value],mut visit:impl FnMut(crate::sql::Event)->Result<()>)->Result<()>{
         locked(&self.owner,|db|crate::sql::execute_prepared(db,text,params,|event|{
             let final_event=matches!(event,crate::sql::Event::Transaction(_));

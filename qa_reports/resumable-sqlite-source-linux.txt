@@ -1,0 +1,12 @@
+test_batch_commit_crash (__main__.Tests.test_batch_commit_crash) ... ok
+test_changed_source_and_wrong_key (__main__.Tests.test_changed_source_and_wrong_key) ... ok
+test_cli_auto_dispatch (__main__.Tests.test_cli_auto_dispatch) ... ok
+test_index_table_commit_crash (__main__.Tests.test_index_table_commit_crash) ... ok
+test_metadata_drop_crash (__main__.Tests.test_metadata_drop_crash) ... ok
+test_replayed_stage_and_destination_not_published (__main__.Tests.test_replayed_stage_and_destination_not_published) ... ok
+test_verified_commit_crash (__main__.Tests.test_verified_commit_crash) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 6.413s
+
+OK

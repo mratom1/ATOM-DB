@@ -200,6 +200,16 @@ class Database(_Handle):
             if not self.handle.value:raise AtomError("closed handle")
             a,b=c.c_uint64(),c.c_uint64();self._check(self.lib.atomdb_check(self.handle,c.byref(a),c.byref(b)));return a.value,b.value
         finally:self._mutex.release()
+    def native_generation(self):
+        """Actual committed native header generation; not a logical WAL LSN."""
+        try:fn=self.lib.atomdb_relational_generation
+        except AttributeError:raise AtomError("native SDK lacks committed generation API")
+        fn.argtypes=[c.c_uint64,c.POINTER(c.c_uint64)];fn.restype=c.c_int32
+        self._enter()
+        try:
+            if not self.handle.value:raise AtomError("closed handle")
+            generation=c.c_uint64();self._check(fn(self.handle,c.byref(generation)));return generation.value
+        finally:self._mutex.release()
     def get(self,table,id,*,typed=False):
         """Read one local row by primary key; missing row returns None."""
         if not isinstance(table,str):raise AtomError("invalid table name")

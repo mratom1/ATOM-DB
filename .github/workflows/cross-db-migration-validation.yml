@@ -38,7 +38,9 @@ jobs:
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
         env:
           ATOMDB_NATIVE_LIBRARY: ${{ github.workspace }}/target/release/libatomdb.so
-        run: python tools/migration/test_resumable_jsonl.py -v
+        run: |
+          python tools/migration/test_resumable_jsonl.py -v
+          python tools/migration/test_resumable_sqlite.py -v
       - name: Test real disposable MariaDB
         if: ${{ !cancelled() && steps.native_build.outcome == 'success' }}
         env:

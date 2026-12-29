@@ -81,7 +81,7 @@ class Recovery(unittest.TestCase):
         self.crash("after-checkpoint-drop")
         with Database(LIB,self.d/"stage/data.atomdb",password=PW,key=KEY) as db:
             db.execute("UPDATE words SET word=? WHERE id=?",("altered",Unsigned(0)))
-        with self.assertRaisesRegex(ValueError,"verification failed"):
+        with self.assertRaisesRegex(ValueError,"verification failed|native committed generation"):
             run(self.d,resume=True)
         self.assertFalse((self.d/"out.atomdb").exists())
     def test_corrupted_anchor(self):
@@ -155,6 +155,22 @@ class Recovery(unittest.TestCase):
             # Previous execute() remains a single prepared statement.
             with self.assertRaises(AtomError):db.execute("INSERT INTO valueset VALUES (?,?); SELECT * FROM valueset",(Unsigned(3),"bad"))
             self.assertEqual(db.check(),(1,2))
+    def test_checkpoint_binds_actual_native_generation(self):
+        import ctypes
+        if not hasattr(ctypes.CDLL(LIB),"atomdb_relational_generation"):
+            self.skipTest("legacy SDK has no committed generation ABI")
+        self.crash("batch-after-anchor")
+        anchor=json.loads((self.d/"anchor").read_text())["state"]
+        with Database(LIB,self.d/"stage/data.atomdb",password=PW,key=KEY) as db:
+            self.assertEqual(anchor["native_generation"],db.native_generation())
+            # Even logically identical data restored by a later native commit
+            # must not masquerade as the previously authenticated generation.
+            db.execute("UPDATE words SET word=? WHERE id=?",("temporary",Unsigned(2**64-1)))
+            db.execute("UPDATE words SET word=? WHERE id=?",(JSON_ROWS[0][1],Unsigned(2**64-1)))
+            self.assertGreater(db.native_generation(),anchor["native_generation"])
+        with self.assertRaisesRegex(ValueError,"native committed generation"):
+            run(self.d,resume=True)
+        self.assertFalse((self.d/"out.atomdb").exists())
     def test_duplicate_rejected_without_publish(self):
         write_jsonl(self.d/"source.jsonl",[JSON_ROWS[0],JSON_ROWS[0]])
         with self.assertRaises(AtomError):run(self.d)

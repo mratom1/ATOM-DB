@@ -67,7 +67,7 @@ def migrate(source_file,source_dsn,destination,library,password,*,allow_mapped=F
 def main():
     p=argparse.ArgumentParser(description=__doc__);source=p.add_mutually_exclusive_group(required=True)
     source.add_argument('--source-file');source.add_argument('--source-env',help='name of environment variable containing connection DSN')
-    p.add_argument('--schema',help='source schema/database override; default PostgreSQL public, otherwise DSN database');p.add_argument('--plan',action='store_true');p.add_argument('--profile-values',action='store_true');p.add_argument('--destination');p.add_argument('--library');p.add_argument('--password-file');p.add_argument('--report');p.add_argument('--allow-mapped',action='store_true');p.add_argument('--allow-plaintext-loopback',action='store_true',help='disposable local MongoDB fixture only; never for a remote connection');a=p.parse_args()
+    p.add_argument('--resume-stage-dir',help='private stage for strict immutable SQLite snapshot');p.add_argument('--resume-anchor');p.add_argument('--checkpoint-key-file');p.add_argument('--resume',action='store_true');p.add_argument('--immutable-snapshot',action='store_true',help='explicitly use a closed consistent SQLite snapshot');p.add_argument('--schema',help='source schema/database override; default PostgreSQL public, otherwise DSN database');p.add_argument('--plan',action='store_true');p.add_argument('--profile-values',action='store_true');p.add_argument('--destination');p.add_argument('--library');p.add_argument('--password-file');p.add_argument('--report');p.add_argument('--allow-mapped',action='store_true');p.add_argument('--allow-plaintext-loopback',action='store_true',help='disposable local MongoDB fixture only; never for a remote connection');a=p.parse_args()
     src=os.environ.get(a.source_env) if a.source_env else None
     if a.source_env and not src:p.error('connection environment variable is absent')
     if a.plan:
@@ -75,7 +75,15 @@ def main():
         return
     if not a.destination or not a.password_file or not a.report:p.error('destination, password-file and report required')
     if Path(a.report).exists() or Path(a.report).is_symlink():raise FileExistsError(a.report)
-    report=migrate(a.source_file,src,a.destination,a.library,Path(a.password_file).read_bytes(),allow_mapped=a.allow_mapped,schema=a.schema,allow_plaintext_loopback=a.allow_plaintext_loopback)
+    if any((a.resume_stage_dir,a.resume_anchor,a.checkpoint_key_file,a.resume,a.immutable_snapshot)):
+        if not all((a.resume_stage_dir,a.resume_anchor,a.checkpoint_key_file,a.immutable_snapshot,a.source_file)) or src is not None or a.allow_mapped:
+            p.error('resume requires an explicit immutable strict SQLite snapshot, stage, anchor and independent checkpoint key')
+        from resumable_sqlite import resume_sqlite, secure_read
+        if detect(source_file=a.source_file)!='sqlite':p.error('resume snapshot source must be SQLite')
+        report={'source_engine':'sqlite','mode':'strict-resumable',**resume_sqlite(a.source_file,a.destination,a.resume_stage_dir,
+            a.resume_anchor,secure_read(Path(a.checkpoint_key_file)),a.library,password=secure_read(Path(a.password_file)),resume=a.resume)}
+    else:
+        report=migrate(a.source_file,src,a.destination,a.library,Path(a.password_file).read_bytes(),allow_mapped=a.allow_mapped,schema=a.schema,allow_plaintext_loopback=a.allow_plaintext_loopback)
     with open(a.report,'x',encoding='utf-8') as f:json.dump(report,f,indent=2,default=str)
     print('Verified migration:',report.get('records'),'records; report saved')
 if __name__=='__main__':main()

@@ -91,6 +91,8 @@ int32_t atomdb_raw_get(atomdb_handle handle,uint64_t key,atomdb_raw_callback cal
 int32_t atomdb_raw_delete(atomdb_handle handle,uint64_t key);
 int32_t atomdb_raw_scan(atomdb_handle handle,uint64_t low,uint64_t high,atomdb_raw_callback callback,void *user);
 int32_t atomdb_check(atomdb_handle handle,uint64_t *tables,uint64_t *records);
+/* Actual committed native relational header generation, not an LSN. */
+int32_t atomdb_relational_generation(atomdb_handle handle,uint64_t *generation);
 /* Zero params executes one atomic script; nonzero executes one prepared
  * statement. BOOL uses unsigned_value 0/1. Reserved fields must be zero.
  * Callback returns nonzero to cancel/rollback prior to transaction event;

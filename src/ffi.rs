@@ -422,6 +422,16 @@ pub unsafe extern "C" fn atomdb_check(handle:u64,tables:*mut u64,records:*mut u6
         })
     })
 }
+/// Current committed native relational header generation (not a WAL LSN).
+/// Embedded exclusive owner handle only; never reports speculative transaction state.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn atomdb_relational_generation(handle:u64,generation:*mut u64)->i32{
+    boundary(||{
+        if generation.is_null(){return Err(failure(INVALID,"null generation output"));}
+        unsafe{generation.write(0);}
+        with_rel(handle,|db|{let value=db.stats()?.generation;unsafe{generation.write(value);}Ok(())})
+    })
+}
 unsafe fn convert_params(params:*const AtomValue,count:usize,mask:u64)->FResult<Vec<Value>>{
     if count>MAX_PARAMS||count>isize::MAX as usize/std::mem::size_of::<AtomValue>(){return Err(failure(INVALID,"too many SQL bindings"));}
     if count==0{return Ok(Vec::new());}
