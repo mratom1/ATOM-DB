@@ -1,103 +1,77 @@
 {
-  "tag": "sdk-0.4.0-licensed-20261227",
-  "target": "76df79c3c8c07b591e6fcd6af090322cd4efb87c",
+  "tag": "sdk-0.4.0-cache-hotfix-20261229-seven-platforms",
+  "target": "995d2e1ef914b641730f87b899a8dfb44fe43bc1",
   "packages": [
     {
       "platform": "linux-x64",
-      "run": 52130776411,
-      "source": "1b16c4298a04befd8919ad732092f5aecfde2364",
+      "run": 52568509461,
+      "source": "995d2e1ef914b641730f87b899a8dfb44fe43bc1",
       "job": "embedded (ubuntu-latest)",
-      "artifact": "atomdb-embedded-ubuntu-latest-1b16c4298a04befd8919ad732092f5aecfde2364",
-      "artifact_id": 17984937581,
-      "sha256": "aa7c849c4d19e56aacbe585e437fb7e879d2ac6b2ae2f6ffefdecd8e0ccac55b"
+      "artifact": "atomdb-embedded-ubuntu-latest-995d2e1ef914b641730f87b899a8dfb44fe43bc1",
+      "artifact_id": 18165552759,
+      "sha256": "90d1d8e0a4da2bf4f6d36ceeb73f32d6b999557720d7171e65d9b5f7ef0f58fd"
     },
     {
       "platform": "windows-x64",
-      "run": 52130776411,
-      "source": "1b16c4298a04befd8919ad732092f5aecfde2364",
+      "run": 52568509461,
+      "source": "995d2e1ef914b641730f87b899a8dfb44fe43bc1",
       "job": "embedded (windows-latest)",
-      "artifact": "atomdb-embedded-windows-latest-1b16c4298a04befd8919ad732092f5aecfde2364",
-      "artifact_id": 17984343538,
-      "sha256": "c87b940e58c4fd9d886ccb3e1590f84b10fe303d564ab64b6c74bf71470cc4fe"
+      "artifact": "atomdb-embedded-windows-latest-995d2e1ef914b641730f87b899a8dfb44fe43bc1",
+      "artifact_id": 18165178533,
+      "sha256": "1fc4903f6d42dceeb6ba565475f23e6d271e349e9c31b032b14add1dfc519536"
     },
     {
       "platform": "linux-arm64",
-      "run": 52130776456,
-      "source": "1b16c4298a04befd8919ad732092f5aecfde2364",
+      "run": 52568509315,
+      "source": "995d2e1ef914b641730f87b899a8dfb44fe43bc1",
       "job": "native-arm64 (ubuntu-24.04-arm, aarch64-unknown-linux-gnu, linux)",
-      "artifact": "atomdb-embedded-linux-arm64-1b16c4298a04befd8919ad732092f5aecfde2364",
-      "artifact_id": 17985180480,
-      "sha256": "0940cab02f75c94f71a3bcbf28f9187dc42a81c6282fa98990933928ac67469e"
+      "artifact": "atomdb-embedded-linux-arm64-995d2e1ef914b641730f87b899a8dfb44fe43bc1",
+      "artifact_id": 18164642214,
+      "sha256": "1912f7aac7fb4acdf43c7c88816ecbfbca0ae2c55cd0e283240591ab13687107"
     },
     {
       "platform": "windows-arm64",
-      "run": 52130776456,
-      "source": "1b16c4298a04befd8919ad732092f5aecfde2364",
+      "run": 52568509315,
+      "source": "995d2e1ef914b641730f87b899a8dfb44fe43bc1",
       "job": "native-arm64 (windows-11-arm, aarch64-pc-windows-msvc, windows)",
-      "artifact": "atomdb-embedded-windows-arm64-1b16c4298a04befd8919ad732092f5aecfde2364",
-      "artifact_id": 17984552175,
-      "sha256": "9789827597cf29971a3e8f6487486a6db21d94a396d548740b9c4c19c214ca01"
+      "artifact": "atomdb-embedded-windows-arm64-995d2e1ef914b641730f87b899a8dfb44fe43bc1",
+      "artifact_id": 18164983892,
+      "sha256": "9f90fce636733fa30a7d3486383e792cc87761151f8a8b055678a50d86b93470"
     },
     {
       "platform": "macos-x64",
-      "run": 52130776453,
-      "source": "1b16c4298a04befd8919ad732092f5aecfde2364",
+      "run": 52568509353,
+      "source": "995d2e1ef914b641730f87b899a8dfb44fe43bc1",
       "job": "macos (macos-15-intel, x64)",
-      "artifact": "atomdb-macos-x64-1b16c4298a04befd8919ad732092f5aecfde2364",
-      "artifact_id": 17985311006,
-      "sha256": "ab0759eb160c5869e1ddf5eeff46d06279873e6d9b9fe57497c1d0a429f2ad3e"
-    },
-    {
-      "platform": "macos-arm64",
-      "run": 52130776453,
-      "source": "1b16c4298a04befd8919ad732092f5aecfde2364",
-      "job": "macos (macos-15, arm64)",
-      "artifact": "atomdb-macos-arm64-1b16c4298a04befd8919ad732092f5aecfde2364",
-      "artifact_id": 17984722563,
-      "sha256": "f2041db0413a6ba13127c2c37f5917702cdd8f22a4e52328661755134da530d5"
+      "artifact": "atomdb-macos-x64-995d2e1ef914b641730f87b899a8dfb44fe43bc1",
+      "artifact_id": 18170600889,
+      "sha256": "f7ac9d6af165f76f9341836f5dac1ec97271c7f6b396503e3e3f928df47b351f"
     },
     {
       "platform": "ios",
-      "run": 52130776453,
-      "source": "1b16c4298a04befd8919ad732092f5aecfde2364",
+      "run": 52568509353,
+      "source": "995d2e1ef914b641730f87b899a8dfb44fe43bc1",
       "job": "ios",
-      "artifact": "atomdb-ios-xcframework-1b16c4298a04befd8919ad732092f5aecfde2364",
-      "artifact_id": 17985066477,
-      "sha256": "0d333896771deeb96304e4caaf2385f4cd2f87900ba481287fca44a8e4ca98ed"
+      "artifact": "atomdb-ios-xcframework-995d2e1ef914b641730f87b899a8dfb44fe43bc1",
+      "artifact_id": 18168066578,
+      "sha256": "d37a15d8fabd5333d16b87be476f6716d5383ee644265739a57b7ad93de74177"
     },
     {
       "platform": "android",
-      "run": 52131615195,
-      "source": "ebcd75becc575c0cc575fe23bb91222de4a0b42c",
+      "run": 52568509291,
+      "source": "995d2e1ef914b641730f87b899a8dfb44fe43bc1",
       "job": "android",
       "artifact": "atomdb-android-embedded-build",
-      "artifact_id": 17985095975,
-      "sha256": "434060249c19286d09a8510b330eab4efb98e625c1774aa6c9cc54f51f7ab6c2",
+      "artifact_id": 18165181140,
+      "sha256": "ab913c18f697ca362c9a7408a01099c9cbf0584868bbb4b8d72f0d2809d5facc",
       "runtime": {
-        "run": 52131615195,
-        "source": "ebcd75becc575c0cc575fe23bb91222de4a0b42c",
+        "run": 52568509291,
+        "source": "995d2e1ef914b641730f87b899a8dfb44fe43bc1",
         "job": "android",
         "artifact": "atomdb-android-x86_64-runtime-logs",
-        "artifact_id": 17984288556
+        "artifact_id": 18166310070
       }
     }
   ],
-  "retire": [
-    {
-      "id": 498386113,
-      "tag": "sdk-0.4.0-pitr-mvcc-router-20261226"
-    },
-    {
-      "id": 498289525,
-      "tag": "sdk-0.4.0-managed-durable-20261226"
-    },
-    {
-      "id": 498258852,
-      "tag": "sdk-0.4.0-hardening-20261226"
-    },
-    {
-      "id": 498231235,
-      "tag": "sdk-0.4.0-dev-20261226"
-    }
-  ]
+  "retire": []
 }
