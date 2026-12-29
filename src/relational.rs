@@ -558,7 +558,7 @@ fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Resu
 }
 pub(crate) fn encode_checked_row(table:&TableInfo,values:&[Value])->Result<Vec<u8>>{
     let legacy_len=validated_row_size(&table.schema,values)?;table.constraints.enforce(values)?;
-    let packed=packed_row::encode(values);
+    let packed=packed_row::encode_with_capacity(values,legacy_len);
     if packed.len()<legacy_len{Ok(packed)}else{encode_row(&table.schema,values)}
 }
 pub(crate) fn decode_checked_row(table:&TableInfo,id:u64,bytes:&[u8])->Result<Row>{
@@ -1262,7 +1262,7 @@ impl RelTx<'_> {
             }
             if schema.foreign_keys.is_empty(){
                 let mut high=schema.auto_high_water;
-                let count=tx.bulk_load_sorted(rows.into_iter().map(|r|{let r=r?;let bytes=encode_checked_row(schema,&r.values)?;if let Some(h)=high.as_mut(){*h=(*h).max(r.id);}Ok((r.id,bytes))}))?;
+                let count=tx.bulk_load_sorted_owned(rows.into_iter().map(|r|{let r=r?;let bytes=encode_checked_row(schema,&r.values)?;if let Some(h)=high.as_mut(){*h=(*h).max(r.id);}Ok((r.id,bytes))}))?;
                 schema.auto_high_water=high;return Ok(count);
             }
             if tx.m.root!=0{return Err(Error::Invalid("bulk load requires a new empty store"));}

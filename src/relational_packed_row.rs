@@ -54,8 +54,9 @@ fn read_bytes<'a>(b:&mut &'a [u8],limit:usize)->Result<&'a[u8]>{
     take(b,n)
 }
 /// Called after the legacy encoder has validated every value and its bounds.
-pub(super) fn encode(values:&[Value])->Vec<u8>{
-    let maplen=values.len().div_ceil(8);let mut b=Vec::with_capacity(8+maplen+values.len()*3);
+pub(super) fn encode(values:&[Value])->Vec<u8>{encode_with_capacity(values,0)}
+pub(super) fn encode_with_capacity(values:&[Value],capacity:usize)->Vec<u8>{
+    let maplen=values.len().div_ceil(8);let mut b=Vec::with_capacity(capacity.max(8+maplen+values.len()*3));
     b.extend_from_slice(MAGIC);b.resize(8+maplen,0);
     for (i,v) in values.iter().enumerate(){
         match v{

@@ -1525,6 +1525,18 @@ impl Tx<'_> {
         self.m.pages = self.m.pages.max(id);
         Ok(id)
     }
+    // An already validated encoded relational row owns its allocation.
+    // Transfer that buffer to the leaf instead of cloning it. Spill/codec
+    // paths retain the existing value checks and page encoding.
+    fn value_owned(&mut self, v: Vec<u8>) -> Result<Value> {
+        let inline_limit=if self.m.version==REL_VERSION{
+            ((self.m.ps as usize-PAGE_HEADER)/2).saturating_sub(LEAF_SLOT)
+        }else{512};
+        if v.len()<=inline_limit&&self.m.version!=COMPRESSED_RAW_VERSION {
+            return Ok(Value::Inline(v));
+        }
+        self.value(&v)
+    }
     fn value(&mut self, v: &[u8]) -> Result<Value> {
         if v.len() > MAX_VALUE {
             return Err(Error::Invalid("value exceeds 16 MiB"));
@@ -1772,6 +1784,13 @@ impl Tx<'_> {
         &mut self,
         rows: impl IntoIterator<Item = Result<(u64, V)>>,
     ) -> Result<u64> {
+        self.bulk_load_with(rows,|tx,v|tx.value(v.as_ref()))
+    }
+    pub(crate) fn bulk_load_sorted_owned(
+        &mut self,rows:impl IntoIterator<Item=Result<(u64,Vec<u8>)>>,
+    )->Result<u64>{self.bulk_load_with(rows,|tx,v|tx.value_owned(v))}
+    fn bulk_load_with<V>(&mut self,rows:impl IntoIterator<Item=Result<(u64,V)>>,
+        mut convert:impl FnMut(&mut Self,V)->Result<Value>)->Result<u64>{
         if self.failed || self.m.root != 0 {
             return Err(Error::Invalid("bulk load requires a new empty store"));
         }
@@ -1786,7 +1805,7 @@ impl Tx<'_> {
                 if last.is_some_and(|k| k >= key) {
                     return Err(Error::Invalid("bulk keys must be strictly increasing"));
                 }
-                let value = self.value(bytes.as_ref())?;
+                let value = convert(self,bytes)?;
                 let mut cost=entry_cost(leaf.last().map(|e:&Entry|e.key),key,&value,self.m.version);
                 if used + cost > self.m.ps as usize {
                     let first: u64 = leaf
