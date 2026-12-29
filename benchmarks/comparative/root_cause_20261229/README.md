@@ -26,3 +26,24 @@ page ရေးရသည့် အရေအတွက် ၄၃% ခန့် လ�
 အခြား execution overhead ကြောင့် plaintext update/delete ပိုနှေးသည်။
 ဒီရလဒ်သည် diagnostic run တစ်ကြိမ်စီသာဖြစ်ပြီး ထပ်တူစက်ပေါ် သုံးကြိမ်စမ်းသပ်မှု
 ရလဒ်နှင့် သီးခြားဖြစ်သည်။ Data အားလုံး တိတိကျကျ ပြန်စစ်အောင်သည်။
+
+## Additional decode and leaf-layout diagnostic
+
+Instrumented source 717f1de, same local disk and workload; separate run.
+
+| Phase | legacy | compact |
+|---|---:|---:|
+| decode calls | 162936 | 91394 |
+| decode/owned page materialization s | 0.304 | 0.870 |
+| leaf-size calculation s | 0.008 | 0.125 |
+| serialization s | 0.138 | 0.386 |
+| writer elapsed s | 1.905 | 2.939 |
+
+This partitions most of the previously unclassified overhead: compact page
+decoding is materially more expensive despite fewer page reads. The next
+candidate reuses already checked cached descriptors and uses a canonical
+single-byte delta fast path. Benchmark results for that change are separate.
+
+မြန်မာ။ Compact leaf format ရဲ့ decode/size calculation/serialization
+သည် page write လျော့သွားသော်လည်း CPU အလုပ်ပိုနေခြင်းကို သီးခြားတိုင်းပြထားသည်။
+နောက်ထပ်ပြင်ဆင်မှုကို ဤရလဒ်နှင့် သီးခြားစစ်ဆေးရမည်။

@@ -876,10 +876,15 @@ impl Db {
     fn read_page(&mut self,id:u64,limit:u64)->Result<Page>{
         // Private-run pages repeatedly consulted by index membership and
         // COW edits can reuse the same decrypted point-page cache entries.
-        if self.cache_pages>0&&self.private_run_read_floor.is_some_and(|floor|id>floor){
+        if self.cache_pages>0&&(self.private_run_read_floor.is_some_and(|floor|id>floor)||
+            (self.m.version==COMPACT_REL_VERSION&&id<=self.m.pages)){
             let p=self.read_point_page(id,limit)?;
             return match p.as_ref(){
-                PointPage::Leaf{bytes,..}=>profile_decode(||decode_page_for_mode(bytes,id,self.m.version)),
+                // The point cache contains immutable authenticated/CRC-checked
+                // bytes and fully checked descriptors. Reconstruct only the
+                // owned values required by the writer, without another decode.
+                // Relational physical reuse invalidates each allocated frame.
+                PointPage::Leaf{bytes,entries}=>profile_decode(||Ok(Page::Leaf(entries.iter().map(|e|Entry{key:e.key,value:descriptor_value(bytes,*e)}).collect()))),
                 PointPage::Other(page)=>profile_decode(||Ok(page.clone())),
             };
         }

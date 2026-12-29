@@ -142,13 +142,18 @@ fn put_delta(b:&mut [u8],pos:&mut usize,mut v:u64){
     b[*pos]=v as u8;*pos+=1;
 }
 fn take_delta(b:&[u8],pos:&mut usize)->Result<u64>{
-    let start=*pos;let mut v=0u64;
-    for i in 0..10{
+    // Sequential and nearby keys are typically one byte. For a longer
+    // unsigned LEB128 value the terminating group must be nonzero:
+    // equivalent canonicality check without recomputing varint length.
+    let c=*b.get(*pos).ok_or(Error::Corrupt("packed key truncation"))?;*pos+=1;
+    if c<128{return Ok(u64::from(c));}
+    let mut v=u64::from(c&127);
+    for i in 1..10{
         let c=*b.get(*pos).ok_or(Error::Corrupt("packed key truncation"))?;*pos+=1;
         if i==9 && c>1{return Err(Error::Corrupt("packed key overflow"));}
         v|=u64::from(c&127)<<(i*7);
         if c&128==0{
-            if var_len(v)!=*pos-start{return Err(Error::Corrupt("noncanonical packed key"));}
+            if c==0{return Err(Error::Corrupt("noncanonical packed key"));}
             return Ok(v)
         }
     }
