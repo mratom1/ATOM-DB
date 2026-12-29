@@ -1,0 +1,14 @@
+   Compiling atomdb v0.4.0 (<source-checkout>)
+    Finished `release` profile [optimized] target(s) in 42.53s
+     Running unittests src/lib.rs (target/release/deps/atomdb-858cb4f19a46e5ae)
+
+running 6 tests
+test sql::sorting::tests::actual_multi_pass_merge_exact_and_cleanup_on_cancel_or_disk_bound ... ok
+test sql::sorting::tests::compact_pair_sort_exact_in_memory_and_authenticated_external_fallback ... ok
+test sql::sorting::tests::encrypted_frames_identity_sequence_end_and_tamper_fail_closed ... ok
+test sql::sorting::tests::encrypted_pair_block_tamper_and_format_confusion_fail_closed ... ok
+test sql::sorting::tests::run_and_intermediate_distinct_pruning_exact_tuple_semantics ... ok
+test sql::sorting::tests::typed_sort_codec_exact_and_mutated_frames_bounded ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 0.04s
+

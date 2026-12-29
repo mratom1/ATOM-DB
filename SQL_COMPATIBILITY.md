@@ -158,3 +158,8 @@ Other index shapes and FK-dependent tables use the existing ordered path.
 Compact fixed-size index-pair sorting uses 4 KiB–16 MiB derived from configured
 read+dirty budgets, then falls back to authenticated external sorting. It
 does not create plaintext spill or load an entire large database.
+
+Large compact index pair sorts now spill authenticated blocks of packed
+pairs rather than one allocated/encrypted row frame per pair. Leveled
+eight-way merges retain the original 4 GiB disk limit, bounded memory,
+exact order, final tag verification and no plaintext temporary files.

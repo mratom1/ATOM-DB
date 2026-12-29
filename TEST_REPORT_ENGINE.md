@@ -976,3 +976,9 @@ integrity passed. Compact pair sorter exercised in-memory and authenticated
 external fallback. Actual fixed 100k growth CI gate passed and 1M mutable
 encrypted/plain workloads plus durable SQLite comparator ran. See
 BENCHMARKS.md and qa_reports/parent-stage-tests-linux.txt.
+
+Compact authenticated pair-block index sort: 6 actual sorter unit tests and
+37 actual index/SQL integration tests passed, including encrypted frame
+tamper, pair/general-row frame confusion, bounded fallback and leveled
+multi-pass exact output. Local strict-PQ remote atomic batch ACL/budget
+test also passed. 10M benchmark pending; see raw report files.

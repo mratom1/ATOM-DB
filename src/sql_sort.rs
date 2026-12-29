@@ -193,11 +193,14 @@ impl RunReader{
         Ok(Self{file,cipher:cipher(key)?,id:run.id,count:run.count,seq:0,ended:false})
     }
     fn next(&mut self)->Result<Option<SortRow>>{
+        self.next_frame(0)?.map(|b|unpack(&b)).transpose()
+    }
+    fn next_frame(&mut self,data_kind:u8)->Result<Option<Zeroizing<Vec<u8>>>>{
         if self.ended{return Ok(None);}
         let mut head=[0;5];self.file.read_exact(&mut head)?;
         let kind=head[0];let len=u32::from_le_bytes(head[1..].try_into().unwrap());
         let end=self.seq==self.count;
-        if (end&&(kind!=1||len!=0))||(!end&&(kind!=0||len==0||len as usize>ROW_BYTES)){return Err(Error::Corrupt("sort frame shape/count"));}
+        if (end&&(kind!=1||len!=0))||(!end&&(kind!=data_kind||len==0||len as usize>ROW_BYTES)){return Err(Error::Corrupt("sort frame shape/count"));}
         let mut buf=Zeroizing::new(vec![0;len as usize]);self.file.read_exact(&mut buf)?;
         let mut tag=[0;16];self.file.read_exact(&mut tag)?;
         self.cipher.decrypt_in_place_detached(XNonce::from_slice(&nonce(&self.id,self.seq)),&aad(&self.id,self.seq,kind,len),&mut buf,Tag::from_slice(&tag)).map_err(|_|Error::Corrupt("sort frame authentication failed"))?;
@@ -206,7 +209,7 @@ impl RunReader{
             self.ended=true;return Ok(None);
         }
         self.seq=self.seq.checked_add(1).ok_or(Error::Corrupt("sort sequence overflow"))?;
-        Ok(Some(unpack(&buf)?))
+        Ok(Some(buf))
     }
 }
 fn merge(runs:&[Run],key:&[u8;32],order:Order,mut visit:impl FnMut(SortRow)->Result<()>)->Result<()>{
@@ -297,41 +300,123 @@ impl GroupCountSorter{
 }
 /// Internal bounded encrypted external sort of unsigned hash/row-ID pairs.
 /// Keeps no row payload or original key text in spill runs.
+const PAIR_FRAME_KIND:u8=2;
+const PAIR_BLOCK_BYTES:usize=64*1024;
+// Bound both active merge fan-in and the number of unique run IDs retained
+// under one ephemeral spill key.
+const MAX_PAIR_RUN_IDS:usize=MAX_RUNS*16;
+struct PairWriter{writer:RunWriter,block:Zeroizing<Vec<u8>>,block_limit:usize}
+impl PairWriter{
+    fn new(spill:&mut Spill,limit:usize)->Result<Self>{
+        if spill.ids.len()>=MAX_PAIR_RUN_IDS{return Err(Error::Invalid("index pair run ID budget"));}
+        Ok(Self{writer:spill.writer()?,block:Zeroizing::new(Vec::with_capacity(limit)),block_limit:limit})
+    }
+    fn flush_block(&mut self,spill:&mut Spill)->Result<()>{
+        if self.block.is_empty(){return Ok(());}
+        self.writer.frame(spill,PAIR_FRAME_KIND,&mut self.block)?;
+        self.writer.run.count=self.writer.run.count.checked_add(1).ok_or(Error::Invalid("pair frame sequence overflow"))?;
+        self.block.clear();Ok(())
+    }
+    fn push(&mut self,spill:&mut Spill,pair:(u64,u64))->Result<()>{
+        if self.block.len()+16>self.block_limit{self.flush_block(spill)?;}
+        self.block.extend_from_slice(&pair.0.to_le_bytes());
+        self.block.extend_from_slice(&pair.1.to_le_bytes());Ok(())
+    }
+    fn finish(mut self,spill:&mut Spill)->Result<Run>{self.flush_block(spill)?;self.writer.finish(spill)}
+}
+struct PairReader{reader:RunReader,block:Zeroizing<Vec<u8>>,offset:usize,last:Option<(u64,u64)>}
+impl PairReader{
+    fn open(run:&Run,key:&[u8;32])->Result<Self>{
+        Ok(Self{reader:RunReader::open(run,key)?,block:Zeroizing::new(Vec::new()),offset:0,last:None})
+    }
+    fn next(&mut self)->Result<Option<(u64,u64)>>{
+        if self.offset==self.block.len(){
+            let Some(block)=self.reader.next_frame(PAIR_FRAME_KIND)? else{return Ok(None);};
+            if block.is_empty()||block.len()>PAIR_BLOCK_BYTES||block.len()%16!=0{return Err(Error::Corrupt("index pair block shape"));}
+            self.block=block;self.offset=0;
+        }
+        let pair=(u64::from_le_bytes(self.block[self.offset..self.offset+8].try_into().unwrap()),
+            u64::from_le_bytes(self.block[self.offset+8..self.offset+16].try_into().unwrap()));
+        if self.last.is_some_and(|old|old>pair){return Err(Error::Corrupt("unordered index pair run"));}
+        self.last=Some(pair);self.offset+=16;Ok(Some(pair))
+    }
+}
+fn merge_pair_runs(runs:&[Run],key:&[u8;32],mut visit:impl FnMut((u64,u64))->Result<()>)->Result<()>{
+    if runs.is_empty()||runs.len()>FAN_IN{return Err(Error::Invalid("index pair merge fan-in"));}
+    let mut readers=runs.iter().map(|r|PairReader::open(r,key)).collect::<Result<Vec<_>>>()?;
+    let mut heads=readers.iter_mut().map(PairReader::next).collect::<Result<Vec<_>>>()?;
+    loop{
+        let next=heads.iter().enumerate().filter_map(|(i,p)|p.map(|pair|(i,pair))).min_by_key(|x|x.1);
+        let Some((i,pair))=next else{break;};
+        visit(pair)?;heads[i]=readers[i].next()?;
+    }Ok(())
+}
+fn merge_pair_group(spill:&mut Spill,runs:Vec<Run>,limit:usize)->Result<Run>{
+    let mut out=PairWriter::new(spill,limit)?;
+    let key=Zeroizing::new(*spill.key);
+    merge_pair_runs(&runs,&key,|pair|out.push(spill,pair))?;
+    let run=out.finish(spill)?;
+    for old in runs{spill.remove(old)?;}Ok(run)
+}
 pub(crate) struct IndexPairSorter{
     pairs:Vec<(u64,u64)>,
     max_pairs:usize,
-    spill_run_bytes:usize,
-    external:Option<Sorter>,
+    block_limit:usize,
+    runs:Vec<(u32,Run)>,
+    spill:Option<Spill>,
 }
 impl IndexPairSorter{
-    /// Compact fixed-size pairs fit eight times as many keys in a bounded
-    /// working set as the general row representation. Larger workloads
-    /// switch to the existing fully authenticated encrypted external sort.
+    /// Compact fixed-size pairs; large sets spill sorted authenticated
+    /// blocks instead of one AEAD frame and allocated Value per pair.
+    /// Leveled fan-in bounds active runs even under small memory budgets.
     pub(crate) fn new(memory_bytes:usize)->Self{
         let budget=memory_bytes.clamp(4096,16*1024*1024);
-        Self{pairs:Vec::new(),max_pairs:budget/16,spill_run_bytes:budget.min(RUN_BYTES),external:None}
+        Self{pairs:Vec::new(),max_pairs:budget/16,block_limit:budget.min(PAIR_BLOCK_BYTES)/16*16,runs:Vec::new(),spill:None}
+    }
+    fn flush(&mut self)->Result<()>{
+        if self.pairs.is_empty(){return Ok(());}
+        self.pairs.sort_unstable();
+        if self.spill.is_none(){self.spill=Some(Spill::new(DISK_BYTES)?);}
+        let spill=self.spill.as_mut().unwrap();
+        let mut out=PairWriter::new(spill,self.block_limit)?;
+        for pair in self.pairs.drain(..){out.push(spill,pair)?;}
+        self.runs.push((0,out.finish(spill)?));
+        loop{
+            let n=self.runs.len();if n<FAN_IN{break;}
+            let level=self.runs[n-1].0;
+            if !self.runs[n-FAN_IN..].iter().all(|r|r.0==level){break;}
+            let old=self.runs.split_off(n-FAN_IN).into_iter().map(|r|r.1).collect();
+            let run=merge_pair_group(spill,old,self.block_limit)?;
+            self.runs.push((level.checked_add(1).ok_or(Error::Invalid("index pair merge level"))?,run));
+        }
+        Ok(())
     }
     pub(crate) fn push(&mut self,hash:u64,row_id:u64)->Result<()>{
-        if self.external.is_none()&&self.pairs.len()==self.max_pairs{
-            let mut sorter=Sorter::new(Order::single(0,false),self.spill_run_bytes,DISK_BYTES);
-            for (key,id) in std::mem::take(&mut self.pairs){sorter.push(SortRow{id,values:vec![Value::Unsigned(key)]})?;}
-            self.external=Some(sorter);
+        if self.pairs.len()==self.max_pairs{self.flush()?;}
+        if self.pairs.len()==self.pairs.capacity(){
+            let cap=self.pairs.capacity();let next=cap.saturating_mul(2).max(64).min(self.max_pairs);
+            self.pairs.try_reserve_exact(next-cap).map_err(|_|Error::Invalid("index pair memory allocation"))?;
         }
-        if let Some(s)=self.external.as_mut(){s.push(SortRow{id:row_id,values:vec![Value::Unsigned(hash)]})}
-        else{
-            if self.pairs.len()==self.pairs.capacity(){
-                let cap=self.pairs.capacity();let next=cap.saturating_mul(2).max(64).min(self.max_pairs);
-                self.pairs.try_reserve_exact(next-cap).map_err(|_|Error::Invalid("index pair memory allocation"))?;
-            }
-            self.pairs.push((hash,row_id));Ok(())
-        }
+        self.pairs.push((hash,row_id));Ok(())
     }
     pub(crate) fn finish(mut self,mut visit:impl FnMut(u64,u64)->Result<()>)->Result<()>{
-        if let Some(s)=self.external.take(){
-            return s.finish(|row|if let [Value::Unsigned(hash)]=row.values.as_slice(){visit(*hash,row.id)}else{Err(Error::Corrupt("index sort pair shape"))});
+        if self.runs.is_empty(){
+            self.pairs.sort_unstable();for(key,id)in self.pairs{visit(key,id)?;}return Ok(());
         }
-        self.pairs.sort_unstable();
-        for (key,id) in self.pairs{visit(key,id)?;}Ok(())
+        self.flush()?;drop(self.pairs);
+        let spill=self.spill.as_mut().unwrap();
+        let mut runs=self.runs.into_iter().map(|r|r.1).collect::<Vec<_>>();
+        while runs.len()>FAN_IN{
+            let old=std::mem::take(&mut runs);let mut iter=old.into_iter();
+            loop{
+                let group=iter.by_ref().take(FAN_IN).collect::<Vec<_>>();
+                if group.is_empty(){break;}
+                if group.len()==1{runs.extend(group);}
+                else{runs.push(merge_pair_group(spill,group,self.block_limit)?);}
+            }
+        }
+        merge_pair_runs(&runs,&spill.key,|p|visit(p.0,p.1))?;
+        for run in runs{spill.remove(run)?;}Ok(())
     }
 }
 fn ordered_desc_index<'a>(t:&'a crate::relational::TableInfo,q:&SortQuery)->Option<&'a str>{
@@ -405,12 +490,27 @@ mod tests{
     use super::*;
     #[test]
     fn compact_pair_sort_exact_in_memory_and_authenticated_external_fallback(){
-        for count in [200usize,1200]{
+        for count in [200usize,1200,3000]{
             let mut sorter=IndexPairSorter::new(4096);let mut expected=Vec::new();
             for id in (0..count as u64).rev(){let key=(id.wrapping_mul(7919))%37;sorter.push(key,id).unwrap();expected.push((key,id));}
-            assert_eq!(sorter.external.is_some(),count>256);
+            assert_eq!(sorter.spill.is_some(),count>256);
             expected.sort_unstable();let mut got=Vec::new();sorter.finish(|k,id|{got.push((k,id));Ok(())}).unwrap();assert_eq!(got,expected);
         }
+    }
+    #[test]
+    fn encrypted_pair_block_tamper_and_format_confusion_fail_closed(){
+        let mut spill=Spill::new(1024*1024).unwrap();
+        let mut out=PairWriter::new(&mut spill,4096).unwrap();
+        for id in 0..300u64{out.push(&mut spill,(id%1,id)).unwrap();}
+        let run=out.finish(&mut spill).unwrap();
+        let original=fs::read(&run.path).unwrap();
+        // General row reader cannot accept the authenticated pair kind.
+        assert!(RunReader::open(&run,&spill.key).unwrap().next().is_err());
+        let mut bad=original.clone();bad[HEADER as usize+5]^=1;fs::write(&run.path,&bad).unwrap();
+        assert!(PairReader::open(&run,&spill.key).unwrap().next().is_err());
+        fs::write(&run.path,&original).unwrap();let mut reader=PairReader::open(&run,&spill.key).unwrap();
+        for id in 0..300u64{assert_eq!(reader.next().unwrap(),Some((0,id)));}assert!(reader.next().unwrap().is_none());
+        drop(reader);spill.remove(run).unwrap();
     }
     fn row(id:u64,text:&str)->SortRow{SortRow{id,values:vec![Value::Text(text.into())]}}
     fn make_run(spill:&mut Spill)->Run{

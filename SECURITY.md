@@ -349,3 +349,15 @@ proof or external monotonic anchor custody.
 ATOMENC1/2 database ကိုလည်း ဒီနည်းဖြင့် PQ-only format သို့ ရွှေ့နိုင်သည်။
 Existing destination ကို overwrite မလုပ်ပါ။ အရင် key/copy ကို အလိုအလျောက်
 ဖျက်ခြင်း သို့မဟုတ် 1B live managed rekey အောင်ပြီးဟု မဆိုလိုပါ။
+
+#### Compact encrypted index-pair runs
+Large index pair sets now spill sorted packed 16-byte (key, row-id) pairs
+in bounded authenticated blocks, with an explicit pair-frame kind distinct
+from generic SQL row frames. The existing per-spill random ephemeral key,
+unique run identity, sequence-bound AAD, terminal tag, disk budget,
+no-plaintext-spill policy, file permission restrictions and scoped cleanup
+remain. The pair reader validates block length, order and authentication;
+an old generic row decoder cannot accept the distinct pair frame. Leveled
+fan-in bounds open files and active merge runs. Actual tamper, type
+confusion and multi-pass exact merge tests passed. Default spill disk
+budget still 4 GiB; this is not a 1B index build proof.

@@ -852,3 +852,39 @@ after 1M/30k changes, 37,724 reused allocations and five censuses;
 Encrypted append remains the better writer-latency policy for this run.
 The physical footprint is close to the plaintext SQLite pinned footprint,
 but not smaller and not an equivalent encryption/security comparison.
+
+### Matched 1M native vs PostgreSQL 17.12 (actual GitHub CI)
+[Run 52535808475](https://github.com/mratom1/ATOM-DB/actions/runs/52535808475) completed successfully: exact same deterministic high-entropy fixture,
+30,000 row mutations in 100 durable batches, 20,000 exact old-snapshot reads
+and 1,000,000 final exact rows. Both plaintext, PostgreSQL fsync,
+synchronous_commit and full_page_writes enabled. ATOM native local driver;
+PostgreSQL loopback TCP with Python psycopg and row generator/verification.
+This is end-to-end application time, NOT isolation of engine-only overhead.
+
+| Metric | ATOM DB | PostgreSQL 17.12 |
+|--|--:|--:|
+| Initial file/relation + indexes bytes | 395,091,968 | 393,371,648 |
+| After workload physical bytes | 755,380,224 | 399,515,648 |
+| Initial load s | 3.917829 | 22.384159 |
+| Index construction s | 0.661941 | 0.582329 |
+| Writer s | 4.444459 | 7.670738 |
+| Concurrent wall s | 4.601880 | 7.675672 |
+| Final exact verification s | 1.700427 | 23.871551 |
+
+PostgreSQL relation bytes include indexes and TOAST, but exclude cluster WAL;
+not equivalent to total on-disk server storage. PostgreSQL gets stronger size
+result on this comparison. Native application writer/load times are faster
+on this host, yet client overhead means no universal server ranking.
+မြန်မာ။ PostgreSQL နဲ့လည်း row မလွဲဘဲ တူညီသော workload အောင်သည်။ Native
+local write/import အချိန်ပိုမြန်သော်လည်း PostgreSQL TCP/Python client overhead
+ပါဝင်သဖြင့် engine တစ်ခုတည်း၏ နှိုင်းယှဉ်မှုဟု မဆိုလိုပါ။ Storage တွင်
+PostgreSQL ပိုသေးသေးသာသာရှိသည်။
+
+#### Packed encrypted external pair sort (large-workload path)
+The compact pair sorter now uses 16-byte key/id pairs in authenticated
+blocks of at most 64 KiB, with leveled eight-way merges. This avoids the
+per-pair allocated Value and encryption frame overhead for workloads
+larger than the memory budget. Six actual sorter unit tests and 37
+integration tests (numeric/unique/text/fulltext/composite/partial/covering
+indexes, sort and mixed atomic SQL) passed. 10M matched-workload benchmark
+is underway; no numbers are asserted until the actual run completes.

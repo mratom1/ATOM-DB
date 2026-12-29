@@ -1,0 +1,39 @@
+{
+  "server_version": "17.12 (Debian 17.12-1.pgdg13+1)",
+  "records": 1000000,
+  "mutation_triplets": 10000,
+  "final_verified": 1000000,
+  "old_snapshot_reads": 20000,
+  "encryption": false,
+  "synchronous_commit": "on",
+  "fsync": "on",
+  "full_page_writes": "on",
+  "before_relation_bytes": 393371648,
+  "pinned_relation_bytes": 399515648,
+  "after_relation_bytes": 399515648,
+  "bulk_s": 22.384158572999993,
+  "index_s": 0.58232923300001,
+  "initial_verify_s": 24.045879389999982,
+  "writer_s": 7.670737816000013,
+  "concurrent_wall_s": 7.675671747000024,
+  "final_verify_s": 23.871550624999998,
+  "batch_commit": {
+    "p50_us": 54545.622,
+    "p95_us": 120863.546,
+    "p99_us": 142590.273,
+    "p100_us": 162120.444
+  },
+  "reader_0": {
+    "p50_us": 336.738,
+    "p95_us": 576.56,
+    "p99_us": 735.624,
+    "p100_us": 2552.66
+  },
+  "reader_1": {
+    "p50_us": 338.08,
+    "p95_us": 572.934,
+    "p99_us": 727.482,
+    "p100_us": 2050.221
+  },
+  "scope": "relation+indexes+TOAST; excludes cluster WAL; loopback TCP client including Python/driver overhead"
+}
