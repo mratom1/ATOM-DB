@@ -888,3 +888,31 @@ larger than the memory budget. Six actual sorter unit tests and 37
 integration tests (numeric/unique/text/fulltext/composite/partial/covering
 indexes, sort and mixed atomic SQL) passed. 10M matched-workload benchmark
 is underway; no numbers are asserted until the actual run completes.
+
+### 10M variable-width mixed workload — actual native versus SQLite
+Same deterministic 48–511 byte high-entropy payloads and Myanmar labels,
+10M exact rows before and after, 30,000 changes in 100 committed batches,
+20,000 exact retained snapshot reads. Sequential runs on the same Linux
+x86_64 virtual ext4 host. SQLite 3.50.4 uses WAL/FULL with 8 MiB cache per
+connection; native 8 MiB read and 8 MiB dirty budgets. Separate encrypted
+native run; no durability disabled.
+
+| Metric | Native plaintext | SQLite plaintext | Native encrypted |
+|--|--:|--:|--:|
+| Initial load s | 17.790748 | 26.534225 | 28.429552 |
+| Index build s | 5.051070 | 9.629480 | 14.144513 |
+| Writer s | 2.349956 | 2.169076 | 5.526311 |
+| Batch P95 ms | 43.937 | 34.738 | 80.224 |
+| Initial physical bytes | 3,912,491,008 | 3,519,361,024 | 3,950,703,024 |
+| After workload / pinned bytes | 4,314,447,872 | 3,823,956,368 | 4,356,585,248 |
+| Final exact verification s | 22.938545 | 18.606636 | 54.163499 |
+
+SQLite after unpin/checkpoint: 3,536,433,152 bytes including SHM, no WAL.
+Native plaintext bulk 1.49× and index 1.91× faster for this fixture;
+write latency and file size still lag. Native encrypted 10M also exact.
+The larger workload used compact authenticated external pair blocks, not
+only the in-memory sorting path. This does not establish 100M–1B variable-width
+performance; 13 GB free test disk cannot hold the required larger fixture.
+မြန်မာ။ 10M မှာ native plaintext bulk insert/index သည် ပိုမြန်သော်လည်း
+mixed update/write နှင့် file size တို့မှာ SQLite အားသာနေသေးသည်။
+Encrypted native 10M exact အောင်သည်။ 100M/1B variable-width မစမ်းရသေးပါ။
