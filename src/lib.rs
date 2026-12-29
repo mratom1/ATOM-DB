@@ -438,6 +438,24 @@ fn validate_page_header(b:&[u8],id:u64)->Result<()>{
     if id==0||!matches!(b.len(),4096|8192|16384|32768|65536){return Err(Error::Corrupt("page size or ID"));}
     if crc(&b[4..])!=u32_at(b,0){return Err(Error::Corrupt("page checksum"));}Ok(())
 }
+#[inline]
+fn profile_decode<T>(f:impl FnOnce()->T)->T{
+    #[cfg(feature="bench-profile")]
+    let t=std::time::Instant::now();
+    let out=f();
+    #[cfg(feature="bench-profile")]
+    io_profile::decode(t.elapsed());
+    out
+}
+#[inline]
+fn profile_layout<T>(f:impl FnOnce()->T)->T{
+    #[cfg(feature="bench-profile")]
+    let t=std::time::Instant::now();
+    let out=f();
+    #[cfg(feature="bench-profile")]
+    io_profile::layout(t.elapsed());
+    out
+}
 fn decode_page_for_mode(b:&[u8],id:u64,version:u32)->Result<Page>{
     validate_page_header(b,id)?;decode_page_body(b,id,version)
 }
@@ -861,14 +879,14 @@ impl Db {
         if self.cache_pages>0&&self.private_run_read_floor.is_some_and(|floor|id>floor){
             let p=self.read_point_page(id,limit)?;
             return match p.as_ref(){
-                PointPage::Leaf{bytes,..}=>decode_page_for_mode(bytes,id,self.m.version),
-                PointPage::Other(page)=>Ok(page.clone()),
+                PointPage::Leaf{bytes,..}=>profile_decode(||decode_page_for_mode(bytes,id,self.m.version)),
+                PointPage::Other(page)=>profile_decode(||Ok(page.clone())),
             };
         }
-        let b=self.read_page_buffer(id,limit)?;decode_page_for_mode(&b,id,self.m.version)
+        let b=self.read_page_buffer(id,limit)?;profile_decode(||decode_page_for_mode(&b,id,self.m.version))
     }
     fn read_point_uncached(&mut self,id:u64,limit:u64)->Result<PointPage>{
-        let b=self.read_page_buffer(id,limit)?;decode_point_page(b,id,self.m.version)
+        let b=self.read_page_buffer(id,limit)?;profile_decode(||decode_point_page(b,id,self.m.version))
     }
     /// Cache and dirty staging budgets are measured in logical page bytes, not process RSS.
     /// Zero disables the read cache. Dirty budget must fit at least one page.
@@ -1505,7 +1523,7 @@ impl Tx<'_> {
         #[cfg(feature="bench-profile")]
         let allocation_begin=std::time::Instant::now();
         #[cfg(feature="bench-profile")]
-        let read_before=io_profile::read_ns();
+        let read_before=io_profile::read_decode_ns();
         if self.snapshot_only{return Err(Error::Invalid("cannot append pages in snapshot read transaction"));}
         let local_allowed=self.private_run_recycle.is_some()&&self.rel_reuse_role!=RelReuseRole::Disabled;
         let reuse_allowed=self.db.reuse.is_some()&&(!is_rel_version(self.m.version)||self.rel_reuse_role!=RelReuseRole::Disabled);
@@ -1532,7 +1550,7 @@ impl Tx<'_> {
         #[cfg(feature="bench-profile")]
         let encode_begin=std::time::Instant::now();
         #[cfg(feature="bench-profile")]
-        let allocation_read_ns=io_profile::read_ns().saturating_sub(read_before);
+        let allocation_read_ns=io_profile::read_decode_ns().saturating_sub(read_before);
         let b = encode_page_for_mode(&p, self.m.ps as usize,self.m.version)?;
         #[cfg(feature="bench-profile")]
         let write_begin=std::time::Instant::now();
@@ -1621,7 +1639,8 @@ impl Tx<'_> {
                         });
                     }
                 }
-                if leaf_bytes_mode(&e,self.m.version) <= self.m.ps as usize {
+                let leaf_bytes=profile_layout(||leaf_bytes_mode(&e,self.m.version));
+                if leaf_bytes <= self.m.ps as usize {
                     return Ok(Edit {
                         id: self.stage_edited(id, Page::Leaf(e), moved)?,
                         split: None,
