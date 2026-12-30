@@ -81,7 +81,7 @@ processor. No Rust compiler, network access, or separate native library path
 is required at application runtime:
 
 ```sh
-python -m pip install --no-index --no-deps /path/to/atomdb_sdk-0.4.0-py3-none-PLATFORM.whl
+python -m pip install --no-index --no-deps /path/to/atomdb_sdk-0.4.1-py3-none-PLATFORM.whl
 ```
 
 ```python
@@ -117,7 +117,7 @@ CI runtime အောင်သည့် OS များကိုသာ အတည�
 အလိုအလျောက် မတင်ထားပါ။
 
 
-**PyPI live — Python:** `python -m pip install atomdb-sdk`. [0.4.0 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
+**PyPI — Python:** `python -m pip install atomdb-sdk`. The prior release remains available until all six 0.4.1 wheels are independently verified and published. [0.4.0 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
 
 မြန်မာ။ PyPI တွင် Python embedded SDK ကို တင်ပြီးဖြစ်သည်။ pip က ကိုယ့် OS/CPU အတွက် wheel တစ်ခုသာ ရွေးမည်။
 

@@ -11,9 +11,9 @@ class Metadata(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         self.pkg=self.root/'node_modules/@mratom/atomdb';self.pkg.mkdir(parents=True)
         self.target=subprocess.check_output(['node','-p','`${process.platform}-${process.arch}`'],text=True).strip()
-        os_,arch=self.target.split('-');self.meta={'name':'@mratom/atomdb','version':'0.4.0','license':'Apache-2.0','os':[os_],'cpu':[arch],'files':['native']}
+        os_,arch=self.target.split('-');self.meta={'name':'@mratom/atomdb','version':'0.4.1','license':'Apache-2.0','os':[os_],'cpu':[arch],'files':['native']}
         self.original=(json.dumps(self.meta,indent=2)+'\n').encode()
-        entries={'package.json':self.original,'PACKAGED-MANIFEST.json':self.original,'ATOMDB-PACKAGE.json':json.dumps({'version':'0.4.0','napi':8,'scope':'embedded only; fixture metadata','os':os_,'arch':arch}).encode(),f'native/{self.target}/atomdb.node':b'metadata fixture, not real native binary'}
+        entries={'package.json':self.original,'PACKAGED-MANIFEST.json':self.original,'ATOMDB-PACKAGE.json':json.dumps({'version':'0.4.1','napi':8,'scope':'embedded only; fixture metadata','os':os_,'arch':arch}).encode(),f'native/{self.target}/atomdb.node':b'metadata fixture, not real native binary'}
         for name,b in entries.items():
             p=self.pkg/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b)
         (self.pkg/'CHECKSUMS.sha256').write_text(''.join(f'{sha(b)}  {name}\n' for name,b in entries.items()),encoding='utf-8',newline='\n')

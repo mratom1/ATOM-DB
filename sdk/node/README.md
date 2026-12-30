@@ -9,7 +9,7 @@ npm install @mratom/atomdb
 For offline install, use the matching native or [universal GitHub tarball](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-0.4.0-universal.tgz):
 
 ```sh
-npm install --offline /absolute/path/atomdb-embedded-0.4.0-linux-x64-COMMIT.tgz
+npm install --offline /absolute/path/atomdb-embedded-0.4.1-linux-x64-COMMIT.tgz
 ```
 
 The platform-specific npm package contains the independent Rust embedded engine
@@ -19,7 +19,7 @@ operations. It has no npm runtime dependencies and no install-time build hooks.
 Each platform artifact is produced only after a real, isolated offline npm
 installation and consumer CRUD test pass. Use the artifact for the exact host
 OS (Linux, macOS, Windows) and CPU (x64 or ARM64); do not infer availability
-from the CI configuration alone. Windows may require the matching Microsoft Visual C++ runtime. The universal tarball is assembled only after all six native packages pass and itself passes an isolated npm install and native consumer test on the assembler host. It contains all six architecture-specific native libraries. The universal package is published on npm as 0.4.0; all six targets and the fresh public-registry consumer test passed.
+from the CI configuration alone. Windows may require the matching Microsoft Visual C++ runtime. The universal tarball is assembled only after all six native packages pass and itself passes an isolated npm install and native consumer test on the assembler host. It contains all six architecture-specific native libraries. The historical 0.4.0 universal package remains available. The 0.4.1 registry SDK includes the current storage/cache fixes only after all six native targets and the verified universal consumer pass. Confirm the exact published version with `npm view @mratom/atomdb version`.
 
 ```js
 const { Database } = require('@mratom/atomdb');

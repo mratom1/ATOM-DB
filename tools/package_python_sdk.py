@@ -14,6 +14,7 @@ import subprocess
 import sys
 import shutil
 import tempfile
+import tomllib
 import zipfile
 
 from package_embedded_sdk import add_licenses, platform_files
@@ -107,14 +108,17 @@ def main():
     if lib.atomdb_pq_owner_capability() != 3:
         raise ValueError("mandatory embedded PQ capability required")
     tag = wheel_tag(system, arch, native)
-    dist = "atomdb_sdk-0.4.0.dist-info"
+    metadata = tomllib.loads((ROOT/'sdk/python/pyproject.toml').read_text(encoding='utf-8'))['project']
+    if metadata['name'] != 'atomdb-sdk' or metadata['version'] != '0.4.1':
+        raise ValueError('registry SDK version mismatch')
+    dist = "atomdb_sdk-0.4.1.dist-info"
     entries = {
         "atomdb.py": (ROOT/"sdk/python/atomdb.py").read_bytes(),
         f"atomdb_native/{system}-{arch}/{name}": native.read_bytes(),
         f"{dist}/licenses/LICENSE": (ROOT/"LICENSE").read_bytes(),
         f"{dist}/licenses/NOTICE": (ROOT/"NOTICE").read_bytes(),
         "atomdb_native/BUILD.json": json.dumps({
-            "commit":args.commit, "version":"0.4.0", "abi":1, "platform":tag,
+            "commit":args.commit, "version":"0.4.1", "abi":1, "platform":tag,
             "pre_repair_native_sha256":hashlib.sha256(native.read_bytes()).hexdigest(),
             "scope":"embedded native preview", "pq_owner_capability":3
         }, indent=2).encode("utf-8"),
@@ -138,7 +142,7 @@ def main():
         if not any(name.endswith("DEPENDENCY-LICENSES.txt") for name in entries):
             raise RuntimeError("missing dependency license inventory")
     license_paths = sorted(name.split("/licenses/",1)[1] for name in entries if "/licenses/" in name)
-    headers = ("Metadata-Version: 2.4\nName: atomdb-sdk\nVersion: 0.4.0\n"
+    headers = ("Metadata-Version: 2.4\nName: atomdb-sdk\nVersion: 0.4.1\n"
                "Summary: ATOM DB native embedded developer preview\nRequires-Python: >=3.10\n"
                "License-Expression: Apache-2.0\n"
                "Description-Content-Type: text/markdown\n"
@@ -148,7 +152,7 @@ def main():
     headers += "".join("License-File: " + path + "\n" for path in license_paths)
     entries[f"{dist}/METADATA"] = (headers+"\n").encode() + (ROOT/"sdk/python/README.md").read_bytes()
     args.output.mkdir(parents=True, exist_ok=True)
-    path = args.output / f"atomdb_sdk-0.4.0-py3-none-{tag}.whl"
+    path = args.output / f"atomdb_sdk-0.4.1-py3-none-{tag}.whl"
     write_wheel(path, entries, dist)
     print(path)
     print("BUILD COMPLETE; consumer install/runtimes are separate verification.")

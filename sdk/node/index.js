@@ -14,7 +14,7 @@ if (packaged) {
   const canonical=JSON.parse(fs.readFileSync(canonicalPath,'utf8'));
   const allowed=new Set(['linux-x64','linux-arm64','darwin-x64','darwin-arm64','win32-x64','win32-arm64']);
   const platforms=Array.isArray(metadata.platforms)?metadata.platforms:[`${metadata.os}-${metadata.arch}`];
-  if (metadata.version!=='0.4.0'||metadata.napi!==8||typeof metadata.scope!=='string'||!metadata.scope.startsWith('embedded only;')||canonical.name!=='@mratom/atomdb'||canonical.version!==metadata.version||canonical.license!=='Apache-2.0'||!platforms.length||new Set(platforms).size!==platforms.length||platforms.some(v=>!allowed.has(v))||!Array.isArray(canonical.os)||!Array.isArray(canonical.cpu)) throw new Error('ATOM DB SDK package manifest invalid');
+  if (metadata.version!=='0.4.1'||metadata.napi!==8||typeof metadata.scope!=='string'||!metadata.scope.startsWith('embedded only;')||canonical.name!=='@mratom/atomdb'||canonical.version!==metadata.version||canonical.license!=='Apache-2.0'||!platforms.length||new Set(platforms).size!==platforms.length||platforms.some(v=>!allowed.has(v))||!Array.isArray(canonical.os)||!Array.isArray(canonical.cpu)) throw new Error('ATOM DB SDK package manifest invalid');
   const canonicalPlatforms=canonical.os.flatMap(os=>canonical.cpu.map(cpu=>`${os}-${cpu}`));
   if (new Set(canonicalPlatforms).size!==canonicalPlatforms.length||canonicalPlatforms.length!==platforms.length||canonicalPlatforms.some(v=>!platforms.includes(v))) throw new Error('ATOM DB SDK package platform manifests disagree');
   if (!platforms.includes(`${process.platform}-${process.arch}`)) throw new Error(`ATOM DB SDK package does not support ${process.platform}-${process.arch}`);

@@ -11,7 +11,7 @@ from atomdb import AtomError, Unsigned
 
 assert "ATOMDB_NATIVE_LIBRARY" not in os.environ
 assert "PYTHONPATH" not in os.environ
-assert importlib.metadata.version("atomdb-sdk") == "0.4.0"
+assert importlib.metadata.version("atomdb-sdk") == "0.4.1"
 assert Path(atomdb.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 library = atomdb.locate_library()
 assert library.resolve().is_relative_to(Path(atomdb.__file__).resolve().parent / "atomdb_native")

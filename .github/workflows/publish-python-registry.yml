@@ -17,7 +17,7 @@ jobs:
       - name: Verify six pinned native wheel artifacts and maintainer approval
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/prepare_python_distribution.py release/python-packages.json --approval release/pypi-publish-approved.json --output prepared-python
+        run: python3 tools/prepare_python_distribution.py release/python-packages-0.4.1.json --approval release/pypi-publish-approved.json --output prepared-python
       - uses: actions/upload-artifact@v4
         with:
           name: pypi-verified-wheels
@@ -37,3 +37,34 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist
+
+  verify-registry:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify every actual public PyPI wheel digest and fresh Linux install
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, urllib.request
+          from pathlib import Path
+          m=json.loads(Path('release/python-packages-0.4.1.json').read_text())
+          with urllib.request.urlopen('https://pypi.org/pypi/atomdb-sdk/0.4.1/json',timeout=30) as r:
+              p=json.load(r)
+          expected={x['filename']:x['sha256'] for x in m['wheels']}
+          actual={x['filename']:x['digests']['sha256'] for x in p['urls']}
+          assert actual==expected, 'public wheel inventory/digest mismatch'
+          print('Public PyPI exact six-wheel digest inventory verified')
+          PY
+          venv="$(mktemp -d)/venv"
+          python -m venv "$venv"
+          unset ATOMDB_NATIVE_LIBRARY PYTHONPATH
+          "$venv/bin/python" -m pip install --no-deps --index-url https://pypi.org/simple atomdb-sdk==0.4.1
+          "$venv/bin/python" -I "$PWD/sdk/python/test_installed_wheel.py"
