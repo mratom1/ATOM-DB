@@ -1,5 +1,8 @@
 name: ATOM DB core
-on: [push, pull_request]
+on:
+  push:
+    branches-ignore: ['candidate/pq-compression-0.4.2-apple-fallback']
+  pull_request:
 permissions:
   contents: read
 jobs:

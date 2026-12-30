@@ -1,0 +1,111 @@
+name: Apple Silicon fallback (exact 0.4.2 candidate only)
+on:
+  push:
+    branches: ['candidate/pq-compression-0.4.2-apple-fallback']
+    paths: ['.github/workflows/apple-26-candidate-fallback.yml']
+permissions:
+  contents: read
+jobs:
+  apple-arm64:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      CANDIDATE_SOURCE: 1158001cacc480a035626d178ff6117ef2d17cd3
+      RUSTUP_TOOLCHAIN: '1.90.0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+      CARGO_BUILD_JOBS: '2'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      IPHONEOS_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1158001cacc480a035626d178ff6117ef2d17cd3
+          persist-credentials: false
+      - name: Verify exact source and physical runner architecture
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SOURCE"
+          test "$(uname -m)" = arm64
+          sw_vers
+          xcodebuild -version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+          architecture: arm64
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo test --release --locked -- --test-threads=1
+      - run: cargo test --release --locked --features pq-identity,experimental-relational-lz4 --test pq_only
+      - run: cargo test --release --locked --features pq-identity,experimental-relational-lz4 --lib relational::packed_row::tests::
+      - run: cargo test --release --locked --features pq-identity,experimental-relational-lz4 --lib mandatory_compression_marker
+      - run: cargo build --release --locked --features pq-identity,experimental-relational-lz4
+      - run: python3 tools/qa/check_product_versions.py
+      - name: Package and verify actual ARM64 embedded SDK
+        run: python3 tools/package_embedded_sdk.py --target-dir target/release --output "$RUNNER_TEMP/macos-sdk" --commit "$CANDIDATE_SOURCE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fallback-macos26-arm64-embedded-1158001c
+          path: |
+            ${{ runner.temp }}/macos-sdk/*.tar.gz
+            ${{ runner.temp }}/macos-sdk/*.sha256
+          if-no-files-found: error
+      - name: Build actual ARM64 Python wheel, clean offline install
+        run: |
+          set -euxo pipefail
+          python -c "import platform; assert platform.machine() == 'arm64'"
+          python tools/package_python_sdk.py --build-native --output python-wheels --commit "$CANDIDATE_SOURCE"
+          source_dir="$PWD"
+          dir="$(mktemp -d)"
+          python -m venv "$dir/venv"
+          unset ATOMDB_NATIVE_LIBRARY PYTHONPATH
+          "$dir/venv/bin/python" -m pip install --no-index --no-deps "$source_dir"/python-wheels/*.whl
+          cd "$dir"
+          "$dir/venv/bin/python" -I "$source_dir/sdk/python/test_installed_wheel.py" | tee "$source_dir/python-wheels/runtime.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fallback-macos26-arm64-python-1158001c
+          path: python-wheels/*
+          if-no-files-found: error
+      - name: Build and verify actual ARM64 Node native package
+        run: |
+          node -e "if(process.arch !== 'arm64') process.exit(1); console.log(process.version, process.platform, process.arch)"
+          rustc -vV
+          python tools/package_node_sdk.py --target-dir target/release --output node-artifacts --commit "$CANDIDATE_SOURCE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fallback-macos26-arm64-node-1158001c
+          path: |
+            node-artifacts/*.tgz
+            node-artifacts/*.sha256
+            node-artifacts/PACKAGED_NODE_TEST_RESULT.txt
+          if-no-files-found: error
+      - name: Build iOS device and simulator libraries
+        shell: bash
+        run: |
+          set -euxo pipefail
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          xcrun simctl list runtimes
+          for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
+            cargo build --lib --release --locked --features pq-identity,experimental-relational-lz4 --target "$target"
+            file "target/$target/release/libatomdb.a"
+          done
+      - name: Package XCFramework and run packaged SDK in iOS Simulator
+        run: python3 tools/package_apple_sdk.py --target-dir target --output "$RUNNER_TEMP/ios-sdk" --commit "$CANDIDATE_SOURCE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fallback-ios-xcframework-1158001c
+          path: |
+            ${{ runner.temp }}/ios-sdk/*.tar.gz
+            ${{ runner.temp }}/ios-sdk/*.sha256
+          if-no-files-found: error
+      - name: Preserve simulator diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fallback-ios-simulator-diagnostics-1158001c
+          path: ${{ runner.temp }}/ios-sdk/qa/
+          if-no-files-found: warn
