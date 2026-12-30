@@ -189,7 +189,7 @@ def prepare(manifest, approval, output):
         npm, environment = npm_command(), npm_environment(work)
         checked(*npm, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
                 cwd=consumer, env=environment, capture=True)
-        for script, args in (("consumer-test.js", [inventory, proof[2]]), ("pq-native-test.js", [])):
+        for script, args in (("consumer-test.js", [inventory, proof[2]]), ("pq-native-test.js", []), ("adaptive-pq-smoke.cjs", [])):
             shutil.copy2(ROOT/"sdk/node"/script, consumer/script)
             result = checked("node", script, *args, cwd=consumer, env=environment, capture=True)
             print(result.stdout, end="")

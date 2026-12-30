@@ -9,6 +9,7 @@ on:
   push:
     branches: [main, 'candidate/pq-compression-0.4.2']
     paths:
+      - 'release/source-staging-0.4.2.json'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'LICENSE'

@@ -1,0 +1,55 @@
+name: Publish approved exact ATOM DB 0.4.2 release
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish stable release only after exact pinned approvals and all platform gates
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: atomdb-042-stable-release
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'mratom1/ATOM-DB' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Verify full exact main release matrix and synchronized Studio
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/publish_release_042.py --manifest release/verified-release-0.4.2.json --approval release/release-approved-0.4.2.json --node release/npm-packages-0.4.2.json --python release/python-packages-0.4.2.json --studio release/studio-release-0.4.2.json --output verified-release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: atomdb-042-verified-release-dry-preparation
+          path: verified-release/
+          if-no-files-found: error
+  publish:
+    if: inputs.publish == true && github.repository == 'mratom1/ATOM-DB' && github.ref == 'refs/heads/main'
+    needs: prepare
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Independently revalidate approved exact assets, publish and verify without retirement
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/publish_release_042.py --manifest release/verified-release-0.4.2.json --approval release/release-approved-0.4.2.json --node release/npm-packages-0.4.2.json --python release/python-packages-0.4.2.json --studio release/studio-release-0.4.2.json --output verified-release --publish

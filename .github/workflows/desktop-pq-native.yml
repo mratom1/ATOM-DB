@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'release/source-staging-0.4.2.json'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'src/**'

@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'release/source-staging-0.4.2.json'
       - 'src/sql.rs'
       - 'src/sql_analytics.rs'
       - 'src/json_type.rs'

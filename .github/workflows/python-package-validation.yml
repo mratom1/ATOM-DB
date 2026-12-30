@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'candidate/pq-compression-0.4.2']
-    paths: [".github/workflows/python-package-validation.yml", "tools/package_python_sdk.py", "sdk/python/**", "src/**", "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE"]
+    paths: ["release/source-staging-0.4.2.json", ".github/workflows/python-package-validation.yml", "tools/package_python_sdk.py", "sdk/python/**", "src/**", "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE"]
 permissions:
   contents: read
 jobs:

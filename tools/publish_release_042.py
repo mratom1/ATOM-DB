@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Validate an exact-main 0.4.2 release matrix; dry preparation by default.
+Never publishes without a SHA-pinned master approval and explicit --publish.
+Historical releases are never changed or retired.
+"""
+import argparse, base64, hashlib, json, os, re, shutil, tempfile, tarfile, zipfile, subprocess
+from pathlib import Path
+from publish_verified_sdk_release import (
+    ROOT, REPO, PLATFORMS, need, sha256, safe_name, same_notice, api, gh,
+    run_artifact, validate_native_archive, check_android, verify_checksum_text)
+from verified_ci_artifact import fetch_artifact_zip
+from prepare_node_distribution import prepare as prepare_node
+from prepare_python_distribution import prepare as prepare_python
+from qa.package_browser_042 import verify_runtime
+VERSION='0.4.2'
+TAG='sdk-0.4.2'
+DIGEST=re.compile(r'[a-f0-9]{64}\Z')
+SHA=re.compile(r'[a-f0-9]{40}\Z')
+GATES={
+ 'core':'ATOM DB core',
+ 'desktop-arm':'ATOM DB ARM64 desktop SDK validation',
+ 'apple':'Apple native SDK validation',
+ 'android':'Android embedded SDK and emulator validation',
+ 'npm':'ATOM DB Node native package validation',
+ 'python':'Native Python wheel validation',
+ 'adaptive':'Adaptive PQ compression validation',
+ 'pq-sdk':'ATOM DB PQ owner SDK integration',
+ 'desktop-pq':'Native post-quantum desktop runtime',
+ 'pq-migration':'ATOM DB post-quantum and migration validation',
+ 'postgres':'ATOM DB PostgreSQL migration',
+ 'cross-db':'ATOM DB MySQL MariaDB MongoDB migration',
+ 'cow':'ATOM DB shared COW regression',
+}
+GATE_IDS={'core':468009182,'desktop-arm':470445643,'apple':468108098,'android':470445641,'npm':470504796,'python':470504799,'adaptive':474515068,'pq-sdk':473011669,'desktop-pq':470660199,'pq-migration':468927681,'postgres':470378583,'cross-db':470392971,'cow':473041595}
+GATE_JOB_COUNTS={'core':3,'desktop-arm':2,'apple':3,'android':1,'npm':7,'python':6,'adaptive':6,'pq-sdk':1,'desktop-pq':4,'pq-migration':1,'postgres':1,'cross-db':1,'cow':1}
+NATIVE_GATE={'windows-x64':'core','linux-x64':'core','macos-arm64':'core',
+             'windows-arm64':'desktop-arm','linux-arm64':'desktop-arm',
+             'macos-x64':'apple','ios':'apple','android':'android'}
+BROWSERS={'chromium','firefox'}
+STUDIO_OS={'windows','linux','macos'}
+def check_hash(value,what):
+    need(isinstance(value,str) and DIGEST.fullmatch(value),f'missing pinned {what} SHA256')
+def source_id(value):
+    need(isinstance(value,str) and SHA.fullmatch(value),'exact lowercase source required')
+def is_run(value):return type(value) is int and value>0
+def pin(entry,target,run):
+    need(entry.get('source')==target and entry.get('run')==run,'artifact not from exact approved main-source run')
+    need(is_run(entry.get('artifact_id')) and isinstance(entry.get('job'),str) and entry['job'] and isinstance(entry.get('artifact'),str) and entry['artifact'],'pin actual artifact ID and exact CI job name')
+    check_hash(entry.get('outer_sha256'),'outer artifact')
+def load_json(path):return json.loads(path.read_text(encoding='utf-8'))
+def check_manifest(m):
+    need(set(m)=={'tag','version','target','validation_runs','native','browser','node_manifest_sha256','python_manifest_sha256','studio_manifest_sha256'},'unexpected/missing release manifest fields')
+    need(m['version']==VERSION and m['tag']==TAG,'wrong release identity');source_id(m['target'])
+    runs=m['validation_runs'];need(set(runs)==set(GATES) and all(is_run(v) for v in runs.values()) and len(set(runs.values()))==len(GATES),'complete exact validation run matrix required')
+    native=m['native'];need(len(native)==len(PLATFORMS) and {n['platform'] for n in native}==PLATFORMS,'all eight native platforms required')
+    for n in native:
+        p=n['platform'];pin(n,m['target'],runs[NATIVE_GATE[p]]);check_hash(n.get('sha256'),'native inner package')
+        if p=='android':pin(n['runtime'],m['target'],runs['android'])
+    b=m['browser'];need(len(b)==2 and {x['browser'] for x in b}==BROWSERS,'both Chromium and Firefox exact browser artifacts required')
+    for x in b:pin(x,m['target'],runs['adaptive']);need(x['job']==f"browser-pq ({x['browser']})",'browser job mismatch');check_hash(x.get('sha256'),'browser inner package')
+    for key in ('node_manifest_sha256','python_manifest_sha256','studio_manifest_sha256'):check_hash(m[key],key)
+def verify_approval(mpath,approval):
+    need(approval=={'project':'ATOM DB','version':VERSION,'manifest_sha256':sha256(mpath),'publish':True},'explicit exact maintainer approval absent or changed')
+def check_main_run(run_id,key,target):
+    expected=GATES[key];r=api(f'actions/runs/{run_id}')
+    need(r.get('id')==run_id and r.get('workflow_id')==GATE_IDS[key] and r.get('head_sha')==target and r.get('head_branch')=='main' and r.get('event')=='push' and r.get('name')==expected and r.get('status')=='completed' and r.get('conclusion')=='success',f'full exact main validation not successful: {expected}')
+    jobs=api(f'actions/runs/{run_id}/jobs?per_page=100&filter=latest')['jobs']
+    need(len(jobs)==GATE_JOB_COUNTS[key] and all(j.get('conclusion')=='success' for j in jobs),'required validation job cancelled, skipped, or missing: '+expected)
+def verify_main(m):
+    ref=api('git/ref/heads/main')['object'];head=ref['sha']
+    # Main may have advanced only to approved manifests/notes after the tested source.
+    # No executable or workflow changes after the tested commit.
+    if head!=m['target']:
+        diff=api(f"compare/{m['target']}...{head}")
+        allowed={'release/verified-release-0.4.2.json','release/release-approved-0.4.2.json','release/npm-packages-0.4.2.json','release/npm-publish-approved-0.4.2.json','release/python-packages-0.4.2.json','release/pypi-publish-approved-0.4.2.json','release/studio-release-0.4.2.json'}
+        need(diff.get('status')=='ahead' and len(diff.get('files',[]))<300 and {f['filename'] for f in diff.get('files',[])}<=allowed,'main changed outside exact post-test manifest files')
+    for key in GATES:check_main_run(m['validation_runs'][key],key,m['target'])
+def native_042(p,platform,target):
+    license_bytes=(ROOT/'LICENSE').read_bytes();notice_bytes=(ROOT/'NOTICE').read_bytes()
+    digest,files=validate_native_archive(p,platform,target,license_bytes,notice_bytes,VERSION)
+    if p.suffix=='.zip':
+        f=zipfile.ZipFile(p);read=f.read;names=[i.filename for i in f.infolist() if not i.is_dir()]
+    else:
+        f=tarfile.open(p,'r:gz');read=lambda n:f.extractfile(n).read();names=[m.name for m in f.getmembers() if m.isfile()]
+    with f:
+        root={Path(n).parts[0] for n in names}.pop()
+        expected=(f'atomdb-{VERSION}-preview-ios-xcframework-{target[:7]}' if platform=='ios' else f'atomdb-{VERSION}-preview-embedded-{platform}-{target[:7]}')
+        need(root==expected and p.name.startswith(expected+'.'),'native package filename/source mismatch')
+        meta=json.loads(read(root+'/PACKAGE.json'))
+        need(meta.get('pq_owner_capability')==3 and meta.get('pq_compression_capability')==1,'native adaptive capability metadata missing')
+        report=read(root+('/SIMULATOR_TEST_RESULT.txt' if platform=='ios' else '/PACKAGED_TEST_RESULT.txt')).decode()
+        if platform=='ios':
+            need('Adaptive PQ C ABI exact row and anchored reopen passed' in report,'iOS adaptive runtime marker absent')
+        else:
+            need(f'ATOM DB {VERSION}' in report and 'PYTHON SDK real adaptive PQ create/read/anchor reopen PASS' in report,'native CLI/adaptive package test absent')
+    return digest,files
+def android_042(binary,log,run,target):
+    digest=check_android(binary,log,run,(ROOT/'LICENSE').read_bytes(),(ROOT/'NOTICE').read_bytes(),VERSION,target)
+    with zipfile.ZipFile(binary) as z:
+        meta=json.loads(z.read('META-INF/atomdb/BUILD.json'))
+        need(meta.get('version')==VERSION and meta.get('commit')==target and meta.get('abi')==1 and meta.get('platform')=='android' and meta.get('pq_owner_capability')==3 and meta.get('expected_pq_compression_capability')==1 and set(meta.get('abis',[]))=={'arm64-v8a','x86_64'},'Android adaptive/version/ABI metadata mismatch')
+    need('PQ-only/atomic/owner-rotation/adaptive-compression=exact' in log.read_text(),'Android adaptive runtime missing')
+    return digest
+def inner_archive(d):
+    files=[p for p in d.iterdir() if p.name.endswith(('.zip','.tar.gz'))]
+    need(len(files)==1,'exactly one inner package required')
+    p=files[0];need({q.name for q in d.iterdir()}=={p.name,p.name+'.sha256'},'unexpected artifact inventory')
+    need((d/(p.name+'.sha256')).read_text().split()==[sha256(p),p.name],'inner artifact SHA mismatch')
+    return p
+def verify_browser(p,entry,target):
+    need(p.name==f"atomdb-browser-pq-0.4.2-{entry['browser']}-{target[:7]}.zip",'browser filename/source mismatch')
+    with zipfile.ZipFile(p) as z:
+        names=[i.filename for i in z.infolist() if not i.is_dir()]
+        need(len(names)==len(set(n.casefold() for n in names)) and z.testzip() is None,'duplicate/invalid browser archive')
+        for n in names:safe_name(n)
+        need(not any((i.external_attr>>16)&0o170000==0o120000 for i in z.infolist()),'browser symlink')
+        meta=json.loads(z.read('PACKAGE.json'))
+        need(meta.get('version')==VERSION and meta.get('commit')==target and meta.get('browser')==entry['browser'] and meta.get('pq_owner_capability')==3 and meta.get('pq_compression_capability')==1 and meta.get('license')=='Apache-2.0','browser identity missing')
+        need(z.read('SOURCE-COMMIT.txt').decode().strip()==target,'browser source marker mismatch')
+        need(same_notice(z.read('LICENSE'),(ROOT/'LICENSE').read_bytes()) and same_notice(z.read('NOTICE'),(ROOT/'NOTICE').read_bytes()) and bool(z.read('third-party-licenses/DEPENDENCY-LICENSES.txt')),'browser licenses missing')
+        verify_runtime(z.read('BROWSER_RUNTIME.log'))
+        hashes=verify_checksum_text(z.read('SHA256SUMS').decode(),z.read,set(names)-{'SHA256SUMS'})
+        for n in ('atomdb.wasm','atomdb-reactor.wasm','atomdb-pq-reactor.wasm'):need(z.read(n).startswith(b'\0asm'),'missing valid WASM binary')
+        return {n:h for n,h in hashes.items() if n not in {'PACKAGE.json','BROWSER_RUNTIME.log'}}
+def engine_inputs(commit):
+    source_id(commit)
+    tree=api(f'git/commits/{commit}')['tree']['sha']
+    t=api(f'git/trees/{tree}?recursive=1')
+    need(t.get('truncated') is False,'native build input tree is incomplete')
+    # All Rust crate source, dependency lock, public ABI, build scripts/config and
+    # the actual CI native compile/package tooling. Compare exact git objects,
+    # rather than treating a missing file or arbitrary packaging diff as harmless.
+    exact={'Cargo.toml','Cargo.lock','build.rs','rust-toolchain','rust-toolchain.toml',
+           '.github/workflows/ci.yml','LICENSE','NOTICE',
+           'tools/package_embedded_sdk.py','tools/product_version.py'}
+    # Apple workflow can gain a simulator test trigger after the Studio artifact
+    # was built. The source-native compile command must still match exactly.
+    entries={x['path']:(x['mode'],x['sha']) for x in t['tree'] if x['type']=='blob' and
+             (x['path'] in exact or x['path'].startswith(('src/','include/','.cargo/')))}
+    need({'Cargo.toml','Cargo.lock','src/lib.rs','include/atomdb.h','.github/workflows/ci.yml','tools/package_embedded_sdk.py'}<=set(entries),'native engine build inputs missing')
+    apple=api(f'contents/.github/workflows/apple-abi-validation.yml?ref={commit}')
+    raw=base64.b64decode(apple['content']);prefix,sep,body=raw.partition(b'\npermissions:\n')
+    need(bool(sep) and b'jobs:' in body and b'cargo build --release --locked --features pq-identity,experimental-relational-lz4' in body,'Apple compile workflow missing')
+    entries['.github/workflows/apple-abi-validation.yml:exact-job-body']=('sha256',hashlib.sha256(sep+body).hexdigest())
+    return entries
+def native_library_sha(archive):
+    if archive.suffix=='.zip':
+        f=zipfile.ZipFile(archive);read=f.read;names=[i.filename for i in f.infolist() if not i.is_dir()]
+    else:
+        f=tarfile.open(archive,'r:gz');read=lambda n:f.extractfile(n).read();names=[i.name for i in f.getmembers() if i.isfile()]
+    with f:
+        root={Path(n).parts[0] for n in names}.pop();meta=json.loads(read(root+'/PACKAGE.json'))
+        lib=meta['native_library'];safe_name(lib);return hashlib.sha256(read(root+'/'+lib)).hexdigest()
+def verify_studio_engine(proof,target,cache):
+    src=proof['source'];source_id(src);source_id(target);check_hash(proof.get('library_sha256'),'Studio embedded native library');check_hash(proof.get('outer_sha256'),'Studio engine outer ZIP');check_hash(proof.get('sha256'),'Studio engine inner archive')
+    need(proof.get('platform') in {'windows-x64','linux-x64','macos-x64','macos-arm64'},'unsupported Studio engine package')
+    for ref in (src,target):
+        if ref not in cache:cache[ref]=engine_inputs(ref)
+    need(cache[src]==cache[target],'Studio engine build inputs differ from exact release')
+    run=api(f"actions/runs/{proof['run']}")
+    need(run.get('id')==proof['run'] and run.get('head_sha')==src and run.get('head_branch') in {'main','candidate/pq-compression-0.4.2'} and run.get('event')=='push' and run.get('workflow_id') in {GATE_IDS['core'],GATE_IDS['apple']},'Studio native engine CI provenance invalid')
+    jobs=api(f"actions/runs/{proof['run']}/jobs?per_page=100&filter=latest")['jobs']
+    eligible=[j for j in jobs if j.get('name')==proof['job'] and j.get('conclusion')=='success']
+    need(len(eligible)==1,'Studio native engine package job did not pass')
+    artifacts=api(f"actions/runs/{proof['run']}/artifacts?per_page=100")['artifacts']
+    match=[x for x in artifacts if x['id']==proof['artifact_id'] and x['name']==proof['artifact'] and not x['expired'] and x.get('digest')=='sha256:'+proof['outer_sha256']]
+    need(len(match)==1,'Studio native engine artifact missing or changed')
+    with tempfile.TemporaryDirectory(prefix='atomdb-studio-engine-') as tmp:
+        d=Path(tmp);fetch_artifact_zip(REPO,proof['artifact_id'],proof['outer_sha256'],d)
+        p=inner_archive(d);digest,_=native_042(p,proof['platform'],src)
+        need(digest==proof['sha256'] and native_library_sha(p)==proof['library_sha256'],'Studio embedded library digest mismatch')
+def verify_studio(m,studio_path):
+    need(sha256(studio_path)==m['studio_manifest_sha256'],'Studio approval manifest changed')
+    s=load_json(studio_path)
+    need(set(s)=={'version','target','platforms'} and s['version']==VERSION and s['target']==m['target'],'synchronized Studio manifest mismatch')
+    need(len(s['platforms'])==3 and {x['os'] for x in s['platforms']}==STUDIO_OS,'all three verified Studio OS releases required')
+    cache={}
+    for p in s['platforms']:
+        need(is_run(p.get('release_id')) and p.get('tag')==f"studio-pro-{VERSION}-{p['os']}",'exact Studio release identity required')
+        need(p.get('owner_verified') is True and isinstance(p.get('assets'),list) and bool(p['assets']),'owner verification and pinned Studio installers required')
+        proofs=p.get('engine_proofs',[])
+        platforms={'windows':{'windows-x64'},'linux':{'linux-x64'},'macos':{'macos-x64','macos-arm64'}}[p['os']]
+        need(bool(proofs) and len(proofs)==len({x['platform'] for x in proofs}) and {x['platform'] for x in proofs}<=platforms,'missing Studio engine proofs')
+        # Studio owner approval explicitly enumerates the built architectures;
+        # it must have a CI artifact/library proof for every owner-verified build.
+        need(set(p.get('architectures',[]))=={x['platform'] for x in proofs},'Studio architecture proof missing')
+        for proof in proofs:verify_studio_engine(proof,m['target'],cache)
+        r=api(f"releases/{p['release_id']}")
+        need(r.get('id')==p['release_id'] and r.get('tag_name')==p['tag'] and not r.get('draft') and not r.get('prerelease'),'Studio release not stable/verified')
+        actual={a['name']:a for a in r['assets']}
+        names={a['filename'] for a in p['assets']}
+        need(len(names)==len(p['assets']) and p.get('owner_signed_manifest') in names and len(names)>=2,'owner signed Studio manifest and installer assets required')
+        with tempfile.TemporaryDirectory(prefix='atomdb-studio-readback-') as tmp:
+            d=Path(tmp)
+            for a in p['assets']:
+                check_hash(a['sha256'],'Studio asset');name=a.get('filename');need(isinstance(name,str) and safe_name(name).name==name,'invalid Studio asset name')
+                need(name in actual and actual[name].get('digest')=='sha256:'+a['sha256'] and actual[name].get('state')=='uploaded','Studio asset digest missing/conflicting')
+                gh('release','download',p['tag'],'--repo',REPO,'--dir',d,'--pattern',name)
+                need(sha256(d/name)==a['sha256'],'Studio public readback digest mismatch')
+def prepare(mpath,approval_path,node_path,python_path,studio_path,output):
+    m=load_json(mpath);check_manifest(m);verify_approval(mpath,load_json(approval_path));verify_main(m);verify_studio(m,studio_path)
+    for p,key,gate in ((node_path,'node_manifest_sha256','npm'),(python_path,'python_manifest_sha256','python')):
+        need(sha256(p)==m[key],'offline SDK manifest changed')
+        v=load_json(p);need(v['source']==m['target'] and v['version']==VERSION and v['run']==m['validation_runs'][gate],'SDK distribution source/run mismatch')
+    output.mkdir(parents=True,exist_ok=False);items=[]
+    with tempfile.TemporaryDirectory(prefix='atomdb-042-stage-') as tmp:
+        temp=Path(tmp)
+        for n in m['native']:
+            p=n['platform'];d=temp/p;run_artifact(n,d)
+            if p=='android':
+                aar=d/f'atomdb-android-{VERSION}.aar';log=temp/'android-runtime';run_artifact(n['runtime'],log)
+                verify_checksum_text((d/'SHA256SUMS').read_text(),lambda k:(d/k).read_bytes(),{aar.name,'atomdb-android-smoke-qa.apk'})
+                digest=android_042(aar,log/'runtime.log',n['run'],m['target']);binary=aar;shutil.copy2(log/'runtime.log',output/'android-runtime.log')
+            else:binary=inner_archive(d);digest,_=native_042(binary,p,m['target'])
+            need(digest==n['sha256'],'pinned native package inner digest mismatch');shutil.copy2(binary,output/binary.name)
+            items.append({'platform':p,'filename':binary.name,'sha256':digest,'source':m['target'],'run':n['run'],'artifact_id':n['artifact_id']})
+        browser_hashes={}
+        for x in m['browser']:
+            browser=x['browser'];d=temp/browser;run_artifact(x,d);binary=inner_archive(d);need(sha256(binary)==x['sha256'],'pinned browser inner digest mismatch')
+            browser_hashes[browser]=verify_browser(binary,x,m['target']);shutil.copy2(binary,output/binary.name)
+            items.append({'platform':'browser-'+browser,'filename':binary.name,'sha256':x['sha256'],'source':m['target'],'run':x['run'],'artifact_id':x['artifact_id']})
+        need(browser_hashes['chromium']==browser_hashes['firefox'],'tested browser distribution bytes differ')
+        # Local temporary approval is derived from the already SHA-pinned master approval.
+        tmpapproval=temp/'node-prepare.json';tmpapproval.write_text(json.dumps({'project':'@mratom/atomdb','version':VERSION,'manifest_sha256':sha256(node_path),'publish':True}))
+        nout=temp/'npm';prepare_node(node_path,tmpapproval,nout);pout=temp/'python';prepare_python(load_json(python_path),pout)
+        for f in (nout/'dist').glob('*.tgz'):shutil.copy2(f,output/f.name)
+        shutil.copy2(nout/'dist/SHA256SUMS',output/'NODE-SHA256SUMS');shutil.copy2(node_path,output/'NODE-PACKAGE-MANIFEST.json')
+        for f in (pout/'dist').glob('*.whl'):shutil.copy2(f,output/f.name)
+        for n in ('PYTHON-SHA256SUMS','PYTHON-PACKAGE-MANIFEST.json'):shutil.copy2(pout/n,output/n)
+    for n in ('LICENSE','NOTICE'):shutil.copy2(ROOT/n,output/n)
+    shutil.copy2(studio_path,output/'STUDIO-VERIFIED-RELEASES.json')
+    (output/'RELEASE-MANIFEST.json').write_text(json.dumps({'tag':TAG,'version':VERSION,'target':m['target'],'license':'Apache-2.0','packages':items,'node_manifest_sha256':m['node_manifest_sha256'],'python_manifest_sha256':m['python_manifest_sha256'],'studio_manifest_sha256':m['studio_manifest_sha256'],'browser_scope':'Chromium and Firefox offline OPFS verified; Safari/WebKit and physical mobile browser runtime unverified','physical_mobile_scope':'Android x86_64 API36 emulator and iOS Simulator verified; ARM64 device libraries built, physical device runtime unverified','missing_platforms':[]},indent=2)+'\n')
+    (output/'SHA256SUMS').write_text(''.join(f'{sha256(p)}  {p.name}\n' for p in sorted(output.iterdir())))
+    print('Prepared complete exact main release matrix only; no GitHub or registry publication.')
+    return m
+def tag_sha_optional():
+    proc=subprocess.run(['gh','api',f'repos/{REPO}/git/ref/tags/{TAG}'],text=True,capture_output=True)
+    if proc.returncode:
+        need('HTTP 404' in proc.stderr,'cannot verify release tag')
+        return None
+    ref=json.loads(proc.stdout)['object']
+    if ref['type']=='tag':ref=api(f"git/tags/{ref['sha']}")['object']
+    need(ref['type']=='commit','tag is not commit');return ref['sha']
+def publish(m,staging):
+    need(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REF')=='refs/heads/main','publish restricted to approved main')
+    need(tag_sha_optional() in {None,m['target']},'conflicting existing Git tag')
+    expected={p.name:p for p in staging.iterdir()};existing=[r for r in api('releases?per_page=100') if r['tag_name']==TAG]
+    need(len(existing)<=1,'duplicate release tag')
+    if not existing:
+        notes=staging.parent/'release-notes.md'
+        notes.write_text('ATOM DB 0.4.2 — Apache-2.0 native embedded SDK and offline browser runtime. Optional adaptive PQ compression is explicit opt-in for newly created mandatory PQ databases; older readers fail closed on the new format. Existing legacy database format remains unchanged. Stable distribution covers verified Windows/Linux/macOS native SDKs, Android AAR, iOS XCFramework, Chromium and Firefox OPFS browser runtime plus npm/PyPI-format offline packages. Physical mobile hardware and Safari/WebKit are not verified. See RELEASE-MANIFEST.json and SHA256SUMS. Studio Pro has separately verified matching 0.4.2 OS releases. This is not certification of every server/cluster deployment. Previous 0.4.1 release remains intact.\n')
+        gh('release','create',TAG,'--repo',REPO,'--target',m['target'],'--draft','--title','ATOM DB 0.4.2 — Apache-2.0 SDK and Browser','--notes-file',notes,*sorted(staging.iterdir()))
+    current=[r for r in api('releases?per_page=100') if r['tag_name']==TAG];need(len(current)==1 and current[0]['target_commitish']==m['target'],'release target mismatch')
+    actual={a['name']:a for a in current[0]['assets']};need(set(actual)==set(expected),'release assets mismatch; never overwrite or retire')
+    for n,p in expected.items():
+        a=actual[n];need(a.get('state')=='uploaded' and a.get('size')==p.stat().st_size and a.get('digest')=='sha256:'+sha256(p),'uploaded asset metadata mismatch')
+    with tempfile.TemporaryDirectory(prefix='atomdb-042-readback-') as tmp:
+        d=Path(tmp);gh('release','download',TAG,'--repo',REPO,'--dir',d,'--pattern','*')
+        need({p.name for p in d.iterdir()}==set(expected),'release readback inventory mismatch')
+        for n,p in expected.items():need(sha256(d/n)==sha256(p),'release asset readback mismatch')
+    if current[0]['draft']:gh('release','edit',TAG,'--repo',REPO,'--draft=false','--prerelease=false','--latest')
+    final=[r for r in api('releases?per_page=100') if r['tag_name']==TAG]
+    need(len(final)==1 and not final[0]['draft'] and not final[0]['prerelease'] and tag_sha_optional()==m['target'],'stable release verification failed')
+    print(f'Stable exact 0.4.2 release verified: https://github.com/{REPO}/releases/tag/{TAG}')
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--manifest',type=Path,required=True);p.add_argument('--approval',type=Path,required=True);p.add_argument('--node',type=Path,required=True);p.add_argument('--python',type=Path,required=True);p.add_argument('--studio',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--publish',action='store_true')
+    a=p.parse_args();need(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REF')=='refs/heads/main','release staging restricted to main')
+    m=prepare(a.manifest,a.approval,a.node,a.python,a.studio,a.output)
+    if a.publish:publish(m,a.output)

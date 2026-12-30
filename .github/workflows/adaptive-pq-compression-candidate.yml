@@ -1,7 +1,8 @@
-name: Adaptive PQ compression candidate (not release)
+name: Adaptive PQ compression validation
 on:
   push:
-    branches: ['candidate/pq-compression-0.4.2']
+    branches: [main, 'candidate/pq-compression-0.4.2']
+    paths: ['src/**','include/**','Cargo.*','sdk/**','tools/qa/package_browser_042.py','release/source-staging-0.4.2.json','.github/workflows/adaptive-pq-compression-candidate.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -120,10 +121,13 @@ jobs:
         env:
           ATOMDB_BROWSER: ${{ matrix.browser }}
           ATOMDB_ADAPTIVE_PQ: '1'
-        run: node pq-test.cjs
+        run: |
+          set -o pipefail
+          node pq-test.cjs | tee browser-runtime.log
+      - name: Package exact tested browser runtime
+        run: python tools/qa/package_browser_042.py --dist sdk/browser/dist --runtime sdk/browser/browser-runtime.log --browser ${{ matrix.browser }} --commit "$GITHUB_SHA" --output browser-artifacts
       - uses: actions/upload-artifact@v4
-        if: matrix.browser == 'chromium'
         with:
-          name: atomdb-browser-pq-candidate-0.4.2-${{ github.sha }}
-          path: sdk/browser/dist/
+          name: atomdb-browser-pq-0.4.2-${{ matrix.browser }}-${{ github.sha }}
+          path: browser-artifacts/
           if-no-files-found: error

@@ -1,8 +1,5 @@
 name: Publish verified ATOM DB wheels to PyPI
 on:
-  push:
-    branches: [main]
-    paths: ['release/pypi-publish-approved.json']
   workflow_dispatch:
 permissions: {}
 jobs:
@@ -17,7 +14,9 @@ jobs:
       - name: Verify six pinned native wheel artifacts and maintainer approval
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/prepare_python_distribution.py release/python-packages-0.4.1.json --approval release/pypi-publish-approved.json --output prepared-python
+        run: |
+          python tools/require_release_042.py python
+          python3 tools/prepare_python_distribution.py release/python-packages-0.4.2.json --approval release/pypi-publish-approved-0.4.2.json --output prepared-python
       - uses: actions/upload-artifact@v4
         with:
           name: pypi-verified-wheels
@@ -55,8 +54,8 @@ jobs:
           python - <<'PY'
           import json, urllib.request
           from pathlib import Path
-          m=json.loads(Path('release/python-packages-0.4.1.json').read_text())
-          with urllib.request.urlopen('https://pypi.org/pypi/atomdb-sdk/0.4.1/json',timeout=30) as r:
+          m=json.loads(Path('release/python-packages-0.4.2.json').read_text())
+          with urllib.request.urlopen('https://pypi.org/pypi/atomdb-sdk/0.4.2/json',timeout=30) as r:
               p=json.load(r)
           expected={x['filename']:x['sha256'] for x in m['wheels']}
           actual={x['filename']:x['digests']['sha256'] for x in p['urls']}
@@ -66,5 +65,5 @@ jobs:
           venv="$(mktemp -d)/venv"
           python -m venv "$venv"
           unset ATOMDB_NATIVE_LIBRARY PYTHONPATH
-          "$venv/bin/python" -m pip install --no-deps --index-url https://pypi.org/simple atomdb-sdk==0.4.1
+          "$venv/bin/python" -m pip install --no-deps --index-url https://pypi.org/simple atomdb-sdk==0.4.2
           "$venv/bin/python" -I "$PWD/sdk/python/test_installed_wheel.py"

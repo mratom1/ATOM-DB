@@ -12,4 +12,4 @@ int main(int argc,char **argv){assert(argc==2&&atomdb_pq_compression_capability(
  atomdb_value v[2]={{.tag=ATOMDB_UNSIGNED,.unsigned_value=1},{.tag=ATOMDB_TEXT,.bytes=(uint8_t*)text,.len=sizeof text}};
  ok(atomdb_sql(h,B("INSERT INTO t VALUES(?,?)"),v,2,NULL,NULL));ok(atomdb_capture_rollback_anchor(h,a,sizeof a));ok(atomdb_close(h));
  ok(atomdb_pq_only_open_anchored((const uint8_t*)argv[1],strlen(argv[1]),1,p,sizeof p,k,sizeof k,a,sizeof a,&h));ok(atomdb_sql(h,B("SELECT v FROM t WHERE id=1"),NULL,0,result,NULL));assert(rows==1);ok(atomdb_close(h));
- volatile uint8_t *wipe=k;for(size_t i=0;i<sizeof k;i++)wipe[i]=0;puts("C ABI adaptive PQ create, exact row, anchored reopen PASS");}
+ volatile uint8_t *wipe=k;for(size_t i=0;i<sizeof k;i++)wipe[i]=0;puts("C ABI adaptive PQ create, exact row, anchored reopen PASS");return 0;}

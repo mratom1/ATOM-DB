@@ -2,6 +2,7 @@ name: ATOM DB PostgreSQL migration
 on:
   push:
     paths:
+      - 'release/source-staging-0.4.2.json'
       - 'tools/migration/**'
       - 'sdk/python/**'
       - 'src/**'

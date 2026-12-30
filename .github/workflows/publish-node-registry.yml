@@ -1,8 +1,5 @@
 name: Publish verified ATOM DB SDK to npm
 on:
-  push:
-    branches: [main]
-    paths: ['release/npm-publish-approved-0.4.1.json']
   workflow_dispatch:
 permissions: {}
 jobs:
@@ -23,7 +20,9 @@ jobs:
       - name: Verify seven CI artifacts, exact six targets, approval and native offline consumer
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/prepare_node_distribution.py release/npm-packages-0.4.1.json --approval release/npm-publish-approved-0.4.1.json --output prepared-npm
+        run: |
+          python tools/require_release_042.py npm
+          python tools/prepare_node_distribution.py release/npm-packages-0.4.2.json --approval release/npm-publish-approved-0.4.2.json --output prepared-npm
       - uses: actions/upload-artifact@v4
         with:
           name: npm-verified-distribution
@@ -76,13 +75,14 @@ jobs:
           archive="$(find "$PWD/prepared-npm/dist" -maxdepth 1 -name '*.tgz' -type f)"
           test -f "$archive"
           wanted="$(node -e 'const fs=require("fs"),c=require("crypto");console.log("sha512-"+c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$archive")"
-          actual="$(npm view @mratom/atomdb@0.4.1 dist.integrity --json | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8"))')"
+          actual="$(npm view @mratom/atomdb@0.4.2 dist.integrity --json | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8"))')"
           test "$actual" = "$wanted"
           checkout="$PWD"
           consumer="$(mktemp -d)"
           cd "$consumer"
           npm init -y
-          npm install @mratom/atomdb@0.4.1 --ignore-scripts --no-audit --no-fund
-          cp "$checkout/sdk/node/consumer-test.js" "$checkout/sdk/node/pq-native-test.js" .
+          npm install @mratom/atomdb@0.4.2 --ignore-scripts --no-audit --no-fund
+          cp "$checkout/sdk/node/consumer-test.js" "$checkout/sdk/node/pq-native-test.js" "$checkout/sdk/node/adaptive-pq-smoke.cjs" .
           node consumer-test.js "$checkout/prepared-npm/trusted-checksums.sha256" "$(cat "$checkout/prepared-npm/canonical-manifest.sha256")"
           node pq-native-test.js
+          node adaptive-pq-smoke.cjs

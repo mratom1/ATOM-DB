@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['src/**','include/**','Cargo.*','sdk/**','.github/workflows/pq-sdk-validation.yml']
+    paths: ["release/source-staging-0.4.2.json", 'src/**','include/**','Cargo.*','sdk/**','.github/workflows/pq-sdk-validation.yml']
 permissions:
   contents: read
 jobs:

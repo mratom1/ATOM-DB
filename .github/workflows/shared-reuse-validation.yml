@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['src/**','examples/variable_sql_concurrency_bench.rs','tools/benchmarks/shared_reuse_gate.py','tests/shared_snapshot_reuse.rs','.github/workflows/shared-reuse-validation.yml']
+    paths: ["release/source-staging-0.4.2.json", 'src/**','examples/variable_sql_concurrency_bench.rs','tools/benchmarks/shared_reuse_gate.py','tests/shared_snapshot_reuse.rs','.github/workflows/shared-reuse-validation.yml']
 permissions:
   contents: read
 jobs:

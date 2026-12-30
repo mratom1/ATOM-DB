@@ -15,7 +15,7 @@ def run(*args):
 def add_ios_licenses(stage):
     packages = {}
     for target in ('aarch64-apple-ios','aarch64-apple-ios-sim','x86_64-apple-ios'):
-        metadata = json.loads(subprocess.check_output(['cargo','metadata','--offline','--locked','--features','pq-identity','--filter-platform',target,'--format-version','1'], cwd=ROOT))
+        metadata = json.loads(subprocess.check_output(['cargo','metadata','--offline','--locked','--features','pq-identity,experimental-relational-lz4','--filter-platform',target,'--format-version','1'], cwd=ROOT))
         packages.update((p['id'],p) for p in metadata['packages'] if p['source'] is not None)
     inventory = []
     for pkg in packages.values():
@@ -67,11 +67,12 @@ def main():
     run('bash', ROOT / 'tools/qa/apple_ios_smoke.sh', xc, out / 'qa')
     shutil.copy2(out / 'qa/simulator-runtime.txt', stage / 'SIMULATOR_TEST_RESULT.txt')
     shutil.copy2(ROOT / 'sdk/c/smoke.c', stage / 'smoke.c')
+    shutil.copy2(ROOT / 'sdk/c/adaptive-pq-smoke.c', stage / 'adaptive-pq-smoke.c')
     shutil.copy2(ROOT / 'tools/qa/apple_ios_smoke.m', stage / 'apple_ios_smoke.m')
     for name in ("LICENSE", "NOTICE"):
         copy(ROOT / name, stage / name)
     add_ios_licenses(stage)
-    (stage / 'PACKAGE.json').write_text(json.dumps({'project':'ATOM DB','version':version,'license':'Apache-2.0','commit':a.commit,'status':'native embedded developer preview','platform':'iOS','device_arch':['arm64'],'simulator_arch':['arm64','x86_64'],'runtime_test':'host-architecture iOS Simulator C ABI smoke incl PQ-only owner; physical device untested','pq_owner_capability':3,'scope':'static C ABI XCFramework; no Studio, signed app, server installer or App Store provisioning'}, indent=2)+'\n',encoding='utf-8')
+    (stage / 'PACKAGE.json').write_text(json.dumps({'project':'ATOM DB','version':version,'license':'Apache-2.0','commit':a.commit,'status':'native embedded developer preview','platform':'iOS','device_arch':['arm64'],'simulator_arch':['arm64','x86_64'],'runtime_test':'host-architecture iOS Simulator C ABI smoke incl PQ-only owner and adaptive PQ exact row/anchored reopen; physical device untested','pq_owner_capability':3,'pq_compression_capability':1,'scope':'static C ABI XCFramework; no Studio, signed app, server installer or App Store provisioning'}, indent=2)+'\n',encoding='utf-8')
     (stage / 'INTEGRATION.txt').write_text('Add AtomDB.xcframework to the Xcode target (Do Not Embed for static libraries). Import AtomDB or include atomdb.h. Link Security, CoreFoundation and SystemConfiguration frameworks and libiconv as needed. Use writable app sandbox paths. See smoke.c for the C API. No network or account is required for embedded use. Physical-device runtime and distribution signing have not been verified.\n', encoding='utf-8')
     def sha(path):
         with path.open('rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
