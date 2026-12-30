@@ -17,3 +17,5 @@ node --input-type=module - <<'JS'
 import fs from 'node:fs';
 for(const [file,need] of [['atomdb.wasm','_start'],['atomdb-reactor.wasm','atomdb_browser_bulk']]){const m=await WebAssembly.compile(fs.readFileSync('sdk/browser/dist/'+file));if(!WebAssembly.Module.exports(m).some(e=>e.name===need))throw Error('incorrect module '+file);}
 JS
+
+python3 sdk/browser/licenses.py
