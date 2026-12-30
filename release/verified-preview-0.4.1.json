@@ -1,0 +1,96 @@
+{
+  "tag": "sdk-0.4.1-licensed-20261230",
+  "version": "0.4.1",
+  "target": "311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+  "packages": [
+    {
+      "run": 52677209086,
+      "artifact": "atomdb-android-embedded-build",
+      "artifact_id": 18210657071,
+      "outer_sha256": "c7ddb00619e536928c351c321e758d6d9910e81ba68566f80f853aa4973c5896",
+      "platform": "android",
+      "job": "android",
+      "source": "311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "sha256": "f6d3455c77d14421be37e01ae74268fea29be36d61a1f9bae8dfa26dffdfc2ce",
+      "runtime": {
+        "run": 52677209086,
+        "artifact": "atomdb-android-x86_64-runtime-logs",
+        "artifact_id": 18209983648,
+        "outer_sha256": "fee1f3dcb62d5a68a13343b05bbdb32e00a772c47433a9955658ed5b0cd49331",
+        "job": "android",
+        "source": "311103d02e1231eac8b6fa59c5e9ab393a7388ce"
+      }
+    },
+    {
+      "run": 52677209056,
+      "artifact": "atomdb-ios-xcframework-311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "artifact_id": 18210712952,
+      "outer_sha256": "f9da831e6a16ef0ef2e39ed43429675c7babbb14dd16e7797952a0b314f73863",
+      "platform": "ios",
+      "job": "ios",
+      "source": "311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "sha256": "42e07c4f0fcb94071d4eb8374a4705064b1ffbe665396a3c44c851996c943504"
+    },
+    {
+      "run": 52677208936,
+      "artifact": "atomdb-embedded-linux-arm64-311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "artifact_id": 18209999421,
+      "outer_sha256": "d91398e8dbcc689899011f821a7561cdce118ec16aaff1e7c3286d7a6f0c191b",
+      "platform": "linux-arm64",
+      "job": "native-arm64 (ubuntu-24.04-arm, aarch64-unknown-linux-gnu, linux)",
+      "source": "311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "sha256": "b25efed93b1f9c370ec615d341ea6d010af99f37d39d074ca947becf217a7654"
+    },
+    {
+      "run": 52677208931,
+      "artifact": "atomdb-embedded-ubuntu-latest-311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "artifact_id": 18209508463,
+      "outer_sha256": "8d0b856e8100ba843e0b44e3fe2e2216015ff24bcf1037e776d10f6fab9d76c4",
+      "platform": "linux-x64",
+      "job": "embedded (ubuntu-latest)",
+      "source": "311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "sha256": "2254fdfa365e92681bb915b0bdda677ac9b1f27ff847e07b54f0d3dcc20ad128"
+    },
+    {
+      "run": 52677209056,
+      "artifact": "atomdb-macos-arm64-311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "artifact_id": 18210966819,
+      "outer_sha256": "3eaa58d75a0a2e8039613f12df621862d0662d648b0d22955fcf7a352cff7d95",
+      "platform": "macos-arm64",
+      "job": "macos (macos-15, arm64)",
+      "source": "311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "sha256": "665016b12dfb521109743c9b02cac7e69b650ffc352c29170333a6a934cbdc2e"
+    },
+    {
+      "run": 52677209056,
+      "artifact": "atomdb-macos-x64-311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "artifact_id": 18209869374,
+      "outer_sha256": "f8bbb8dfc8dade3e671657ed63844d7611adf3dbd4e18fb668fea7101cdd9e76",
+      "platform": "macos-x64",
+      "job": "macos (macos-15-intel, x64)",
+      "source": "311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "sha256": "925b715bd01a5afb76102faa3b3e2163eb50d7bea67937816b29cb7bb60ef1d5"
+    },
+    {
+      "run": 52677208936,
+      "artifact": "atomdb-embedded-windows-arm64-311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "artifact_id": 18210608618,
+      "outer_sha256": "8dbcd79a833c91b21438eeb55d863d2c2c30735b4638d6f82d207b5e2c6453f1",
+      "platform": "windows-arm64",
+      "job": "native-arm64 (windows-11-arm, aarch64-pc-windows-msvc, windows)",
+      "source": "311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "sha256": "e3bdd79a6ffce28c1411f8747c28169527c272bcd846ad8e2e7717c7e2b1ce41"
+    },
+    {
+      "run": 52677208931,
+      "artifact": "atomdb-embedded-windows-latest-311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "artifact_id": 18210547424,
+      "outer_sha256": "dcb899901d7fd73bcbfed84cfbfc14ce92dbd86eeca749fdfdeb38c53c6028f3",
+      "platform": "windows-x64",
+      "job": "embedded (windows-latest)",
+      "source": "311103d02e1231eac8b6fa59c5e9ab393a7388ce",
+      "sha256": "ee03d30ba43701cb8b4b4c3b6988924d152bc3ef9a562b4efec2b50070ac93a1"
+    }
+  ],
+  "retire": []
+}
