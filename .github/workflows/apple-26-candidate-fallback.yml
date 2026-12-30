@@ -43,7 +43,8 @@ jobs:
       - run: rustup toolchain install 1.90.0 --profile minimal
       - run: cargo test --release --locked -- --test-threads=1
       - run: cargo test --release --locked --features pq-identity,experimental-relational-lz4 --test pq_only
-      - run: cargo test --release --locked --features pq-identity,experimental-relational-lz4 --lib relational::packed_row::tests::
+      - run: |
+          cargo test --release --locked --features pq-identity,experimental-relational-lz4 --lib relational::packed_row::tests::
       - run: cargo test --release --locked --features pq-identity,experimental-relational-lz4 --lib mandatory_compression_marker
       - run: cargo build --release --locked --features pq-identity,experimental-relational-lz4
       - run: python3 tools/qa/check_product_versions.py
