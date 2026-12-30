@@ -1,0 +1,30 @@
+name: Attach verified ATOM DB offline npm and Python packages
+on:
+  push:
+    branches: [main]
+    paths: ['release/github-offline-assets-0.4.1.json']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: atomdb-offline-sdk-github
+  cancel-in-progress: false
+jobs:
+  attach:
+    if: github.repository == 'mratom1/ATOM-DB' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Verify approved exact CI artifacts, install Node locally, append and readback SDK files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/publish_verified_offline_sdk_assets.py
+
