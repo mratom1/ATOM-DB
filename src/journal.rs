@@ -15,6 +15,14 @@ const DIGEST_DOMAIN:&[u8]=b"ATOM DB journal appended ciphertext v1\0";
 /// this namespace. No hard-link aliases supported for opt-in writers.
 pub fn sidecar_path(path:impl AsRef<Path>)->Result<PathBuf>{
     let p=path.as_ref();
+    // The browser adapter supplies one flat, private OPFS directory with no
+    // aliases or symlinks. All sidecars must be checked in that same directory.
+    #[cfg(all(target_os="wasi",feature="browser-opfs"))]
+    let canonical={
+        if p!=Path::new("/db/entry.atomdb") {return Err(Error::Invalid("browser OPFS database path outside mount"));}
+        p.to_path_buf()
+    };
+    #[cfg(not(all(target_os="wasi",feature="browser-opfs")))]
     let canonical=match fs::canonicalize(p){
         Ok(v)=>v,
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{

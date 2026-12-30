@@ -21,3 +21,5 @@ sdk/node/node_modules/
 sdk/python/build/
 sdk/python/dist/
 sdk/python/*.egg-info/
+sdk/browser/dist/
+sdk/browser/node_modules/

@@ -1,0 +1,39 @@
+name: ATOM DB browser OPFS runtime
+on:
+  workflow_dispatch:
+  push:
+    branches: ['wasm/opfs-browser-0.4.1']
+  pull_request:
+    paths: ['sdk/browser/**', 'src/lib.rs', 'src/journal.rs', 'Cargo.toml', '.github/workflows/browser-opfs-validation.yml']
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-wasip1
+      - run: RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build.sh
+      - working-directory: sdk/browser
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      - working-directory: sdk/browser
+        env:
+          ATOMDB_BROWSER: ${{ matrix.browser }}
+        run: npm test
+      - uses: actions/upload-artifact@v4
+        if: matrix.browser == 'chromium'
+        with:
+          name: atomdb-browser-opfs-${{ github.sha }}
+          path: sdk/browser/dist/
+          if-no-files-found: error

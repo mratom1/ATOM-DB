@@ -12,6 +12,12 @@ Independent, Rust-native database engine for embedded applications and experimen
 
 **0.4.1 verified package checks:** [Native release readback](https://github.com/mratom1/ATOM-DB/actions/runs/52680380820) · [Six Python wheels](https://github.com/mratom1/ATOM-DB/actions/runs/52677209021) · [PyPI public install/readback](https://github.com/mratom1/ATOM-DB/actions/runs/52680952681) · [Six Node targets + universal](https://github.com/mratom1/ATOM-DB/actions/runs/52677208985) · [GitHub offline package readback](https://github.com/mratom1/ATOM-DB/actions/runs/52680952732) · [npm public install/readback and provenance](https://github.com/mratom1/ATOM-DB/actions/runs/52681893334).
 
+## Browser OPFS candidate / Browser offline စမ်းသပ်ချက်
+
+The separate [browser SDK](sdk/browser/README.md) now executes the native Rust WASI module in a Chromium Web Worker with direct OPFS storage, secure RNG, exclusive locking, encrypted CRUD, native integrity and offline browser restart tested. [Actual test report](sdk/browser/TEST_REPORT.md). The candidate is distinct from the released native SDK assets; PQ-only browser format, browser journal/PITR, API parity and Firefox/Safari runtime validation remain open.
+
+မြန်မာ။ Chromium browser ထဲတွင် မူရင်း ATOM DB engine ကို WASM ဖြင့် run လုပ်ပြီး OPFS မှာ encryption ပါသော database ကို local/offline သိမ်းဆည်းဖတ်ရေး စမ်းသပ်အောင်မြင်ထားသည်။ Browser အားလုံးနှင့် PQ-only၊ WAL/PITR မပြီးသေးပါ။
+
 ## Official website & downloads / တရားဝင် Website နှင့် Download
 
 **[atomdb.asia](https://atomdb.asia/)** is the official ATOM DB download and documentation portal.

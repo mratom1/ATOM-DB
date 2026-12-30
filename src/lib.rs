@@ -208,7 +208,7 @@ fn lock_file(file: &File) -> Result<()> {
 fn unlock_file(file: &File) -> io::Result<()> {
     posix_flock(file, 8)
 }
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"),not(all(target_os="wasi",feature="browser-opfs"))))]
 fn lock_file(file: &File) -> Result<()> {
     match file.try_lock() {
         Ok(()) => Ok(()),
@@ -216,9 +216,30 @@ fn lock_file(file: &File) -> Result<()> {
         Err(std::fs::TryLockError::Error(e)) => Err(Error::Io(e)),
     }
 }
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"),not(all(target_os="wasi",feature="browser-opfs"))))]
 fn unlock_file(file: &File) -> io::Result<()> {
     file.unlock()
+}
+// The browser host must hold a real exclusive OPFS access handle and the
+// origin-wide Web Lock, and verify that this exact WASI fd maps to that handle.
+// An ordinary WASI build never uses this import or drops OS locking.
+#[cfg(all(target_os="wasi",feature="browser-opfs"))]
+#[link(wasm_import_module="atomdb_opfs")]
+unsafe extern "C" {
+    fn lock_descriptor(fd:i32)->i32;
+    fn unlock_descriptor(fd:i32)->i32;
+}
+#[cfg(all(target_os="wasi",feature="browser-opfs"))]
+fn lock_file(file:&File)->Result<()> {
+    use std::os::fd::AsRawFd;
+    if unsafe {lock_descriptor(file.as_raw_fd())}==0 {Ok(())}
+    else {Err(Error::Invalid("exclusive OPFS descriptor lock unavailable"))}
+}
+#[cfg(all(target_os="wasi",feature="browser-opfs"))]
+fn unlock_file(file:&File)->io::Result<()> {
+    use std::os::fd::AsRawFd;
+    if unsafe {unlock_descriptor(file.as_raw_fd())}==0 {Ok(())}
+    else {Err(io::Error::other("OPFS descriptor unlock rejected"))}
 }
 fn valid_page_size(ps: u32) -> bool {
     matches!(ps, 4096 | 8192 | 16384 | 32768 | 65536)
