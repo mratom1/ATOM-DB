@@ -16,8 +16,9 @@ def files(root): return {f.relative_to(root).as_posix():f for f in root.rglob('*
 
 def verify_tarball(tgz,dest,commit):
     side=Path(str(tgz)+'.sha256')
-    digest,name=side.read_text().strip().split(None,1)
-    if name!=tgz.name or digest!=sha(tgz): raise ValueError(f'archive checksum mismatch: {tgz}')
+    pinned_digest,name=side.read_text().strip().split(None,1)
+    archive_digest=sha(tgz)
+    if name!=tgz.name or pinned_digest!=archive_digest: raise ValueError(f'archive checksum mismatch: {tgz}')
     with tarfile.open(tgz,'r:gz') as t:
         members=t.getmembers(); names=set()
         for m in members:
@@ -51,7 +52,7 @@ def verify_tarball(tgz,dest,commit):
     qa=tgz.parent/'PACKAGED_NODE_TEST_RESULT.txt'; report=qa.read_text()
     for marker in ('NODE SDK: real encrypted create','NODE SDK: offline npm consumer import and embedded-only remote gate passed','NODE PQ-ONLY: native atomic/rollback/generation, exact reopen, ML-KEM owner rotation and downgrade denial PASS'):
         if marker not in report: raise ValueError(f'missing native consumer verification for {tgz.name}')
-    return (os_,cpu),pkg,node,meta,digest
+    return (os_,cpu),pkg,node,meta,archive_digest
 
 def assemble(packages,stage,commit,publishable):
     seen={}; nodes=[]; inventory=set(); artifact_hashes={}

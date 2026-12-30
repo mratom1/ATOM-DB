@@ -36,6 +36,11 @@ class Assembly(unittest.TestCase):
     def test_missing_platform(self):
         dst=self.root/'missing';dst.mkdir()
         with self.assertRaises(ValueError):a.assemble(self.inputs[:-1],dst,self.commit,False)
+    def test_returned_digest_is_whole_native_tarball(self):
+        pack=self.inputs[0]
+        _,_,_,_,digest=a.verify_tarball(pack,self.root/'hash-readback',self.commit)
+        self.assertEqual(digest,a.sha(pack))
+        self.assertEqual(digest,Path(str(pack)+'.sha256').read_text().split()[0])
     def test_bad_archive_hash(self):
         with self.inputs[0].open('ab') as f:f.write(b'corrupt')
         dst=self.root/'corrupt';dst.mkdir()
