@@ -31,6 +31,16 @@ jobs:
         env:
           ATOMDB_BROWSER: ${{ matrix.browser }}
         run: npm test
+      - working-directory: sdk/browser
+        env:
+          ATOMDB_BROWSER: ${{ matrix.browser }}
+        run: node session-test.cjs
+      - if: matrix.browser == 'chromium'
+        working-directory: sdk/browser
+        env:
+          ATOMDB_ROWS: '100000'
+          ATOMDB_BULK: '1'
+        run: node scale-test.cjs
       - uses: actions/upload-artifact@v4
         if: matrix.browser == 'chromium'
         with:

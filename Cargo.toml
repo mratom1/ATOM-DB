@@ -25,6 +25,8 @@ default = ["accelerated-crc"]
 accelerated-crc = ["dep:crc32c"]
 # Explicit WASI browser embedding only. Host owns an exclusive OPFS sync access handle.
 browser-opfs = []
+# Persistent C ABI reactor (the CLI keeps only browser-opfs).
+browser-session = ["browser-opfs"]
 server = ["dep:rustls", "dep:rustls-pemfile"]
 pq-identity = ["dep:aws-lc-rs"]
 server-pq = ["server", "rustls/aws_lc_rs", "pq-identity"]

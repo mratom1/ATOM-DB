@@ -2202,3 +2202,6 @@ mod point_cache_tests{
         cache.clear();assert_eq!(cache.len(),0);assert!(cache.get(9999).is_none());
     }
 }
+
+#[cfg(all(target_os="wasi",feature="browser-session"))]
+mod browser_abi;

@@ -14,7 +14,7 @@ Independent, Rust-native database engine for embedded applications and experimen
 
 ## Browser OPFS candidate / Browser offline စမ်းသပ်ချက်
 
-The separate [browser SDK](sdk/browser/README.md) now executes the native Rust WASI module in a Chromium Web Worker with direct OPFS storage, secure RNG, exclusive locking, encrypted CRUD, native integrity and offline browser restart tested. [Actual test report](sdk/browser/TEST_REPORT.md). The candidate is distinct from the released native SDK assets; PQ-only browser format, browser journal/PITR, API parity and Firefox/Safari runtime validation remain open.
+The separate [browser SDK](sdk/browser/README.md) executes the native Rust WASI module in a Web Worker with direct OPFS storage, secure RNG, exclusive locking, encrypted CRUD, native integrity and offline browser restart. The persistent reactor uses the existing C ABI for typed parameters, atomic SQL batches and bounded streaming sorted import. [Actual test report](sdk/browser/TEST_REPORT.md). The candidate is distinct from the released native SDK assets; PQ-only browser format, browser journal/PITR, API parity and Firefox/Safari runtime validation remain open.
 
 မြန်မာ။ Chromium browser ထဲတွင် မူရင်း ATOM DB engine ကို WASM ဖြင့် run လုပ်ပြီး OPFS မှာ encryption ပါသော database ကို local/offline သိမ်းဆည်းဖတ်ရေး စမ်းသပ်အောင်မြင်ထားသည်။ Browser အားလုံးနှင့် PQ-only၊ WAL/PITR မပြီးသေးပါ။
 

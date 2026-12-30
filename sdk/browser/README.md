@@ -17,7 +17,22 @@ python3 -m http.server 8765 --bind 127.0.0.1 --directory sdk/browser/dist
 
 Serve `dist/` from your own HTTPS origin with `application/wasm` MIME type.
 Localhost is also a secure context for development. Do not use `file://`.
-Example in a module on that origin:
+Preferred persistent typed session (one open/derive per application session):
+
+```js
+import { AtomDbSession } from './session.mjs';
+const db = new AtomDbSession();
+await db.open({name: 'movies', password: await yourOwnPasswordPrompt(), create: true});
+await db.query('CREATE TABLE movies (id INTEGER PRIMARY KEY, title TEXT NOT NULL)');
+await db.query('INSERT INTO movies VALUES(?, ?)', [1, 'မြန်မာ']);
+const result = await db.query('SELECT * FROM movies WHERE id=?', [1]);
+console.log(result.events);
+await db.close();
+```
+
+`AtomDbSession` uses the existing Rust C ABI and parameter binding; `atomic(sql,params)` invokes the native bounded local atomic batch. Keep the worker alive for repeated requests; `close()` ends the native session and releases both OPFS locks. Use `unencrypted: true` only for explicitly unencrypted non-sensitive DBs. An existing password/key protected DB cannot be opened with the wrong mode. `bulkInsertSorted(table, blob)` streams UTF-8 JSONL (`{"id":"1","values":["movie",...]}`; IDs are strings, fields exclude primary key, binary fields use `{"type":"blob","value":[0,255]}`), into an empty unindexed table through the actual native sorted bulk transaction; duplicate, malformed or unsorted input fails atomically. The SDK reads the supplied Blob in bounded chunks.
+
+Legacy command-oriented API (retained for compatibility):
 
 ```js
 import { AtomDbBrowser } from './client.mjs';
@@ -50,7 +65,7 @@ data deletes the OPFS database. No recovery promise for browser eviction.
 
 ## Security design and limits
 
-- Origin-scoped Web Lock and an actual exclusive OPFS synchronous access handle;
+- A mandatory exclusive OPFS sentinel access handle serializes creation/check/open, plus an exclusive database sync handle; browsers supporting Web Locks also acquire the earlier origin-scoped Web Lock.
   the native descriptor lock import verifies the exact FD maps to the owned
   handle. No unlocked/non-OPFS fallback. Direct writes/resize/sync require the
   native descriptor lock. File sync maps to `handle.flush()`.
@@ -61,8 +76,8 @@ data deletes the OPFS database. No recovery promise for browser eviction.
   byte buffers and guest memory at normal completion; JavaScript strings, browser
   process memory and abnormal termination cannot promise guaranteed erasure.
 - Explicit command whitelist and flat filesystem mount; existing WAL/PITR/shard
-  sidecars fail closed. No journal/PITR, PQ-only ATOMENC3, owner-key rotation,
-  external anti-rollback anchors, SQL parameter bindings, trusted server mode,
+  sidecars fail closed. No browser authenticated journal/PITR, PQ-only ATOMENC3, owner-key rotation,
+  external anti-rollback anchors, trusted server mode,
   multi-tab parallel writers, or physical Safari/Firefox certification claimed.
   Never use the browser SDK for protected PQ-only data by downgrading its format.
 - By default omitted password means ordinary **unencrypted** native DB; pass a
@@ -70,7 +85,7 @@ data deletes the OPFS database. No recovery promise for browser eviction.
   password/unencrypted open rejects an encrypted DB. Same-origin malicious scripts
   or a compromised browser can access plaintext; use trusted code and restrictive
   CSP. The original desktop/native and ordinary WASI feature builds are unchanged.
-- This implementation is Chromium-tested. Browser engine-specific storage,
+- The earlier candidate passed Chromium and Firefox CI. This revision adds physical sentinel locking and typed persistent sessions; cross-browser verification is tracked in CI. Browser engine-specific storage,
   process-crash semantics, quota and long-duration/large-scale tests remain
   distinct. A browser may keep a lock briefly after forced termination; do not
   bypass it. Close/reopen the browser if needed. No general certification.
@@ -83,5 +98,7 @@ IndexedDB အဖြစ် ပြောင်းမသုံးပါ။ ပထ�
 Password ထည့်သုံးပါက မူလ ATOMENC1 encryption ကို အသုံးပြုပြီး password မှားလျှင်
 ဖတ်ခြင်းငြင်းပယ်သည်။ Tab နှစ်ခုတစ်ပြိုင်နက်ရေးခြင်းကို Web Lock နှင့် OPFS lock ဖြင့်
 ထိန်းထားသည်။ Browser site data ရှင်းလျှင် DB ပါပျက်နိုင်၍ backup သီးသန့်ထားပါ။
-PQ-only key format၊ WAL/PITR၊ parameter binding နှင့် browser အားလုံးအတွက်
+PQ-only key format၊ WAL/PITR နှင့် browser အားလုံးအတွက်
 runtime အတည်ပြုချက်သည် ဤ candidate တွင် မပြီးသေးပါ။
+
+Persistent session မှာ SQL parameter binding၊ atomic transaction batches နှင့် JSONL Blob bulk import ပါရှိသည်။ Session တစ်ခုကို ဆက်ဖွင့်သုံးခြင်းဖြင့် password KDF ကို query တိုင်း ပြန်မလုပ်ရပါ။
