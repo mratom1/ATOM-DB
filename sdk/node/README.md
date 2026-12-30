@@ -1,9 +1,9 @@
 # ATOM DB Node / TypeScript SDK (developer preview)
 
-Install verified 0.4.1 from [GitHub Releases](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230); npm registry remains at 0.4.0 pending trusted publisher setup:
+Install verified 0.4.1 from [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.1), published with signed provenance and actual registry consumer verification:
 
 ```sh
-npm install https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.1-licensed-20261230/atomdb-embedded-0.4.1-universal-311103d.tgz
+npm install @mratom/atomdb@0.4.1
 ```
 
 For offline install, use the matching native or [universal GitHub tarball](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.1-licensed-20261230/atomdb-embedded-0.4.1-universal-311103d.tgz):
@@ -49,7 +49,7 @@ packaged distributions.
 
 ## မြန်မာလို အသုံးပြုနည်း
 
-0.4.1 ကို `npm install https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.1-licensed-20261230/atomdb-embedded-0.4.1-universal-311103d.tgz` ဖြင့် GitHub release မှ ထည့်နိုင်သည်။ npm registry တွင် 0.4.0 ရှိနေဆဲ။ OS/CPU အလိုက် library ကို အလိုအလျောက် ရွေးပေးသည်။ Offline install အတွက် ကိုယ်သုံးမည့် OS နှင့် CPU architecture တူညီသည့် npm `.tgz` ဖိုင် သို့မဟုတ် universal GitHub tarball ကို ရွေးပြီး
+0.4.1 ကို `npm install @mratom/atomdb@0.4.1` ဖြင့် npm registry မှ သို့မဟုတ် GitHub release မှ ထည့်နိုင်သည်။ OS/CPU အလိုက် library ကို အလိုအလျောက် ရွေးပေးသည်။ Offline install အတွက် ကိုယ်သုံးမည့် OS နှင့် CPU architecture တူညီသည့် npm `.tgz` ဖိုင် သို့မဟုတ် universal GitHub tarball ကို ရွေးပြီး
 `npm install --offline` ဖြင့် ထည့်သွင်းနိုင်သည်။ အင်တာနက်၊ အကောင့်၊ license
 key သို့မဟုတ် server မလိုအပ်ဘဲ ကိုယ့်စက်အတွင်း database ဖန်တီးပြီး SQL ဖြင့်
 ဖတ်ခြင်း၊ ရေးခြင်း၊ ပြင်ခြင်းနှင့် ဖျက်ခြင်းများ လုပ်နိုင်သည်။ Password နှင့်
