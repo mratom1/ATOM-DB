@@ -1,5 +1,7 @@
 # Python developer SDK (embedded preview)
 
+> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+
 No third-party Python package is required. Use the native C ABI file built for the target OS:
 ```
 cargo build --release --locked --lib

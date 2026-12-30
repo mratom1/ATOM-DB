@@ -1,4 +1,6 @@
 # ATOM DB 0.4.1 developer-preview source (Rust and native language SDKs)
+
+> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
 Use rustc 1.90 or newer. No external database engine. Standard audited cryptographic and OS-integration dependency crates are used. Offline build: `cargo build --release --offline`. Include via path dependency `atomdb = { path = "../ATOM-DB" }` (not published).
 
 ```rust

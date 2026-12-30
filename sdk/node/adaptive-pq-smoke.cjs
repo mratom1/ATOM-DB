@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const sdk=require('./index.js');
+const sdk=process.env.ATOMDB_NODE_ADDON?require('./index.js'):require('@mratom/atomdb');
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'pq-compress-')),owner=sdk.generatePqOwner();let db;
 try{assert.equal(sdk.pqCompressionCapability(),1);const file=path.join(dir,'new'),long='မြန်မာ text '.repeat(1000);
  db=new sdk.Database(file,{create:true,compression:true,pqOnly:{publicKey:owner.publicKey}});

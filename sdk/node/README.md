@@ -1,5 +1,7 @@
 # ATOM DB Node / TypeScript SDK (developer preview)
 
+> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+
 Install verified 0.4.1 from [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.1), published with signed provenance and actual registry consumer verification:
 
 ```sh

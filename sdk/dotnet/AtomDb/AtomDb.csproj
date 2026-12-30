@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><TargetFramework>net10.0</TargetFramework><AllowUnsafeBlocks>true</AllowUnsafeBlocks><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AssemblyName>AtomDb</AssemblyName><Version>0.4.1</Version><PackageId>AtomDb</PackageId><Description>Independent native ATOM DB developer preview</Description><PackageLicenseExpression>Apache-2.0</PackageLicenseExpression><RepositoryUrl>https://github.com/mratom1/ATOM-DB</RepositoryUrl></PropertyGroup>
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><AllowUnsafeBlocks>true</AllowUnsafeBlocks><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AssemblyName>AtomDb</AssemblyName><Version>0.4.2</Version><PackageId>AtomDb</PackageId><Description>Independent native ATOM DB developer preview</Description><PackageLicenseExpression>Apache-2.0</PackageLicenseExpression><RepositoryUrl>https://github.com/mratom1/ATOM-DB</RepositoryUrl></PropertyGroup>
   <ItemGroup Condition="'$(AtomDbNativePath)' != ''"><None Include="$(AtomDbNativePath)" Pack="true" PackagePath="runtimes/linux-x64/native/libatomdb.so" /></ItemGroup>
   <ItemGroup><None Include="../../../LICENSE" Pack="true" PackagePath="LICENSE" /><None Include="../../../NOTICE" Pack="true" PackagePath="NOTICE" /></ItemGroup>
 </Project>

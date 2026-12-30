@@ -12,15 +12,15 @@ class Assembly(unittest.TestCase):
             def write(rel,value):
                 f=src/rel;f.parent.mkdir(exist_ok=True,parents=True);f.write_text(value)
             for rel in a.SHARED:write(rel,'unit fixture '+rel)
-            node={'name':'@mratom/atomdb','version':'0.4.1','license':'Apache-2.0','private':True,'scripts':{},'os':[os_],'cpu':[cpu]}
-            write('package.json',json.dumps(node));write('PACKAGED-MANIFEST.json',json.dumps(node));write('ATOMDB-PACKAGE.json',json.dumps({'commit':self.commit,'node':'v24.24.0','napi':8,'version':'0.4.1','scope':'embedded only; metadata fixture','os':os_,'arch':cpu}))
+            node={'name':'@mratom/atomdb','version':'0.4.2','license':'Apache-2.0','private':True,'scripts':{},'os':[os_],'cpu':[cpu]}
+            write('package.json',json.dumps(node));write('PACKAGED-MANIFEST.json',json.dumps(node));write('ATOMDB-PACKAGE.json',json.dumps({'commit':self.commit,'node':'v24.24.0','napi':8,'version':'0.4.2','scope':'embedded only; metadata fixture','os':os_,'arch':cpu}))
             write(f'native/{os_}-{cpu}/atomdb.node','fixture only');write(f'native/{os_}-{cpu}/{a.LIB[os_]}','fixture only')
             write('third-party-licenses/DEPENDENCY-LICENSES.txt',os_+' '+cpu+'\n');write('third-party-licenses/example/LICENSE','fixture license')
             write('CHECKSUMS.sha256',''.join(f'{a.sha(f)}  {rel}\n' for rel,f in sorted(a.files(src).items())))
             pack=folder/'fixture.tgz'
             with tarfile.open(pack,'w:gz') as t:t.add(src,arcname='package')
             Path(str(pack)+'.sha256').write_text(f'{a.sha(pack)}  {pack.name}\n')
-            (folder/'PACKAGED_NODE_TEST_RESULT.txt').write_text('NODE SDK: real encrypted create (synthetic report used only for unit test)\nNODE SDK: offline npm consumer import and embedded-only remote gate passed\nNODE PQ-ONLY: native atomic/rollback/generation, exact reopen, ML-KEM owner rotation and downgrade denial PASS\n')
+            (folder/'PACKAGED_NODE_TEST_RESULT.txt').write_text('NODE SDK: real encrypted create (synthetic report used only for unit test)\nNODE SDK: offline npm consumer import and embedded-only remote gate passed\nNODE PQ-ONLY: native atomic/rollback/generation, exact reopen, ML-KEM owner rotation and downgrade denial PASS\nNODE SDK real adaptive PQ create, exact row, anchor reopen PASS\n')
             self.inputs.append(pack)
     def tearDown(self): self.tmp.cleanup()
     def test_private_and_public(self):

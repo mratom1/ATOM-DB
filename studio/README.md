@@ -1,5 +1,7 @@
 # ATOM DB Studio (development)
 
+> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+
 Community Studio source version 0.4.1; separate Studio Pro installer releases retain their actual tested versions until new builds pass.
 Flutter owner-management client calling the independent Rust native engine
 through the repository's Dart FFI SDK, with one native session in a worker

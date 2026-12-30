@@ -121,3 +121,9 @@ jobs:
           ATOMDB_BROWSER: ${{ matrix.browser }}
           ATOMDB_ADAPTIVE_PQ: '1'
         run: node pq-test.cjs
+      - uses: actions/upload-artifact@v4
+        if: matrix.browser == 'chromium'
+        with:
+          name: atomdb-browser-pq-candidate-0.4.2-${{ github.sha }}
+          path: sdk/browser/dist/
+          if-no-files-found: error

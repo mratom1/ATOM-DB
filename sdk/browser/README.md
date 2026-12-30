@@ -1,5 +1,7 @@
 # ATOM DB browser OPFS SDK (0.4.1 scoped candidate)
 
+> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+
 Runs the independent Rust engine as an explicitly enabled `wasm32-wasip1`
 module in a dedicated browser Worker. This is not a SQLite/IndexedDB replacement
 engine; database pages are the original ATOM format, directly persisted in OPFS.

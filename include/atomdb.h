@@ -1,6 +1,6 @@
 #ifndef ATOMDB_H
 #define ATOMDB_H
-#define ATOMDB_PRODUCT_VERSION "0.4.1"
+#define ATOMDB_PRODUCT_VERSION "0.4.2"
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus

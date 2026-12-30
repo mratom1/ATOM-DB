@@ -1,6 +1,6 @@
 {
   "name": "@mratom/atomdb",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "description": "ATOM DB independent native embedded developer preview",
   "main": "index.js",

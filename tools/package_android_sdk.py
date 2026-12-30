@@ -44,7 +44,7 @@ def add_licenses(entries):
     for triple, _ in ABIS.values():
         meta = json.loads(subprocess.check_output(
             ["cargo", "+1.90.0", "metadata", "--offline", "--locked",
-             "--no-default-features", "--features", "pq-identity", "--filter-platform", triple, "--format-version", "1"], cwd=ROOT))
+             "--no-default-features", "--features", "pq-identity,experimental-relational-lz4", "--filter-platform", triple, "--format-version", "1"], cwd=ROOT))
         deps.update((p["id"], p) for p in meta["packages"] if p["source"] is not None)
     inventory = []
     for pkg in deps.values():
@@ -108,7 +108,7 @@ def main():
         env["ANDROID_NDK"] = env["ANDROID_NDK_HOME"]
         env["ANDROID_PLATFORM"] = f"android-{min_api}"
         run("cargo", "+1.90.0", "build", "--release", "--locked", "--no-default-features",
-            "--features", "pq-identity", "--lib", "--target", triple, env=env)
+            "--features", "pq-identity,experimental-relational-lz4", "--lib", "--target", triple, env=env)
         libdir = work / abi
         libdir.mkdir()
         core = libdir / "libatomdb.so"
@@ -126,7 +126,7 @@ def main():
                 raise RuntimeError("JNI wrapper does not depend on native engine")
             entries[f"jni/{abi}/{so.name}"] = so
     add_licenses(entries)
-    entries["META-INF/atomdb/BUILD.json"]=json.dumps({"project":"ATOM DB","version":version,"commit":args.commit,"abi":1,"platform":"android","abis":sorted(ABIS),"pq_owner_capability":3,"scope":"embedded native SDK"},indent=2).encode("utf-8")
+    entries["META-INF/atomdb/BUILD.json"]=json.dumps({"project":"ATOM DB","version":version,"commit":args.commit,"abi":1,"platform":"android","abis":sorted(ABIS),"pq_owner_capability":3,"expected_pq_compression_capability":1,"scope":"embedded native SDK"},indent=2).encode("utf-8")
     aar = out / f"atomdb-android-{version}.aar"
     archive(aar, entries)
     # Build a real consuming app solely from the packaged classes.jar and .so files.

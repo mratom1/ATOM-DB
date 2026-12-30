@@ -11,7 +11,7 @@ import java.nio.charset.StandardCharsets;
 
 /** Synchronous native ATOM DB embedded binding. Close explicitly. */
 public final class AtomDatabase implements AutoCloseable {
-    public static final String PRODUCT_VERSION = "0.4.1";
+    public static final String PRODUCT_VERSION = "0.4.2";
     public static final int NULL=0, INTEGER=1, UNSIGNED=2, REAL=3, BOOLEAN=4, TEXT=5, BLOB=6, UUID=7, DECIMAL=8, DATE=9, TIME=10, TIMESTAMP=11, JSON=12;
     public static final int COLUMNS=1, ROW=2, AFFECTED=3, TRANSACTION=4;
     private static final BigInteger U64_MAX=BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);

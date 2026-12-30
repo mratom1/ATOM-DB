@@ -1,5 +1,7 @@
 # ATOM DB .NET SDK (.NET 10)
 
+> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+
 0.4.1 source/package metadata; previously verified 0.4.0 local-feed artifacts remain historical, not renamed.
 Actual Linux managed local and hybrid-TLS strict remote tests. Install the
 version-matched AtomDb.0.4.1.nupkg built from this source and added to a local NuGet feed; matching Linux x64 RID

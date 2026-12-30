@@ -21,7 +21,8 @@ from package_node_sdk import (
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "mratom1/ATOM-DB"
 PROJECT = "@mratom/atomdb"
-VERSION = "0.4.1"
+from product_version import product_version
+VERSION = product_version()
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 SOURCE = re.compile(r"[0-9a-f]{40}\Z")
 PLATFORMS = {"-".join(v) for v in EXPECTED}
@@ -29,6 +30,7 @@ MARKERS = (
     "NODE SDK: real encrypted create",
     "NODE SDK: offline npm consumer import and embedded-only remote gate passed",
     "NODE PQ-ONLY: native atomic/rollback/generation, exact reopen, ML-KEM owner rotation and downgrade denial PASS",
+    "NODE SDK real adaptive PQ create, exact row, anchor reopen PASS",
 )
 
 

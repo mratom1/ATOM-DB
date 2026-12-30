@@ -52,7 +52,7 @@ def verify_tarball(tgz,dest,commit):
     if set(contents)-set(SHARED)-{'package.json','ATOMDB-PACKAGE.json','PACKAGED-MANIFEST.json','CHECKSUMS.sha256'}-native-{f for f in contents if f.startswith('third-party-licenses/')}:
         raise ValueError('unexpected non-native package file')
     qa=tgz.parent/'PACKAGED_NODE_TEST_RESULT.txt'; report=qa.read_text()
-    for marker in ('NODE SDK: real encrypted create','NODE SDK: offline npm consumer import and embedded-only remote gate passed','NODE PQ-ONLY: native atomic/rollback/generation, exact reopen, ML-KEM owner rotation and downgrade denial PASS'):
+    for marker in ('NODE SDK: real encrypted create','NODE SDK: offline npm consumer import and embedded-only remote gate passed','NODE PQ-ONLY: native atomic/rollback/generation, exact reopen, ML-KEM owner rotation and downgrade denial PASS','NODE SDK real adaptive PQ create, exact row, anchor reopen PASS'):
         if marker not in report: raise ValueError(f'missing native consumer verification for {tgz.name}')
     return (os_,cpu),pkg,node,meta,archive_digest
 
@@ -101,10 +101,12 @@ def main():
         checked(*npm,'install','--offline','--ignore-scripts','--no-audit','--no-fund',cwd=consumer,env=env,capture=True)
         shutil.copy2(ROOT/'sdk/node/consumer-test.js',consumer/'consumer-test.js')
         shutil.copy2(ROOT/'sdk/node/pq-native-test.js',consumer/'pq-native-test.js')
+        shutil.copy2(ROOT/'sdk/node/adaptive-pq-smoke.cjs',consumer/'adaptive-pq-smoke.cjs')
         qa=checked('node','consumer-test.js',inventory,proof[2],cwd=consumer,env=env,capture=True)
         pq=checked('node','pq-native-test.js',cwd=consumer,env=env,capture=True)
+        adaptive=checked('node','adaptive-pq-smoke.cjs',cwd=consumer,env=env,capture=True)
         verify_after_install(stage,pack,consumer/'atomdb-local.tgz',inventory,proof)
-        (out/'PACKAGED_NODE_TEST_RESULT.txt').write_text(qa.stdout+qa.stderr+pq.stdout+pq.stderr,encoding='utf-8',newline='\n');print(qa.stdout+pq.stdout,end='')
+        (out/'PACKAGED_NODE_TEST_RESULT.txt').write_text(qa.stdout+qa.stderr+pq.stdout+pq.stderr+adaptive.stdout+adaptive.stderr,encoding='utf-8',newline='\n');print(qa.stdout+pq.stdout,end='')
         dest=out/f'atomdb-embedded-{PRODUCT_VERSION}-universal-{a.commit[:7]}.tgz'
         if dest.exists(): raise FileExistsError(dest)
         shutil.copy2(pack,dest); (out/(dest.name+'.sha256')).write_text(f'{sha(dest)}  {dest.name}\n',encoding='utf-8',newline='\n');print('Verified universal package:',dest)

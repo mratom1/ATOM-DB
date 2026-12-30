@@ -11,7 +11,7 @@ from atomdb import AtomError, Unsigned
 
 assert "ATOMDB_NATIVE_LIBRARY" not in os.environ
 assert "PYTHONPATH" not in os.environ
-assert importlib.metadata.version("atomdb-sdk") == "0.4.1"
+assert importlib.metadata.version("atomdb-sdk") == "0.4.2"
 assert Path(atomdb.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 library = atomdb.locate_library()
 assert library.resolve().is_relative_to(Path(atomdb.__file__).resolve().parent / "atomdb_native")
@@ -72,3 +72,17 @@ with tempfile.TemporaryDirectory() as td, atomdb.PqOwnerKeyPair.generate(library
         copy_anchor=db.fresh_pq_copy(fresh,owner);assert db.capture_rollback_anchor()==before
         with atomdb.Database.open_pq_only(library,fresh,owner,copy_anchor) as copied:assert copied.check()==(1,2)
 print("ACTUAL_INSTALLED_WHEEL_PQ_ONLY_ATOMIC_ROTATION_PASS")
+
+# 0.4.2 release gate: test this installed wheel, not source-tree imports.
+assert atomdb.Database.pq_compression_capability(library)==1
+with atomdb.PqOwnerKeyPair.generate(library) as owner, tempfile.TemporaryDirectory() as td:
+    data=Path(td)/"compressed.atomdb"
+    db=atomdb.Database.create_pq_only(library,data,owner.public_key,page_size=16384,compression=True)
+    value="မြန်မာ installed compression "*1000
+    db.execute("CREATE TABLE t(id UNSIGNED PRIMARY KEY,v TEXT NOT NULL)")
+    db.execute("INSERT INTO t VALUES(?,?)",(Unsigned(1),value));a=db.capture_rollback_anchor();db.close()
+    db=atomdb.Database.open_pq_only(library,data,owner,a);rows=db.query("SELECT v FROM t WHERE id=1")
+    assert len(rows)==1 and rows[0][0]==value
+    db.close()
+    assert data.read_bytes()[:8]==b"ATOMENC3"
+print("ACTUAL_INSTALLED_WHEEL_ADAPTIVE_PQ_COMPRESSION_PASS")

@@ -93,7 +93,7 @@ def main():
             raise RuntimeError(f"Rust native host mismatch: expected {expected}")
     if args.build_native:
         subprocess.run(["cargo", "fetch", "--locked"], cwd=ROOT, env=cargo_env, check=True)
-        subprocess.run(["cargo", "build", "--release", "--locked", "--offline", "--features", "pq-identity", "--lib"],
+        subprocess.run(["cargo", "build", "--release", "--locked", "--offline", "--features", "pq-identity,experimental-relational-lz4", "--lib"],
                        cwd=ROOT, env=cargo_env, check=True)
     system, arch, _, name, _, _ = platform_files()
     native = args.target_dir.resolve() / name
@@ -108,6 +108,9 @@ def main():
     lib.atomdb_pq_owner_capability.restype = ctypes.c_uint32
     if lib.atomdb_pq_owner_capability() != 3:
         raise ValueError("mandatory embedded PQ capability required")
+    lib.atomdb_pq_compression_capability.restype = ctypes.c_uint32
+    if lib.atomdb_pq_compression_capability() != 1:
+        raise ValueError("mandatory adaptive relational PQ capability required for 0.4.2")
     tag = wheel_tag(system, arch, native)
     metadata = tomllib.loads((ROOT/'sdk/python/pyproject.toml').read_text(encoding='utf-8'))['project']
     version=product_version()
@@ -122,7 +125,7 @@ def main():
         "atomdb_native/BUILD.json": json.dumps({
             "commit":args.commit, "version":version, "abi":1, "platform":tag,
             "pre_repair_native_sha256":hashlib.sha256(native.read_bytes()).hexdigest(),
-            "scope":"embedded native preview", "pq_owner_capability":3
+            "scope":"embedded native preview", "pq_owner_capability":3, "pq_compression_capability":1
         }, indent=2).encode("utf-8"),
         f"{dist}/WHEEL": f"Wheel-Version: 1.0\nGenerator: atomdb-wheel-packager 1\nRoot-Is-Purelib: false\nTag: py3-none-{tag}\n".encode(),
     }

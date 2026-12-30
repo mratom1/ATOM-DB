@@ -20,7 +20,7 @@ jobs:
           CARGO_PROFILE_TEST_OPT_LEVEL: "2"
           CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
           CARGO_PROFILE_TEST_OVERFLOW_CHECKS: "true"
-      - run: cargo +1.90.0 build --release --locked --offline --features pq-identity
+      - run: cargo +1.90.0 build --release --locked --offline --features pq-identity,experimental-relational-lz4
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
@@ -34,7 +34,7 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: '1.90.0'
       - name: Upload verified preview SDK archive
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/candidate/pq-compression-0.4.2')
         uses: actions/upload-artifact@v4
         with:
           name: atomdb-embedded-${{ matrix.os }}-${{ github.sha }}

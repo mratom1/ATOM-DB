@@ -53,15 +53,18 @@ def main():
     so_dir=stage/"native"/f"{system}-{arch}"
     for n in (native_name,static_name,cli):copy(target/n,so_dir/n)
     if system=="windows":copy(target/"atomdb.dll.lib",so_dir/"atomdb.dll.lib")
-    for name in ("LICENSE","NOTICE","include/atomdb.h","sdk/c/smoke.c","sdk/python/LICENSE","sdk/python/NOTICE","sdk/python/atomdb.py","sdk/python/test_typed_sdk.py","sdk/python/test_pq_only.py","sdk/python/pyproject.toml","sdk/python/README.md","README.md","DEVELOPER_QUICKSTART.md","DEVELOPER_QUICKSTART_MM.md","SDK_GUIDE.md","SECURITY.md","KNOWN_LIMITATIONS.md","SQL_COMPATIBILITY.md","STORAGE_FORMAT.md","BENCHMARKS.md","MIGRATION_GUIDE.md","tools/migration/README.md","tools/migration/migrate.py","tools/migration/sqlite_to_atomdb.py","tools/migration/sqlite_mapped_import.py","tools/migration/postgres_to_atomdb.py","tools/migration/mysql_to_atomdb.py","tools/migration/mongodb_to_atomdb.py","tools/migration/test_auto_migrate.py","tools/migration/resumable_sqlite.py","tools/migration/resumable_jsonl.py"):
+    for name in ("LICENSE","NOTICE","include/atomdb.h","sdk/c/smoke.c","sdk/python/LICENSE","sdk/python/NOTICE","sdk/python/atomdb.py","sdk/python/test_typed_sdk.py","sdk/python/test_pq_only.py","sdk/python/test_adaptive_pq.py","sdk/python/pyproject.toml","sdk/python/README.md","README.md","DEVELOPER_QUICKSTART.md","DEVELOPER_QUICKSTART_MM.md","SDK_GUIDE.md","SECURITY.md","KNOWN_LIMITATIONS.md","SQL_COMPATIBILITY.md","STORAGE_FORMAT.md","BENCHMARKS.md","MIGRATION_GUIDE.md","tools/migration/README.md","tools/migration/migrate.py","tools/migration/sqlite_to_atomdb.py","tools/migration/sqlite_mapped_import.py","tools/migration/postgres_to_atomdb.py","tools/migration/mysql_to_atomdb.py","tools/migration/mongodb_to_atomdb.py","tools/migration/test_auto_migrate.py","tools/migration/resumable_sqlite.py","tools/migration/resumable_jsonl.py"):
         copy(ROOT/name,stage/name)
     import ctypes
     native=ctypes.CDLL(str(so_dir/native_name))
     native.atomdb_pq_owner_capability.restype=ctypes.c_uint32
     pq=native.atomdb_pq_owner_capability()
     if pq not in (0,3):raise RuntimeError("unrecognized PQ owner capability")
+    native.atomdb_pq_compression_capability.restype=ctypes.c_uint32
+    adaptive=native.atomdb_pq_compression_capability()
+    if pq==3 and adaptive!=1:raise RuntimeError("PQ SDK 0.4.2 requires adaptive compression capability")
     add_licenses(stage,a.cargo,"pq-identity" if pq==3 else None)
-    (stage/"PACKAGE.json").write_text(json.dumps({"project":"ATOM DB","version":version,"license":"Apache-2.0","status":"unreleased native embedded developer preview","commit":a.commit,"os":os_name,"arch":arch,"pq_owner_capability":pq,"native_library":str((so_dir/native_name).relative_to(stage)).replace(os.sep,"/"),"scope":"C ABI, native CLI/static library, Python SDK and optional-source-driver migration scripts; not Studio, other-language binary installers, server or distributed deployment"},indent=2)+"\n",encoding="utf-8")
+    (stage/"PACKAGE.json").write_text(json.dumps({"project":"ATOM DB","version":version,"license":"Apache-2.0","status":"unreleased native embedded developer preview","commit":a.commit,"os":os_name,"arch":arch,"pq_owner_capability":pq,"pq_compression_capability":adaptive,"native_library":str((so_dir/native_name).relative_to(stage)).replace(os.sep,"/"),"scope":"C ABI, native CLI/static library, Python SDK and optional-source-driver migration scripts; not Studio, other-language binary installers, server or distributed deployment"},indent=2)+"\n",encoding="utf-8")
     # The packaged library must be discovered without a source-tree path or
     # ATOMDB_NATIVE_LIBRARY override; use a separate test-only working directory.
     env=os.environ.copy();env.pop("ATOMDB_NATIVE_LIBRARY",None);env.pop("PYTHONPATH",None);env["PYTHONUTF8"]="1"
@@ -72,6 +75,8 @@ def main():
             pq_env=dict(env,ATOMDB_NATIVE_LIBRARY=str(so_dir/native_name))
             pq_test=subprocess.run([sys.executable,str(stage/"sdk/python/test_pq_only.py"),"-v"],cwd=work,env=pq_env,text=True,capture_output=True)
             results.extend([pq_test.stdout,pq_test.stderr]);print(pq_test.stdout+pq_test.stderr,end="");pq_test.check_returncode()
+            adaptive_test=subprocess.run([sys.executable,str(stage/"sdk/python/test_adaptive_pq.py")],cwd=work,env=pq_env,text=True,capture_output=True)
+            results.extend([adaptive_test.stdout,adaptive_test.stderr]);print(adaptive_test.stdout+adaptive_test.stderr,end="");adaptive_test.check_returncode()
         migration_test=subprocess.run([sys.executable,str(stage/"tools/migration/test_auto_migrate.py"),"-v"],cwd=work,env=env,text=True,capture_output=True)
         results.extend([migration_test.stdout,migration_test.stderr]);print(migration_test.stdout+migration_test.stderr,end="");migration_test.check_returncode()
         cli_path=so_dir/cli;fixture=Path(work)/"cli.atomdb"

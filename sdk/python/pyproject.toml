@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "atomdb-sdk"
-version = "0.4.1"
+version = "0.4.2"
 description = "ATOM DB native embedded and verified TLS developer preview"
 requires-python = ">=3.10"
 license = {text = "Apache-2.0"}

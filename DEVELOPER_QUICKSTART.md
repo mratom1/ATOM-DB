@@ -1,5 +1,7 @@
 # ATOM DB Developer SDK 0.4.1 — development preview source
 
+> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+
 Choose embedded for offline mobile/desktop/server-local storage, or remote for an application backend connecting to ATOM DB server. Both use the independent Rust engine and .atomdb files. The [verified 0.4.1 native SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230) includes Windows, Linux and macOS x64/ARM64, Android AAR, and iOS XCFramework. Older integrated Linux bundle examples remain historical 0.4.0. [PyPI 0.4.1](https://pypi.org/project/atomdb-sdk/0.4.1/) and [GitHub universal Node 0.4.1](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.1-licensed-20261230/atomdb-embedded-0.4.1-universal-311103d.tgz) are live and verified; [npm registry 0.4.1](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.1) published, signed provenance and fresh consumer tests passed. No full production certification.
 
 ## Start here — Linux x86-64 developer bundle

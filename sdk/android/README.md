@@ -1,5 +1,7 @@
 # Native Java/Kotlin JNI SDK (engine source 0.4.1, ABI 1)
 
+> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+
 The Java API calls the existing independent Rust native C ABI through a
 thin standard JNI C adapter. No external storage engine, no separate format,
 and no raw JNI modified UTF-8 encoding for data. Source-compatible with

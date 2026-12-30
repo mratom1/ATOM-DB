@@ -2,7 +2,7 @@ name: Apple native SDK validation
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'candidate/pq-compression-0.4.2']
     paths:
       - 'Cargo.toml'
       - 'LICENSE'
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.90.0 --profile minimal
       - run: cargo test --release --locked -- --test-threads=1
-      - run: cargo build --release --locked --features pq-identity
+      - run: cargo build --release --locked --features pq-identity,experimental-relational-lz4
       - name: Package and test native macOS embedded SDK
         run: python3 tools/package_embedded_sdk.py --target-dir target/release --output "$RUNNER_TEMP/macos-sdk" --commit "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
@@ -63,7 +63,7 @@ jobs:
           xcodebuild -version
           xcrun simctl list runtimes
           for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
-            cargo build --lib --release --locked --features pq-identity --target "$target"
+            cargo build --lib --release --locked --features pq-identity,experimental-relational-lz4 --target "$target"
             file "target/$target/release/libatomdb.a"
           done
       - name: Package XCFramework and run packaged SDK in iOS Simulator

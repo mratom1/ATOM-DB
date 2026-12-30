@@ -1,4 +1,6 @@
 # ATOM DB Go SDK 0.4.1 source (historical Linux x64 runtime tested)
+
+> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
 Use module github.com/mratom1/ATOM-DB/sdk/go via local replace with this folder.
 Use the matching native library; from Developer SDK root source use-linux-sdk.sh
 to configure cgo link and runtime loader paths. Go 1.24.2 tested. The example

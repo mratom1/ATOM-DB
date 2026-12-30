@@ -9,7 +9,7 @@ const metadata=JSON.parse(installedBytes);
 const canonical=JSON.parse(canonicalBytes);
 const bundled=JSON.parse(fs.readFileSync(path.join(pkgRoot,'ATOMDB-PACKAGE.json'),'utf8'));
 assert.equal(canonical.name,'@mratom/atomdb');
-assert.equal(canonical.version,'0.4.1');
+assert.equal(canonical.version,'0.4.2');
 assert.equal(bundled.version,canonical.version);
 assert.equal(canonical.license,'Apache-2.0');
 assert.ok(canonical.os.includes(process.platform));

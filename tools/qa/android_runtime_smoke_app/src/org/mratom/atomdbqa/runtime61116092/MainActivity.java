@@ -158,13 +158,15 @@ public final class MainActivity extends Activity {
         }
 
         require(AtomDatabase.pqOwnerCapability()==3,"mandatory PQ owner capability missing");
+        require(AtomDatabase.pqCompressionCapability()==1,"adaptive PQ compression capability missing");
         File pq=new File(fixtureDir,"pq.atomdb");String pqPath=pq.getAbsolutePath();
         try(AtomDatabase.PqOwner owner=AtomDatabase.generatePqOwner();AtomDatabase.PqOwner second=AtomDatabase.generatePqOwner()){
             byte[] anchor,next;
-            try(AtomDatabase db=AtomDatabase.createPqOnly(pqPath,true,owner.publicKey)){
+            try(AtomDatabase db=AtomDatabase.createPqOnlyCompressed(pqPath,owner.publicKey)){
                 sql(db,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,v TEXT)");
                 BigInteger g=db.nativeGeneration();
-                require(db.sqlAtomicBatch("INSERT INTO t VALUES(?,?); INSERT INTO t VALUES(?,?)",new Value[]{Value.unsigned(BigInteger.ONE),Value.text(WORD),Value.unsigned(BigInteger.valueOf(2)),Value.text(UPDATED)},null),"atomic batch");
+                StringBuilder repeated=new StringBuilder();for(int i=0;i<400;i++)repeated.append(WORD);
+                require(db.sqlAtomicBatch("INSERT INTO t VALUES(?,?); INSERT INTO t VALUES(?,?)",new Value[]{Value.unsigned(BigInteger.ONE),Value.text(repeated.toString()),Value.unsigned(BigInteger.valueOf(2)),Value.text(UPDATED)},null),"atomic batch");
                 require(db.nativeGeneration().equals(g.add(BigInteger.ONE)),"atomic generation");
                 boolean failed=false;
                 try{db.sqlAtomicBatch("INSERT INTO t VALUES(?,?); INSERT INTO t VALUES(?,?)",new Value[]{Value.unsigned(BigInteger.valueOf(3)),Value.text(WORD),Value.unsigned(BigInteger.ONE),Value.text(UPDATED)},null);}catch(AtomDatabase.AtomDbException e){failed=true;}
@@ -173,6 +175,10 @@ public final class MainActivity extends Activity {
             }
             rejectCredentials(pq,PASSWORD,KEY);
             try(AtomDatabase db=AtomDatabase.openPqOnly(pqPath,true,owner,anchor)){
+                StringBuilder exact=new StringBuilder();for(int i=0;i<400;i++)exact.append(WORD);
+                final String expectedCompressed=exact.toString();final int[] compressedRows={0};
+                require(db.sql("SELECT v FROM t WHERE id=1",null,event->{if(event.kind==AtomDatabase.ROW){require(event.values.length==1&&expectedCompressed.equals(event.values[0].asText()),"compressed Unicode row exact");compressedRows[0]++;}return true;}),"adaptive read cancelled");
+                require(compressedRows[0]==1,"adaptive compressed row count");
                 require(db.rotatePqOwner(second.publicKey).equals(BigInteger.ONE),"PQ owner generation");next=db.captureRollbackAnchor();
             }
             boolean oldDenied=false;
@@ -192,6 +198,6 @@ public final class MainActivity extends Activity {
         return "abi=" + Build.SUPPORTED_ABIS[0] + " api=" + Build.VERSION.SDK_INT +
                 " native_abi=" + caps[0] + " remote_cap=" + caps[1] + " managed_cap_observed=" + caps[2] +
                 " encrypted_relational_CRUD/reopen/wrong_password/wrong_key/u64_max/Myanmar/blob/savepoint=exact" +
-                " encrypted_raw_CRUD/reopen/u64_max=exact; PQ-only/atomic/owner-rotation=exact; Android managed runtime not exercised";
+                " encrypted_raw_CRUD/reopen/u64_max=exact; PQ-only/atomic/owner-rotation/adaptive-compression=exact; Android managed runtime not exercised";
     }
 }

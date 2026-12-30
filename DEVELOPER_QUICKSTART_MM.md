@@ -1,5 +1,7 @@
 # ATOM DB Developer SDK အသုံးပြုနည်း (0.4.1 source preview)
 
+> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+
 ယခု source version 0.4.1 ဖြစ်ပြီး ယခင် 0.4.0 download / local bundle နမူနာများကို အမှန်အတိုင်း ထိန်းထားသည်။ [0.4.1 package များ](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230) OS/CPU ၈ မျိုး CI နှင့် checksum စစ်ပြီး ထုတ်ထားသည်။
 
 Developer တစ်ယောက်က ကိုယ်ရေးနေတဲ့ app / backend မှာ SQL ကို တိုက်ရိုက်ရေးပြီး ATOM DB ခေါ်သုံးနိုင်ပါတယ်။ SQLite ပေါ်မှာ ထပ်တင်ထားတာ မဟုတ်ပါဘူး။

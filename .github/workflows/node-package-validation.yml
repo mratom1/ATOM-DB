@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main]
+    branches: [main, 'candidate/pq-compression-0.4.2']
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -89,7 +89,7 @@ jobs:
           rustup toolchain install 1.90.0-${{ matrix.target }} --profile minimal
           rustc -vV
       - name: Build native Rust embedded SDK (no server features)
-        run: cargo build --lib --release --locked --features pq-identity
+        run: cargo build --lib --release --locked --features pq-identity,experimental-relational-lz4
       - name: Build Node API addon and test offline consumer installation
         run: python tools/package_node_sdk.py --target-dir target/release --output node-artifacts --commit ${{ github.sha }}
       - uses: actions/upload-artifact@v4
@@ -120,7 +120,7 @@ jobs:
           path: verified-native-artifacts
       - name: Validate all six packages and install assembled tarball offline
         env:
-          PREPARE_PUBLIC_METADATA: ${{ github.event_name == 'push' || inputs.publishable }}
+          PREPARE_PUBLIC_METADATA: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.publishable }}
         run: |
           args=()
           if [[ "$PREPARE_PUBLIC_METADATA" == true ]]; then args+=(--publishable); fi

@@ -31,7 +31,8 @@ def verify_wheel(wheel,entry,source,version='0.4.0'):
         m=BytesParser().parsebytes(z.read(dist+'METADATA')); b=json.loads(z.read('atomdb_native/BUILD.json'))
         need(m['Name']=='atomdb-sdk' and m['Version']==version and m['License-Expression']=='Apache-2.0','wheel metadata mismatch')
         need(b['commit']==source and b['abi']==1 and b.get('version')==version and b['scope']=='embedded native preview','native build identity mismatch')
-        if version=='0.4.1':need(b.get('pq_owner_capability')==3,'current mandatory PQ capability evidence missing')
+        if version in {'0.4.1','0.4.2'}:need(b.get('pq_owner_capability')==3,'current mandatory PQ capability evidence missing')
+        if version=='0.4.2':need(b.get('pq_compression_capability')==1,'adaptive PQ capability evidence missing')
         need(f'Tag: py3-none-{entry["platform"]}' in z.read(dist+'WHEEL').decode().splitlines(),'wheel platform tag mismatch')
         need(same_text(z.read(dist+'licenses/LICENSE'),(ROOT/'LICENSE').read_bytes()) and same_text(z.read(dist+'licenses/NOTICE'),(ROOT/'NOTICE').read_bytes()),'project license/notice mismatch')
         need(any(n.endswith('DEPENDENCY-LICENSES.txt') for n in names),'dependency inventory missing')
@@ -45,7 +46,7 @@ def verify_wheel(wheel,entry,source,version='0.4.0'):
 def artifact(manifest,entry,d,local):
     if local:
         local_zip=local/f'atomdb-wheel-{entry["artifact_id"]}.zip'
-        if manifest['version']=='0.4.1':need(sha(local_zip.read_bytes())==entry['outer_sha256'],'local raw artifact hash mismatch')
+        if manifest['version'] in {'0.4.1','0.4.2'}:need(sha(local_zip.read_bytes())==entry['outer_sha256'],'local raw artifact hash mismatch')
         with zipfile.ZipFile(local_zip) as z:
             need(z.testzip() is None and all(name_ok(n) for n in z.namelist()),'unsafe local artifact')
             z.extractall(d)
@@ -58,17 +59,18 @@ def artifact(manifest,entry,d,local):
         art=api(f'actions/runs/{manifest["run"]}/artifacts?per_page=100')['artifacts']
         items=[x for x in art if x['name']==entry['artifact'] and x['id']==entry['artifact_id'] and not x['expired']]
         need(len(items)==1,'CI artifact missing')
-        if manifest['version']=='0.4.1':
+        if manifest['version'] in {'0.4.1','0.4.2'}:
             need(re.fullmatch('[0-9a-f]{64}',entry.get('outer_sha256','')) and items[0].get('digest')=='sha256:'+entry['outer_sha256'],'raw wheel CI artifact digest mismatch')
             fetch_artifact_zip(REPO,entry['artifact_id'],entry['outer_sha256'],d)
         else:
             gh('run','download',manifest['run'],'--repo',REPO,'--name',entry['artifact'],'--dir',d)
     runtime=(d/'runtime.txt').read_text()
     need(runtime.startswith('ACTUAL_INSTALLED_WHEEL_ENCRYPTED_CRUD_PASS '),'real installed-wheel runtime marker absent')
-    if manifest['version']=='0.4.1':need('ACTUAL_INSTALLED_WHEEL_PQ_ONLY_ATOMIC_ROTATION_PASS' in runtime,'current installed-wheel PQ runtime marker absent')
+    if manifest['version'] in {'0.4.1','0.4.2'}:need('ACTUAL_INSTALLED_WHEEL_PQ_ONLY_ATOMIC_ROTATION_PASS' in runtime,'current installed-wheel PQ runtime marker absent')
+    if manifest['version']=='0.4.2':need('ACTUAL_INSTALLED_WHEEL_ADAPTIVE_PQ_COMPRESSION_PASS' in runtime,'adaptive PQ wheel runtime marker absent')
     need({x.name for x in d.iterdir()}=={'runtime.txt',entry['filename']},'unexpected artifact members')
 def prepare(manifest,output,local=None):
-    need(manifest['name']=='atomdb-sdk' and manifest['version'] in {'0.4.0','0.4.1'} and re.fullmatch('[a-f0-9]{40}',manifest['source']),'unexpected release identity')
+    need(manifest['name']=='atomdb-sdk' and manifest['version'] in {'0.4.0','0.4.1','0.4.2'} and re.fullmatch('[a-f0-9]{40}',manifest['source']),'unexpected release identity')
     need(len(manifest['wheels'])==6 and {e['platform'] for e in manifest['wheels']}==TARGETS,'all six wheel platforms required')
     output.mkdir(parents=True,exist_ok=False)
     dist=output/'dist';dist.mkdir()

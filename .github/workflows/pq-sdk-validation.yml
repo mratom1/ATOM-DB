@@ -31,7 +31,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: rustup toolchain install 1.90.0 --profile minimal
-      - run: cargo +1.90.0 build --release --locked --features pq-identity --lib
+      - run: cargo +1.90.0 build --release --locked --features pq-identity,experimental-relational-lz4 --lib
       - name: Verify product version metadata across SDK sources
         run: python3 tools/qa/check_product_versions.py
       - name: Exercise Go SDK and native atomic batch
