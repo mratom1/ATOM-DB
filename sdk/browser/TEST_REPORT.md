@@ -105,3 +105,21 @@ helper ignored); wide 41-column and reordered/repeated projection exact.
 Actual browser typed query and native packed query match all 13 value tags;
 DML through packed API denied. Synthetic malformed packets rejected.
 PQ owner/rotation and offline reopen tests run with same native browser module.
+
+#### Batch-size follow-up (same 4 KiB database, one million rows)
+
+Alternated nine entire reads in one reopened PQ-only database. Each group has
+three actual exact reads, all 10M field values independently compared.
+
+| Rows per packed query | Read + transfer median | Decode and exact verification included |
+|---:|---:|---:|
+| 2,000 | 3.7243s | 7.8467s |
+| 20,000 | 2.8613s | 7.1882s |
+| 50,000 | 2.7480s | 6.8082s |
+
+The 50k batch fits for this workload; other rows may exceed the 8 MiB cap.
+Use smaller batches for wider records, not an unbounded result allocation.
+No data loss, no security reduction, same 128116696 bytes before mutations.
+Subsecond full read remains unmet.
+
+`ATOMDB_ROWS=1000000 ATOMDB_BULK=1 ATOMDB_PQ=1 ATOMDB_READ_RUNS=packed:2000,packed:20000,packed:50000,packed:2000,packed:20000,packed:50000,packed:2000,packed:20000,packed:50000 node sdk/browser/read-compare.cjs`.
