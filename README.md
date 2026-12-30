@@ -14,9 +14,9 @@ Independent, Rust-native database engine for embedded applications and experimen
 
 ## Browser OPFS candidate / Browser offline စမ်းသပ်ချက်
 
-The separate [browser SDK](sdk/browser/README.md) executes the native Rust WASI module in a Web Worker with direct OPFS storage, secure RNG, exclusive locking, encrypted CRUD, native integrity and offline browser restart. The persistent reactor uses the existing C ABI for typed parameters, atomic SQL batches and bounded streaming sorted import. [Actual test report](sdk/browser/TEST_REPORT.md). The candidate is distinct from the released native SDK assets; PQ-only browser format, browser journal/PITR, API parity and Firefox/Safari runtime validation remain open.
+The separate [browser SDK](sdk/browser/README.md) executes the native Rust WASI module in a Web Worker with direct OPFS storage, secure RNG, exclusive locking, encrypted CRUD, native integrity and offline browser restart. The persistent reactor uses the existing C ABI for typed parameters, atomic SQL batches and bounded streaming sorted import. [Actual test report](sdk/browser/TEST_REPORT.md). The candidate is distinct from the released native SDK assets; The optional WASI PQ reactor uses the original ML-KEM-768/ATOMENC3 implementation with actual Chromium and native SDK interoperability tests. Browser journal/PITR, external-anchor custody, API parity and broader Firefox/PQ/macOS WebKit verification remain separate gates.
 
-မြန်မာ။ Chromium browser ထဲတွင် မူရင်း ATOM DB engine ကို WASM ဖြင့် run လုပ်ပြီး OPFS မှာ encryption ပါသော database ကို local/offline သိမ်းဆည်းဖတ်ရေး စမ်းသပ်အောင်မြင်ထားသည်။ Browser အားလုံးနှင့် PQ-only၊ WAL/PITR မပြီးသေးပါ။
+မြန်မာ။ Chromium browser ထဲတွင် မူရင်း ATOM DB engine ကို WASM ဖြင့် run လုပ်ပြီး OPFS မှာ encryption ပါသော database ကို local/offline သိမ်းဆည်းဖတ်ရေး စမ်းသပ်အောင်မြင်ထားသည်။ PQ-only ATOMENC3 ကို Chromium တွင် အစစ်အမှန်စမ်းအောင်ပြီး browser အားလုံးနှင့် WAL/PITR၊ external-anchor custody ကို ဆက်စစ်ရမည်။
 
 ## Official website & downloads / တရားဝင် Website နှင့် Download
 

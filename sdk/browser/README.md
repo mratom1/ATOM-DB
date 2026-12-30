@@ -76,10 +76,9 @@ data deletes the OPFS database. No recovery promise for browser eviction.
   byte buffers and guest memory at normal completion; JavaScript strings, browser
   process memory and abnormal termination cannot promise guaranteed erasure.
 - Explicit command whitelist and flat filesystem mount; existing WAL/PITR/shard
-  sidecars fail closed. No browser authenticated journal/PITR, PQ-only ATOMENC3, owner-key rotation,
-  external anti-rollback anchors, trusted server mode,
+  sidecars fail closed. No browser authenticated journal/PITR, automatic externally durable anchor custody, live fresh-DEK re-encryption or trusted server mode,
   multi-tab parallel writers, or physical Safari/Firefox certification claimed.
-  Never use the browser SDK for protected PQ-only data by downgrading its format.
+  Never downgrade a PQ-only database; use the separately built native PQ reactor and explicit owner key/anchor API.
 - By default omitted password means ordinary **unencrypted** native DB; pass a
   nonempty password to create/open encrypted and preserve the same mode. Wrong
   password/unencrypted open rejects an encrypted DB. Same-origin malicious scripts
@@ -98,7 +97,58 @@ IndexedDB အဖြစ် ပြောင်းမသုံးပါ။ ပထ�
 Password ထည့်သုံးပါက မူလ ATOMENC1 encryption ကို အသုံးပြုပြီး password မှားလျှင်
 ဖတ်ခြင်းငြင်းပယ်သည်။ Tab နှစ်ခုတစ်ပြိုင်နက်ရေးခြင်းကို Web Lock နှင့် OPFS lock ဖြင့်
 ထိန်းထားသည်။ Browser site data ရှင်းလျှင် DB ပါပျက်နိုင်၍ backup သီးသန့်ထားပါ။
-PQ-only key format၊ WAL/PITR နှင့် browser အားလုံးအတွက်
+WAL/PITR၊ external anchor custody နှင့် browser အားလုံးအတွက်
 runtime အတည်ပြုချက်သည် ဤ candidate တွင် မပြီးသေးပါ။
 
 Persistent session မှာ SQL parameter binding၊ atomic transaction batches နှင့် JSONL Blob bulk import ပါရှိသည်။ Session တစ်ခုကို ဆက်ဖွင့်သုံးခြင်းဖြင့် password KDF ကို query တိုင်း ပြန်မလုပ်ရပါ။
+
+
+## Optional native PQ-only browser module (ATOMENC3)
+
+The code uses exactly the existing AWS-LC Rust dependency and ATOMENC3 owner
+key format, not a browser-only cryptographic implementation. To build it:
+
+```sh
+# Official WASI SDK 35.0 for Linux x86_64
+curl -fLsS https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz -o wasi-sdk.tgz
+echo '92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72  wasi-sdk.tgz' | sha256sum -c -
+mkdir wasi-sdk && tar xzf wasi-sdk.tgz -C wasi-sdk --strip-components=1
+WASI_SDK_PATH="$PWD/wasi-sdk" RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build-pq.sh
+```
+
+Run the ordinary `build.sh` first. The separate `atomdb-pq-reactor.wasm`
+exports the C-library reactor `_initialize`; WASI invokes it once.
+No PQ request falls back to password or plaintext when that module is unavailable.
+
+```js
+const keygen = new AtomDbSession();
+const owner = await keygen.generateOwnerKeypair(); // 1184-byte public, 2400-byte private
+keygen.terminate();
+// Save private bytes to independently protected owner storage before creating.
+const db = new AtomDbSession();
+await db.open({name:'secureMovies',create:true,pq:{publicKey:owner.publicKey}});
+await db.query('CREATE TABLE movies (id INTEGER PRIMARY KEY, title TEXT NOT NULL)');
+await db.query('INSERT INTO movies VALUES (?,?)',[1,'မြန်မာ']);
+const anchor = await db.captureAnchor();  // 112 bytes; retain outside rollbackable DB storage
+await db.close();
+const reader = new AtomDbSession();
+await reader.open({name:'secureMovies',pq:{...owner,anchor}});
+console.log(await reader.query('SELECT * FROM movies'));
+await reader.close();
+owner.privateKey.fill(0);
+```
+
+**Anchor semantics:** after each committed mutation and owner rewrap, obtain
+and independently persist the fresh anchor before relying on later reopen.
+The native exact anchor hashes the whole committed encrypted prefix. A stale
+or tampered anchor rejects open. The caller must own crash-consistent external
+anchor custody; a crash between DB commit and saving the external anchor can
+require explicit native recovery. Storing both DB and anchor in the same
+rollbackable origin storage does not prove anti-rollback protection.
+`rotateOwner(newPublicKey)` rewraps the DEK; it does not replace the DEK itself.
+No FIPS certification or independently audited browser custody is claimed.
+
+မြန်မာ။ Browser မှာလည်း မူရင်း ML-KEM-768/ATOMENC3 အစစ်ကို သုံးနိုင်ပြီး password
+mode သို့ အလိုအလျောက်ပြောင်းခြင်း မရှိပါ။ Owner private key ကို DB နှင့် သီးခြား
+လုံခြုံစွာ ထိန်းသိမ်းပါ။ Commit ပြီးတိုင်း anchor အသစ်ကို သီးခြားယုံကြည်ရသော
+နေရာတွင် သိမ်းပါ။ Anchor အဟောင်း၊ key မှားခြင်း၊ password downgrade ကို ငြင်းပယ်သည်။

@@ -4,6 +4,9 @@ export class AtomDbSession {
   constructor(){this.#worker.onmessage=({data})=>{const p=this.#pending;if(!p||p.id!==data.id)return;this.#pending=null;if(data.error)p.reject(Error(data.error));else p.resolve(data.result);};this.#worker.onerror=e=>{const p=this.#pending;this.terminate();p?.reject(Error(e.message||'native worker failed'));};}
   #call(op,data={}){if(this.#dead)return Promise.reject(Error('session terminated'));if(this.#pending)return Promise.reject(Error('one operation at a time'));return new Promise((resolve,reject)=>{const id=++this.#id;this.#pending={id,resolve,reject};try{this.#worker.postMessage({id,op,...data});}catch(e){this.#pending=null;reject(e);}});}
   open(options){return this.#call('open',options);}
+  generateOwnerKeypair(){return this.#call('keygen');}
+  captureAnchor(){return this.#call('anchor');}
+  rotateOwner(publicKey){return this.#call('rotateOwner',{publicKey});}
   query(sql,params=[]){return this.#call('query',{sql,params,atomic:false});}
   atomic(sql,params=[]){return this.#call('query',{sql,params,atomic:true});}
   check(){return this.#call('check');}

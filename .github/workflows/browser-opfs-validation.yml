@@ -9,12 +9,18 @@ permissions:
   contents: read
 jobs:
   runtime:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, firefox, webkit]
+        include:
+          - browser: chromium
+            os: ubuntu-24.04
+          - browser: firefox
+            os: ubuntu-24.04
+          - browser: webkit
+            os: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,7 +32,8 @@ jobs:
       - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-wasip1
       - run: RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build.sh
       - working-directory: sdk/browser
-        run: npx playwright install --with-deps ${{ matrix.browser }}
+        run: |
+          if [ "${{ runner.os }}" = Linux ]; then npx playwright install --with-deps ${{ matrix.browser }}; else npx playwright install ${{ matrix.browser }}; fi
       - working-directory: sdk/browser
         env:
           ATOMDB_BROWSER: ${{ matrix.browser }}
@@ -45,5 +52,41 @@ jobs:
         if: matrix.browser == 'chromium'
         with:
           name: atomdb-browser-opfs-${{ github.sha }}
+          path: sdk/browser/dist/
+          if-no-files-found: error
+
+  pq-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-wasip1
+      - name: Obtain pinned official WASI SDK 35.0
+        run: |
+          curl -fLsS --retry 2 https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz -o wasi-sdk.tgz
+          echo '92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72  wasi-sdk.tgz' | sha256sum -c -
+          mkdir wasi-sdk && tar xzf wasi-sdk.tgz -C wasi-sdk --strip-components=1
+      - run: RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build.sh
+      - run: WASI_SDK_PATH="$PWD/wasi-sdk" RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build-pq.sh
+      - working-directory: sdk/browser
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      - working-directory: sdk/browser
+        env:
+          ATOMDB_BROWSER: ${{ matrix.browser }}
+        run: node pq-test.cjs
+      - uses: actions/upload-artifact@v4
+        if: matrix.browser == 'chromium'
+        with:
+          name: atomdb-browser-pq-${{ github.sha }}
           path: sdk/browser/dist/
           if-no-files-found: error
