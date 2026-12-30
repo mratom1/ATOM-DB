@@ -5,6 +5,9 @@ on:
     paths: ['.github/workflows/apple-26-candidate-fallback.yml']
 permissions:
   contents: read
+concurrency:
+  group: atomdb-042-apple-fallback
+  cancel-in-progress: true
 jobs:
   apple-arm64:
     runs-on: macos-26
