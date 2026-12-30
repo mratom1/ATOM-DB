@@ -165,7 +165,8 @@ def prepare(manifest, approval, output):
         native_hashes = {}
         for e in m["native"]:
             pack = download(m, e, work / e["platform"])
-            checked_platform, _, _, _, digest = verify_tarball(pack, work / (e["platform"]+"-extracted"), m["source"])
+            checked_platform, _, _, _, _ = verify_tarball(pack, work / (e["platform"]+"-extracted"), m["source"])
+            digest = sha(pack)
             need("-".join(checked_platform) == e["platform"] and digest == e["sha256"], "Native package target mismatch")
             native_hashes[e["platform"]] = digest
         pack = download(m, m["universal"], work / "universal")
