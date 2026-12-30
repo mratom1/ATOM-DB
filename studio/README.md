@@ -1,4 +1,6 @@
 # ATOM DB Studio (development)
+
+Community Studio source version 0.4.1; separate Studio Pro installer releases retain their actual tested versions until new builds pass.
 Flutter owner-management client calling the independent Rust native engine
 through the repository's Dart FFI SDK, with one native session in a worker
 isolate so database operations do not block the Flutter UI.

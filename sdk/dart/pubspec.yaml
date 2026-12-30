@@ -1,6 +1,6 @@
 name: atomdb
 description: Native ATOM DB embedded database FFI binding (ABI v1).
-version: 0.4.0
+version: 0.4.1
 publish_to: none
 environment:
   sdk: '>=3.7.0 <4.0.0'

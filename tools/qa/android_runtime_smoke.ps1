@@ -127,7 +127,7 @@ Run $jar @('cf',$classesJar,'-C',$classes,'.') 'class archive'
 $dex=Join-Path $Work 'dex'
 Run $d8 @('--min-api',"$MinApi",'--lib',$androidJar,'--output',$dex,$classesJar) 'D8 dex'
 $base=Join-Path $Work 'unsigned.apk'
-Run $aapt @('link','-o',$base,'--manifest',$manifest,'-I',$androidJar,'--min-sdk-version',"$MinApi",'--target-sdk-version',"$CompileApi",'--version-code','1','--version-name','0.4.0-qa') 'AAPT2 manifest link'
+Run $aapt @('link','-o',$base,'--manifest',$manifest,'-I',$androidJar,'--min-sdk-version',"$MinApi",'--target-sdk-version',"$CompileApi",'--version-code','1','--version-name','0.4.1-qa') 'AAPT2 manifest link'
 $zipScript=@'
 import pathlib,sys,zipfile
 root=pathlib.Path(sys.argv[1]); apk=root/"unsigned.apk"

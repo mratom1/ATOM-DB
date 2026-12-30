@@ -27,6 +27,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify product version metadata across SDK sources
+        run: python tools/qa/check_product_versions.py
       - name: Build and verify standalone embedded SDK preview
         run: python tools/package_embedded_sdk.py --target-dir target/release --output embedded-artifacts --commit ${{ github.sha }}
         env:

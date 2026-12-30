@@ -6,6 +6,7 @@ published, downloaded again and verified byte-for-byte. Never deletes tags.
 from __future__ import annotations
 import argparse, hashlib, json, os, re, shutil, subprocess, tarfile, tempfile, zipfile
 from pathlib import Path, PurePosixPath
+from verified_ci_artifact import fetch_artifact_zip
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "mratom1/ATOM-DB"
@@ -59,7 +60,7 @@ def verify_checksum_text(text, read, actual):
     need(set(found) == set(actual), "checksum inventory does not exactly cover package")
     return found
 
-def validate_native_archive(p, platform, source, license_bytes, notice_bytes):
+def validate_native_archive(p, platform, source, license_bytes, notice_bytes, version="0.4.0"):
     if p.suffix == ".zip":
         f = zipfile.ZipFile(p)
         names = [i.filename for i in f.infolist() if not i.is_dir()]
@@ -80,7 +81,10 @@ def validate_native_archive(p, platform, source, license_bytes, notice_bytes):
         rel = {n[len(root)+1:] for n in names}
         def r(n): return read(root+"/"+n)
         meta = json.loads(r("PACKAGE.json"))
-        need(meta.get("commit")==source and meta.get("license")=="Apache-2.0", "SDK source/license mismatch")
+        need(meta.get("commit")==source and meta.get("license")=="Apache-2.0" and meta.get("version")==version, "SDK source/version/license mismatch")
+        if version=="0.4.1":
+            expected_root=(f"atomdb-{version}-preview-ios-xcframework-{source[:7]}" if platform=="ios" else f"atomdb-{version}-preview-embedded-{platform}-{source[:7]}")
+            need(root==expected_root and p.name.startswith(expected_root+".") and meta.get("pq_owner_capability")==3,"SDK product filename/PQ capability mismatch")
         need(same_notice(r("LICENSE"),license_bytes) and same_notice(r("NOTICE"),notice_bytes), "project notices mismatch")
         need("third-party-licenses/DEPENDENCY-LICENSES.txt" in rel, "missing dependency notices")
         verify_checksum_text(r("CHECKSUMS.sha256").decode(), r, rel-{"CHECKSUMS.sha256"})
@@ -92,9 +96,10 @@ def validate_native_archive(p, platform, source, license_bytes, notice_bytes):
             os_name,arch=platform.split("-")
             need(meta.get("os")==os_name and meta.get("arch")==arch,"native package target mismatch")
             need(bool(r("PACKAGED_TEST_RESULT.txt").strip()),"missing packaged native test result")
+            if version=="0.4.1":need(f"ATOM DB {version}".encode() in r("PACKAGED_TEST_RESULT.txt"),"missing compiled CLI version proof")
     return sha256(p),len(rel)
 
-def check_android(p, runtime, run_id, license_bytes, notice_bytes):
+def check_android(p, runtime, run_id, license_bytes, notice_bytes, version="0.4.0", source=None):
     text = runtime.read_text()
     need(re.search(r"PASS run=ci_"+str(run_id)+r"_\d+ abi=x86_64 api=36\b",text), "Android runtime PASS not tied to this run")
     need("encrypted_relational_CRUD/reopen/wrong_password/wrong_key/u64_max/Myanmar/blob/savepoint=exact" in text,"Android encrypted relational test missing")
@@ -103,6 +108,9 @@ def check_android(p, runtime, run_id, license_bytes, notice_bytes):
         for n in z.namelist():safe_name(n)
         need(z.read("META-INF/atomdb/LICENSE")==license_bytes and z.read("META-INF/atomdb/NOTICE")==notice_bytes,"AAR Apache notices absent")
         need(z.read("META-INF/atomdb/DEPENDENCY-LICENSES.txt").strip(),"AAR dependency inventory absent")
+        if version=="0.4.1":
+            build=json.loads(z.read("META-INF/atomdb/BUILD.json"))
+            need(p.name==f"atomdb-android-{version}.aar" and build.get("version")==version and build.get("commit")==source and build.get("abi")==1 and build.get("platform")=="android" and build.get("pq_owner_capability")==3 and set(build.get("abis",[]))=={"arm64-v8a","x86_64"},"Android package source/version/ABI mismatch")
         for abi,machine in (("arm64-v8a",183),("x86_64",62)):
             for lib in ("libatomdb.so","libatomdb_jni.so"):
                 data=z.read(f"jni/{abi}/{lib}")
@@ -123,7 +131,11 @@ def run_artifact(item, destination):
     a=[x for x in artifacts if x["name"]==item["artifact"] and not x["expired"]]
     need(len(a)==1 and a[0]["id"]==item["artifact_id"],"artifact identity mismatch")
     destination.mkdir()
-    gh("run","download",run_id,"--repo",REPO,"--name",item["artifact"],"--dir",destination)
+    if "outer_sha256" in item:
+        need(bool(DIGEST.fullmatch(item["outer_sha256"])) and a[0].get("digest")=="sha256:"+item["outer_sha256"],"raw CI artifact ZIP digest mismatch")
+        fetch_artifact_zip(REPO,item["artifact_id"],item["outer_sha256"],destination)
+    else:
+        gh("run","download",run_id,"--repo",REPO,"--name",item["artifact"],"--dir",destination)
     return a[0]["id"]
 
 def release_list():
@@ -132,13 +144,18 @@ def release_list():
 def publish(manifest, temp):
     need(os.environ.get("GITHUB_REPOSITORY")==REPO and os.environ.get("GITHUB_REF")=="refs/heads/main","publish restricted to approved main repo")
     target=manifest["target"];tag=manifest["tag"]
-    need(bool(SHA.fullmatch(target)) and tag in {"sdk-0.4.0-licensed-20261227", "sdk-0.4.0-cache-hotfix-20261229", "sdk-0.4.0-cache-hotfix-20261229-seven-platforms"},"unexpected approved release identity")
+    need(bool(SHA.fullmatch(target)) and tag in {"sdk-0.4.0-licensed-20261227", "sdk-0.4.0-cache-hotfix-20261229", "sdk-0.4.0-cache-hotfix-20261229-seven-platforms","sdk-0.4.1-licensed-20261230"},"unexpected approved release identity")
     partial=tag=="sdk-0.4.0-cache-hotfix-20261229-seven-platforms"
     hotfix=partial or tag=="sdk-0.4.0-cache-hotfix-20261229"
-    retire={} if hotfix else RETIRE
+    unified=tag=="sdk-0.4.1-licensed-20261230"
+    version=manifest.get("version","0.4.0")
+    need(version==("0.4.1" if unified else "0.4.0"),"manifest product version mismatch")
+    retire={} if hotfix or unified else RETIRE
     if hotfix:
         need(target=="995d2e1ef914b641730f87b899a8dfb44fe43bc1","unexpected hotfix target")
         need(all(it["source"]==target and (it["platform"]!="android" or it["runtime"]["source"]==target) for it in manifest["packages"]),"hotfix artifacts must use exact target")
+    if unified:
+        need(all(it["source"]==target and "outer_sha256" in it and (it["platform"]!="android" or (it["runtime"]["source"]==target and "outer_sha256" in it["runtime"])) for it in manifest["packages"]),"all 0.4.1 artifacts must carry exact release source and outer ZIP pins")
     required=PLATFORMS-{"macos-arm64"} if partial else PLATFORMS
     need(set(x["platform"] for x in manifest["packages"])==required and len(manifest["packages"])==len(required),"exact approved target packages required")
     need({int(x["id"]):x["tag"] for x in manifest["retire"]}==retire,"unexpected retirement manifest")
@@ -159,11 +176,12 @@ def publish(manifest, temp):
         artifact_id=run_artifact(it,d)
         if platform=="android":
             sums=(d/"SHA256SUMS").read_text()
-            verify_checksum_text(sums,lambda n:(d/n).read_bytes(),{"atomdb-android.aar","atomdb-android-smoke-qa.apk"})
+            aar_name=f"atomdb-android-{version}.aar" if unified else "atomdb-android.aar"
+            verify_checksum_text(sums,lambda n:(d/n).read_bytes(),{aar_name,"atomdb-android-smoke-qa.apk"})
             log_dir=temp/"android-runtime"
             run_artifact(it["runtime"],log_dir)
-            binary=d/"atomdb-android.aar"
-            digest=check_android(binary,log_dir/"runtime.log",it["run"],license_bytes,notice_bytes)
+            binary=d/aar_name
+            digest=check_android(binary,log_dir/"runtime.log",it["run"],license_bytes,notice_bytes,version,it["source"])
             # QA APK is disposable x86_64 and intentionally not a release product.
             shutil.copy2(log_dir/"runtime.log",staging/"android-runtime.log")
             files=1
@@ -173,13 +191,15 @@ def publish(manifest, temp):
             binary=archives[0]
             expected=(d/(binary.name+".sha256")).read_text().split()
             need(expected==[sha256(binary),binary.name],"outer archive hash mismatch")
-            digest,files=validate_native_archive(binary,platform,it["source"],license_bytes,notice_bytes)
+            digest,files=validate_native_archive(binary,platform,it["source"],license_bytes,notice_bytes,version)
         need(bool(DIGEST.fullmatch(it["sha256"])) and digest==it["sha256"],"independent pinned package digest mismatch")
         need(not (staging/binary.name).exists(),"asset name collision")
         shutil.copy2(binary,staging/binary.name)
         inventory.append({"platform":platform,"filename":binary.name,"bytes":binary.stat().st_size,"sha256":digest,"source":it["source"],"run":it["run"],"artifact":artifact_id,"verified_files":files})
     (staging/"LICENSE").write_bytes(license_bytes);(staging/"NOTICE").write_bytes(notice_bytes)
-    (staging/"RELEASE-MANIFEST.json").write_text(json.dumps({"tag":tag,"target":target,"license":"Apache-2.0","packages":inventory,"missing_platforms":sorted(PLATFORMS-required)},indent=2)+"\n")
+    release_manifest={"tag":tag,"target":target,"license":"Apache-2.0","packages":inventory,"missing_platforms":sorted(PLATFORMS-required)}
+    if unified:release_manifest["version"]=version
+    (staging/"RELEASE-MANIFEST.json").write_text(json.dumps(release_manifest,indent=2)+"\n")
     (staging/"SHA256SUMS").write_text("".join(f"{sha256(p)}  {p.name}\n" for p in sorted(staging.iterdir())))
     notes=temp/"notes.md"
     notes.write_text("""# ATOM DB 0.4.0 — licensed developer preview
@@ -190,7 +210,10 @@ All release artifacts have passed their corresponding native package/consumer CI
 Download the native asset for your OS/CPU; verify SHA256SUMS before use. LICENSE, NOTICE and per-package dependency licenses apply. Core is free to use commercially under Apache-2.0. Optional paid tools/support/hosting are future offerings.
 
 မြန်မာ။ Apache 2.0 အောက်ရှိ native SDK developer preview ဖြစ်သည်။ စစ်ဆေးထားသော OS/CPU package ကို ရွေး၍ SHA256SUMS စစ်ပါ။ Android x86_64 emulator၊ iOS simulator စစ်ဆေးချက်နှင့် desktop native package များကိုသာ အတည်ပြုထားသည်။ Android ARM64 ဖုန်းအစစ်၊ iOS ဖုန်းအစစ်နှင့် Web/WASM runtime မပြီးသေးပါ။ Commercial app တွင် license စည်းကမ်းအတိုင်း အခမဲ့အသုံးပြုနိုင်သည်။
-""",encoding="utf-8")
+""".replace("ATOM DB 0.4.0",f"ATOM DB {version}",1),encoding="utf-8")
+    if unified:
+        with notes.open("a",encoding="utf-8") as f:
+            f.write("\nUnified 0.4.1 product metadata covers the compiled engine, CLI and native SDKs. ABI 1 and stored format/crypto schemas are unchanged. Previous 0.4.0 releases remain available. Registry package and Studio release status must be checked separately; these native assets contain no Studio or server installer.\n")
     if partial:
         with notes.open("a", encoding="utf-8") as f:
             f.write("\n**Seven-platform cache hotfix preview.** Apple Silicon embedded SDK packaging was repeatedly cancelled by GitHub Actions; this release does not include macOS ARM64. Separate Apple Silicon PQ runtime CI passed, but that is not an embedded package. The previous eight-platform preview remains available: https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227. The npm and PyPI releases are unchanged.\n\nမြန်မာ။ ယခု hotfix တွင် platform ၇ ခုသာပါသည်။ macOS Apple Silicon embedded SDK build ကို GitHub က ပယ်ဖျက်ခဲ့၍ မပါသေးပါ။ ယခင် ၈ ခုပါ release ကို ဆက်လက်ရယူနိုင်ပါသည်။ npm/PyPI မပြောင်းလဲသေးပါ။\n")
@@ -198,7 +221,7 @@ Download the native asset for your OS/CPU; verify SHA256SUMS before use. LICENSE
     existing=[x for x in release_list() if x["tag_name"]==tag]
     need(len(existing)<=1,"duplicate release tag")
     if not existing:
-        gh("release","create",tag,"--repo",REPO,"--target",target,"--draft","--prerelease","--title",("ATOM DB 0.4.0 — Seven-platform Cache Hotfix Preview" if partial else "ATOM DB 0.4.0 — Apache-2.0 Native SDK Preview"),"--notes-file",notes,*sorted(staging.iterdir()))
+        gh("release","create",tag,"--repo",REPO,"--target",target,"--draft","--prerelease","--title",("ATOM DB 0.4.0 — Seven-platform Cache Hotfix Preview" if partial else f"ATOM DB {version} — Apache-2.0 Native SDK Preview"),"--notes-file",notes,*sorted(staging.iterdir()))
     current=[x for x in release_list() if x["tag_name"]==tag]
     need(len(current)==1 and current[0]["prerelease"],"new release absent or not preview")
     actual={x["name"]:x for x in current[0]["assets"]}

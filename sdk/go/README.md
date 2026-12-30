@@ -1,4 +1,4 @@
-# ATOM DB Go SDK (Linux x64 tested)
+# ATOM DB Go SDK 0.4.1 source (historical Linux x64 runtime tested)
 Use module github.com/mratom1/ATOM-DB/sdk/go via local replace with this folder.
 Use the matching native library; from Developer SDK root source use-linux-sdk.sh
 to configure cgo link and runtime loader paths. Go 1.24.2 tested. The example

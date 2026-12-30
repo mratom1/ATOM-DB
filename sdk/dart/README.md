@@ -1,4 +1,4 @@
-# ATOM DB Dart / Flutter FFI SDK (0.4.0, native ABI 1)
+# ATOM DB Dart / Flutter FFI SDK (0.4.1, native ABI 1)
 
 This package binds the independent ATOM DB core, not an existing database
 engine. Requires Dart 3.7+ with pinned ffi 2.2.0. Add a path dependency

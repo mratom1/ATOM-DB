@@ -4,6 +4,7 @@ Never publishes packages or includes private keys, user DBs, build caches.
 import argparse,hashlib,json,os,pathlib,shutil,subprocess as sp,sys,tempfile
 P=pathlib.Path
 ROOT=P(__file__).resolve().parents[1]
+from product_version import product_version
 def run(*cmd,cwd=None,env=None):
     sp.run([str(x) for x in cmd],cwd=cwd,env=env,check=True)
 def copy(source,dest):
@@ -11,7 +12,7 @@ def copy(source,dest):
 def main():
     a=argparse.ArgumentParser()
     a.add_argument("output");a.add_argument("--node-addon",required=True);a.add_argument("--java-jni",required=True);a.add_argument("--java-classes",required=True);a.add_argument("--jar",required=True);a.add_argument("--dotnet",required=True);a.add_argument("--cargo",required=True)
-    o=a.parse_args();out=P(o.output).resolve()
+    o=a.parse_args();out=P(o.output).resolve();version=product_version()
     out.mkdir(parents=True,exist_ok=False);native=out/"native/linux-x64";native.mkdir(parents=True);packages=out/"packages";packages.mkdir()
     library=ROOT/"target/release/libatomdb.so"
     for name in ("libatomdb.so","libatomdb.a","atomdb","atomdb-server"):copy(ROOT/"target/release"/name,native/name)
@@ -50,8 +51,8 @@ class LinuxWheel(bdist_wheel):
  def finalize_options(self):
   super().finalize_options(); self.root_is_pure=False
  def get_tag(self): return ('py3','none','linux_x86_64')
-setup(name='atomdb-sdk',version='0.4.0',license='Apache-2.0',license_files=['LICENSE','NOTICE'],packages=['atomdb'],package_data={'atomdb':['native/linux-x64/libatomdb.so']},cmdclass={'bdist_wheel':LinuxWheel},python_requires='>=3.10')
-''')
+setup(name='atomdb-sdk',version='PRODUCT_VERSION',license='Apache-2.0',license_files=['LICENSE','NOTICE'],packages=['atomdb'],package_data={'atomdb':['native/linux-x64/libatomdb.so']},cmdclass={'bdist_wheel':LinuxWheel},python_requires='>=3.10')
+'''.replace('PRODUCT_VERSION',version))
     run(sys.executable,"setup.py","bdist_wheel","--dist-dir",packages,cwd=wheel_src)
     # Remove our internally generated packaging scratch only.
     shutil.rmtree(wheel_src)

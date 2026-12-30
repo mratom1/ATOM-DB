@@ -1,6 +1,6 @@
-# ATOM DB Developer SDK 0.4.0 — development preview
+# ATOM DB Developer SDK 0.4.1 — development preview source
 
-Choose embedded for offline mobile/desktop/server-local storage, or remote for an application backend connecting to ATOM DB server. Both use the independent Rust engine and .atomdb files. The current [licensed native SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) has Windows, Linux and macOS x64/ARM64, Android AAR, and iOS XCFramework packages. The following older integrated Linux bundle examples remain scoped to that historical format. Python wheel distribution is live on PyPI; Node.js/TypeScript is live on npm; all six native consumer gates passed. No full production certification.
+Choose embedded for offline mobile/desktop/server-local storage, or remote for an application backend connecting to ATOM DB server. Both use the independent Rust engine and .atomdb files. The prior verified 0.4.0 [licensed native SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) has Windows, Linux and macOS x64/ARM64, Android AAR, and iOS XCFramework packages. The following older integrated Linux bundle examples remain scoped to that historical format. The prior 0.4.0 Python wheel distribution remains live on PyPI; Node.js/TypeScript remains live on npm; all six prior native consumer gates passed. The 0.4.1 package matrix is being rebuilt and will be advertised only after verification. No full production certification.
 
 ## Start here — Linux x86-64 developer bundle
 

@@ -4,6 +4,8 @@ import argparse, hashlib, json, os, shutil, subprocess, tarfile, tempfile
 from pathlib import Path, PurePosixPath
 from package_node_sdk import package_tarball, checked, npm_command, npm_environment, reject_casefold_collisions, prepare_trust, verify_after_install
 ROOT=Path(__file__).resolve().parents[1]
+from product_version import product_version
+PRODUCT_VERSION=product_version()
 SYSTEMS=('darwin','linux','win32'); ARCHES=('arm64','x64')
 EXPECTED={(os_,cpu) for os_ in SYSTEMS for cpu in ARCHES}
 SHARED=('index.js','index.d.ts','README.md','LICENSE','NOTICE')
@@ -16,8 +18,9 @@ def files(root): return {f.relative_to(root).as_posix():f for f in root.rglob('*
 
 def verify_tarball(tgz,dest,commit):
     side=Path(str(tgz)+'.sha256')
-    digest,name=side.read_text().strip().split(None,1)
-    if name!=tgz.name or digest!=sha(tgz): raise ValueError(f'archive checksum mismatch: {tgz}')
+    pinned_digest,name=side.read_text().strip().split(None,1)
+    archive_digest=sha(tgz)
+    if name!=tgz.name or pinned_digest!=archive_digest: raise ValueError(f'archive checksum mismatch: {tgz}')
     with tarfile.open(tgz,'r:gz') as t:
         members=t.getmembers(); names=set()
         for m in members:
@@ -39,10 +42,10 @@ def verify_tarball(tgz,dest,commit):
         if sha(contents[path])!=digest: raise ValueError(f'package file checksum mismatch: {path}')
     meta=json.loads((pkg/'ATOMDB-PACKAGE.json').read_text()); node=json.loads((pkg/'package.json').read_text())
     if (pkg/'package.json').read_bytes()!=(pkg/'PACKAGED-MANIFEST.json').read_bytes(): raise ValueError('canonical npm manifest differs from original')
-    if node.get('name')!='@mratom/atomdb' or node.get('version')!='0.4.1' or node.get('license')!='Apache-2.0' or node.get('private') is not True or node.get('scripts')!={} or node.get('dependencies') or node.get('optionalDependencies') or node.get('devDependencies'):
+    if node.get('name')!='@mratom/atomdb' or node.get('version')!=PRODUCT_VERSION or node.get('license')!='Apache-2.0' or node.get('private') is not True or node.get('scripts')!={} or node.get('dependencies') or node.get('optionalDependencies') or node.get('devDependencies'):
         raise ValueError('unexpected native package metadata')
     os_,cpu=meta.get('os'),meta.get('arch')
-    if (os_,cpu) not in EXPECTED or node.get('os')!=[os_] or node.get('cpu')!=[cpu] or meta.get('commit')!=commit or meta.get('node')!='v24.24.0' or meta.get('napi')!=8 or meta.get('version')!='0.4.1' or not meta.get('scope','').startswith('embedded only;'):
+    if (os_,cpu) not in EXPECTED or node.get('os')!=[os_] or node.get('cpu')!=[cpu] or meta.get('commit')!=commit or meta.get('node')!='v24.24.0' or meta.get('napi')!=8 or meta.get('version')!=PRODUCT_VERSION or not meta.get('scope','').startswith('embedded only;'):
         raise ValueError('platform/source/API mismatch')
     native={f for f in contents if f.startswith('native/')}
     if native!={f'native/{os_}-{cpu}/atomdb.node',f'native/{os_}-{cpu}/{LIB[os_]}'}: raise ValueError('unexpected native binary layout')
@@ -51,7 +54,7 @@ def verify_tarball(tgz,dest,commit):
     qa=tgz.parent/'PACKAGED_NODE_TEST_RESULT.txt'; report=qa.read_text()
     for marker in ('NODE SDK: real encrypted create','NODE SDK: offline npm consumer import and embedded-only remote gate passed','NODE PQ-ONLY: native atomic/rollback/generation, exact reopen, ML-KEM owner rotation and downgrade denial PASS'):
         if marker not in report: raise ValueError(f'missing native consumer verification for {tgz.name}')
-    return (os_,cpu),pkg,node,meta,digest
+    return (os_,cpu),pkg,node,meta,archive_digest
 
 def assemble(packages,stage,commit,publishable):
     seen={}; nodes=[]; inventory=set(); artifact_hashes={}
@@ -78,7 +81,7 @@ def assemble(packages,stage,commit,publishable):
     else: manifest.pop('publishConfig',None)
     (stage/'package.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8',newline='\n')
     shutil.copyfile(stage/'package.json',stage/'PACKAGED-MANIFEST.json')
-    (stage/'ATOMDB-PACKAGE.json').write_text(json.dumps({'commit':commit,'version':'0.4.1','node':'v24.24.0','napi':8,'platforms':['-'.join(x) for x in sorted(EXPECTED)],'scope':'embedded only; no remote capability','source_tarball_sha256':artifact_hashes,'publication_metadata_enabled':publishable},indent=2)+'\n',encoding='utf-8',newline='\n')
+    (stage/'ATOMDB-PACKAGE.json').write_text(json.dumps({'commit':commit,'version':PRODUCT_VERSION,'node':'v24.24.0','napi':8,'platforms':['-'.join(x) for x in sorted(EXPECTED)],'scope':'embedded only; no remote capability','source_tarball_sha256':artifact_hashes,'publication_metadata_enabled':publishable},indent=2)+'\n',encoding='utf-8',newline='\n')
     (stage/'third-party-licenses/DEPENDENCY-LICENSES.txt').write_text('\n'.join(sorted(inventory))+'\n',encoding='utf-8',newline='\n')
     (stage/'CHECKSUMS.sha256').write_text(''.join(f'{sha(f)}  {rel}\n' for rel,f in sorted(files(stage).items())),encoding='utf-8',newline='\n')
 
@@ -90,7 +93,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='atomdb-node-universal-') as tmp:
         work=Path(tmp); stage=work/'package'; stage.mkdir(); assemble(packages,stage,a.commit,a.publishable)
         npm=npm_command();env=npm_environment(work)
-        pack=work/'mratom-atomdb-0.4.1.tgz'; package_tarball(stage,pack)
+        pack=work/f'mratom-atomdb-{PRODUCT_VERSION}.tgz'; package_tarball(stage,pack)
         proof,inventory=prepare_trust(stage,pack,work)
         consumer=work/'consumer';consumer.mkdir()
         shutil.copy2(pack,consumer/'atomdb-local.tgz')
@@ -102,7 +105,7 @@ def main():
         pq=checked('node','pq-native-test.js',cwd=consumer,env=env,capture=True)
         verify_after_install(stage,pack,consumer/'atomdb-local.tgz',inventory,proof)
         (out/'PACKAGED_NODE_TEST_RESULT.txt').write_text(qa.stdout+qa.stderr+pq.stdout+pq.stderr,encoding='utf-8',newline='\n');print(qa.stdout+pq.stdout,end='')
-        dest=out/f'atomdb-embedded-0.4.1-universal-{a.commit[:7]}.tgz'
+        dest=out/f'atomdb-embedded-{PRODUCT_VERSION}-universal-{a.commit[:7]}.tgz'
         if dest.exists(): raise FileExistsError(dest)
         shutil.copy2(pack,dest); (out/(dest.name+'.sha256')).write_text(f'{sha(dest)}  {dest.name}\n',encoding='utf-8',newline='\n');print('Verified universal package:',dest)
 

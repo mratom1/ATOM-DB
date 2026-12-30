@@ -4,6 +4,7 @@ import argparse, base64, csv, hashlib, io, json, os, re, shutil, subprocess, tem
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
+from verified_ci_artifact import fetch_artifact_zip
 ROOT=Path(__file__).resolve().parents[1]
 REPO='mratom1/ATOM-DB'
 TAG='sdk-0.4.0-licensed-20261227'
@@ -43,7 +44,9 @@ def verify_wheel(wheel,entry,source,version='0.4.0'):
     return len(names)
 def artifact(manifest,entry,d,local):
     if local:
-        with zipfile.ZipFile(local/f'atomdb-wheel-{entry["artifact_id"]}.zip') as z:
+        local_zip=local/f'atomdb-wheel-{entry["artifact_id"]}.zip'
+        if manifest['version']=='0.4.1':need(sha(local_zip.read_bytes())==entry['outer_sha256'],'local raw artifact hash mismatch')
+        with zipfile.ZipFile(local_zip) as z:
             need(z.testzip() is None and all(name_ok(n) for n in z.namelist()),'unsafe local artifact')
             z.extractall(d)
     else:
@@ -55,7 +58,11 @@ def artifact(manifest,entry,d,local):
         art=api(f'actions/runs/{manifest["run"]}/artifacts?per_page=100')['artifacts']
         items=[x for x in art if x['name']==entry['artifact'] and x['id']==entry['artifact_id'] and not x['expired']]
         need(len(items)==1,'CI artifact missing')
-        gh('run','download',manifest['run'],'--repo',REPO,'--name',entry['artifact'],'--dir',d)
+        if manifest['version']=='0.4.1':
+            need(re.fullmatch('[0-9a-f]{64}',entry.get('outer_sha256','')) and items[0].get('digest')=='sha256:'+entry['outer_sha256'],'raw wheel CI artifact digest mismatch')
+            fetch_artifact_zip(REPO,entry['artifact_id'],entry['outer_sha256'],d)
+        else:
+            gh('run','download',manifest['run'],'--repo',REPO,'--name',entry['artifact'],'--dir',d)
     runtime=(d/'runtime.txt').read_text()
     need(runtime.startswith('ACTUAL_INSTALLED_WHEEL_ENCRYPTED_CRUD_PASS '),'real installed-wheel runtime marker absent')
     if manifest['version']=='0.4.1':need('ACTUAL_INSTALLED_WHEEL_PQ_ONLY_ATOMIC_ROTATION_PASS' in runtime,'current installed-wheel PQ runtime marker absent')

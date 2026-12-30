@@ -44,7 +44,7 @@ jobs:
           LIBRARY: ${{ matrix.library }}
         run: |
           python - <<'PY'
-          import ctypes, hashlib, os, pathlib, platform, shutil
+          import ctypes, hashlib, os, pathlib, platform, shutil, subprocess, tomllib
           root=pathlib.Path('target/release').resolve()
           lib=ctypes.CDLL(str(root/os.environ['LIBRARY']))
           for symbol, expected in [('atomdb_abi_version',1),('atomdb_remote_capability',2)]:
@@ -53,10 +53,15 @@ jobs:
           getattr(lib,'atomdb_remote_open_pq_cert')
           out=pathlib.Path('desktop-native');out.mkdir()
           suffix='.exe' if os.environ['PLATFORM']=='windows' else ''
+          version=tomllib.loads(pathlib.Path('Cargo.toml').read_text())['package']['version']
+          for name,expected in [('atomdb'+suffix,f'ATOM DB {version}'),('atomdb-server'+suffix,f'ATOM DB server {version}')]:
+              actual=subprocess.check_output([str(root/name),'--version'],text=True).strip()
+              assert actual==expected,(name,actual,expected)
+              print(actual)
           for name in [os.environ['LIBRARY'],'atomdb'+suffix,'atomdb-server'+suffix]:
               shutil.copy2(root/name,out/name)
           for name in ['LICENSE','NOTICE']:shutil.copy2(name,out/name)
-          (out/'BUILD.txt').write_text(f"commit={os.environ['GITHUB_SHA']}\nplatform={os.environ['PLATFORM']}\narch={os.environ['ARCH']}\nfeatures=server-pq\nverified=ffi_abi_and_pq_capability\n")
+          (out/'BUILD.txt').write_text(f"version={version}\ncommit={os.environ['GITHUB_SHA']}\nplatform={os.environ['PLATFORM']}\narch={os.environ['ARCH']}\nfeatures=server-pq\nverified=ffi_abi_and_pq_capability\n")
           (out/'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in sorted(out.iterdir())))
           print('Native PQ artifact verified; does not imply full platform application runtime.')
           PY

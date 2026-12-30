@@ -4,9 +4,11 @@ Independent, Rust-native database engine for embedded applications and experimen
 
 [![Core CI](https://github.com/mratom1/ATOM-DB/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mratom1/ATOM-DB/actions/workflows/ci.yml)
 
-**0.4.0 developer preview — Apache-2.0.** All eight native embedded SDK target packages have passed their applicable CI build/runtime gates: Windows/Linux x64 and ARM64, macOS Intel and ARM64, Android AAR with actual API36 x86_64 emulator, and iOS XCFramework with actual ARM64 iPhone simulator C ABI smoke. All eight downloads were independently checksum-verified. See [current platform evidence](CURRENT_FEATURE_MATRIX.md#platform-evidence--do-not-conflate-earlier-os-tests-with-latest-source) and [Releases](https://github.com/mratom1/ATOM-DB/releases). Physical mobile devices, fully verified server/Studio distributions, browser-native offline storage and complete production security gates remain distinct and are not certified.
+**0.4.1 developer-preview source — Apache-2.0.** Engine, CLI, experimental server, native SDK package metadata and source-language wrappers share this product version. The C ABI remains 1 and stored database/crypto formats are unchanged. The 0.4.1 release matrix is being rebuilt from its exact source and will be listed only when the corresponding artifacts have actually passed CI and independent checksum verification.
 
-မြန်မာ။ 0.4.0 သည် Apache-2.0 အောက်ရှိ အများသုံး developer preview ဖြစ်သည်။ Desktop OS/architecture ၆ မျိုး၊ Android AAR နှင့် iOS XCFramework စုစုပေါင်း native SDK package ၈ မျိုးအတွက် CI အောင်ပြီး download ပြန်လုပ်၍ checksum အကုန်စစ်ထားသည်။ iOS iPhone simulator နှင့် Android x86_64 emulator အစစ်တွင် run စမ်းပြီးဖြစ်သည်။ ဖုန်းအစစ်၊ browser offline runtime၊ server/Studio နှင့် production security gate များကို [current matrix](CURRENT_FEATURE_MATRIX.md) တွင် အမှန်အတိုင်း ဖော်ပြထားသည်။
+**Verified prior releases remain available:** [0.4.0 eight-platform native preview](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) (Windows/Linux/macOS x64 and ARM64, Android AAR, iOS XCFramework) and [seven-platform cache hotfix](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-cache-hotfix-20261229-seven-platforms) (no new macOS ARM64 package). Those are historical 0.4.0 binaries, not 0.4.1. Physical mobile devices, full server/Studio distributions, browser offline storage and complete security gates remain distinct and are not production-certified.
+
+မြန်မာ။ ယခု source သည် 0.4.1 developer preview ဖြစ်ပြီး engine၊ CLI၊ server၊ SDK metadata တို့ version တူညီသည်။ Native ABI 1 နှင့် database format မပြောင်းပါ။ 0.4.1 OS package များကို source တူညီသော CI မှ ပြန်တည်ဆောက်ပြီး checksum / runtime စစ်ဆေးချက် အောင်မှ release အဖြစ် ဖော်ပြမည်။ အထက်ပါ 0.4.0 release များသည် ယခင်အတည်ပြုထားသော ဗားရှင်းဖြစ်၍ ဆက်ရယူနိုင်ပါသည်။
 
 ## Official website & downloads / တရားဝင် Website နှင့် Download
 
@@ -14,7 +16,7 @@ Independent, Rust-native database engine for embedded applications and experimen
 
 | What you need / လိုအပ်သည့်အရာ | Official website | GitHub |
 |---|---|---|
-| Free native core & SDKs (Windows, Linux, macOS, Android, iOS) | [Download core SDKs](https://atomdb.asia/#downloads) | [SDK releases by OS/CPU](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) |
+| Free native core & SDKs (Windows, Linux, macOS, Android, iOS) | [Download core SDKs](https://atomdb.asia/#downloads) | [Verified SDK releases by OS/CPU](https://github.com/mratom1/ATOM-DB/releases) |
 | Developer integration and source | [Developer guide](https://atomdb.asia/guide) | [Core source](https://github.com/mratom1/ATOM-DB/tree/main) |
 | Studio Pro — optional commercial desktop application | [Downloads, plans, purchase and activation](https://atomdb.asia/studio-pro) | [Windows x64 installer (0.4.0)](https://github.com/mratom1/ATOM-DB/releases/tag/studio-pro-0.4.0-windows) |
 | Studio Pro — Linux x64 (Ubuntu 24.04 / compatible Debian-family systems) | [Linux installer catalog](https://atomdb.asia/studio-pro#installers) | [Linux x64 .deb (0.4.0)](https://github.com/mratom1/ATOM-DB/releases/tag/studio-pro-0.4.0-linux) |
@@ -26,9 +28,9 @@ Studio Pro is a separate paid application for managing your own ATOM DB files an
 
 ## Start using ATOM DB — choose your language / အသုံးပြုမည့် နည်းလမ်း
 
-**Node.js/TypeScript is published on [npm](https://www.npmjs.com/package/@mratom/atomdb).** Run `npm install @mratom/atomdb`. The universal ~5.6 MB package bundles six native libraries and automatically selects the matching OS/CPU at runtime. Python instead downloads only its matching wheel. Both registry packages are embedded-only; remote server builds are separate.
+**The prior 0.4.0 Node.js/TypeScript SDK is published on [npm](https://www.npmjs.com/package/@mratom/atomdb).** Run `npm install @mratom/atomdb`. The universal ~5.6 MB package bundles six native libraries and automatically selects the matching OS/CPU at runtime. Python instead downloads only its matching wheel. Both registry packages are embedded-only; remote server builds are separate.
 
-**Python is now published on [PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/).** One install command chooses the native wheel for your OS and CPU automatically. No need to download all six files. The PyPI distribution is an **embedded** database SDK, not the server executable. Package installation requires internet initially; local database operation works offline without any ATOM account or license key.
+**The prior 0.4.0 Python SDK is published on [PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/).** One install command chooses the native wheel for your OS and CPU automatically. No need to download all six files. The PyPI distribution is an **embedded** database SDK, not the server executable. Package installation requires internet initially; local database operation works offline without any ATOM account or license key.
 
 မြန်မာ။ Python ကို PyPI တွင် တင်ပြီးဖြစ်သည်။ `pip install atomdb-sdk` လုပ်လျှင် ကိုယ့် OS နှင့် CPU အတွက် wheel တစ်ခုကိုသာ အလိုအလျောက် download/install လုပ်ပါမည်။ OS အားလုံးကို တစ်ခါတည်း download မလုပ်ပါ။ Embedded SDK ဖြစ်၍ ကိုယ်ပိုင် database ဖိုင်ကို local/offline တွင် ဖွင့်သုံးနိုင်ပြီး ATOM ပိုင် server သို့ မဖြစ်မနေ ချိတ်ရန် မလိုပါ။
 
@@ -37,9 +39,9 @@ Studio Pro is a separate paid application for managing your own ATOM DB files an
 | Python — local backend, desktop, scripts | `pip install atomdb-sdk` · `from atomdb import connect` | **Published:** Windows/Linux/macOS x64 & ARM64; six native runtime-tested wheels |
 | Node.js / TypeScript — backend/desktop | `npm install @mratom/atomdb` · `require('@mratom/atomdb')` | **Published:** universal package, Windows/Linux/macOS x64 & ARM64; six native runtime-tested targets |
 | Rust — apps or native backend | Git dependency pinned to verified tag (example below) | Native Rust engine source; not published to crates.io |
-| C / C++ | [Native SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227), `include/atomdb.h` + matching shared/static library | Desktop x64/ARM64 C ABI packages verified |
-| Android Java / Kotlin | [AAR](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-android.aar) · `implementation(files("libs/atomdb-android.aar"))` | ARM64-v8a/x86_64 native libs; API36 x86_64 emulator runtime passed |
-| iOS Swift / Objective-C | [XCFramework](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-0.4.0-preview-ios-xcframework-1b16c42.tar.gz), add in Xcode, `import AtomDB` | Device ARM64 slice + universal simulator; actual ARM64 simulator C ABI runtime passed |
+| C / C++ | [Prior verified 0.4.0 SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227), `include/atomdb.h` + matching shared/static library | Desktop x64/ARM64 C ABI packages verified |
+| Android Java / Kotlin | [Prior 0.4.0 AAR](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-android.aar) · `implementation(files("libs/atomdb-android.aar"))` | ARM64-v8a/x86_64 native libs; API36 x86_64 emulator runtime passed |
+| iOS Swift / Objective-C | [Prior 0.4.0 XCFramework](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-0.4.0-preview-ios-xcframework-1b16c42.tar.gz), add in Xcode, `import AtomDB` | Device ARM64 slice + universal simulator; actual ARM64 simulator C ABI runtime passed |
 | Flutter / Dart | Source package `sdk/dart` as path dependency + corresponding native library | Scoped Dart FFI runtime verified; pub.dev and all OS Flutter bindings pending |
 | Go | Local source module `sdk/go`, cgo + matching native library | Earlier Linux embedded/TLS tests verified; see examples/guide for linker setup |
 | C# / .NET | Source `sdk/dotnet`, matching native shared library | Earlier Linux local package verified; public NuGet and full target matrix pending |
@@ -68,7 +70,7 @@ Use a new database filename for creation. Python >=3.10, Linux glibc >=2.28, mac
 
 ### Manual download / source code
 
-[Download SDK by OS and CPU from GitHub Releases](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227). Keep the license and notice, verify the SHA-256 manifest, and use the correct platform's native binary. Python may also install a compatible GitHub wheel automatically, without PyPI:
+[Download verified SDK by OS and CPU from GitHub Releases](https://github.com/mratom1/ATOM-DB/releases). Keep the license and notice, verify the SHA-256 manifest, and use the correct platform's native binary. Python may also install a compatible GitHub wheel automatically, without PyPI:
 
 ```sh
 python -m pip install --no-deps --require-hashes -r https://raw.githubusercontent.com/mratom1/ATOM-DB/main/release/python-requirements.txt
@@ -173,7 +175,7 @@ ATOM DB သည် Rust ဖြင့် ကိုယ်ပိုင်တည်�
 - Server mode တွင် developer သည် ကိုယ်ပိုင် server မှာ ATOM DB တင်ပြီး client များနှင့် TLS ဖြင့် ချိတ်နိုင်သည်။
 - Distributed mode သည် သူတို့ကိုယ်ပိုင် node များကြား data များ ခွဲသိမ်း/အတည်ပြုခြင်း ဖြစ်သည်။ ATOM DB ပိုင်ရှင်၏ server ကို မဖြစ်မနေ ဖြတ်သန်းခြင်း၊ user data ကို ပိုင်ရှင်ဆီ ပို့ခြင်း မလိုအပ်ပါ။
 
-လက်ရှိ Core SDK သည် အများသုံး 0.4.0 developer preview အဖြစ် ထုတ်ထားပြီးဖြစ်သည်။ [လုပ်ဆောင်မှု အခြေအနေ](IMPLEMENTATION_STATUS.md) နှင့် test မှတ်တမ်းများကို ကြည့်ပါ။
+ယခင် 0.4.0 Core SDK release သည် အများသုံး developer preview ဖြစ်ပြီး၊ ယခု 0.4.1 source မှ artifact များကို CI ပြန်စစ်နေသည်။ [လုပ်ဆောင်မှု အခြေအနေ](IMPLEMENTATION_STATUS.md) နှင့် test မှတ်တမ်းများကို ကြည့်ပါ။
 
 
 Database migration uses one auto-detect entry point for SQLite files and PostgreSQL/MySQL/MariaDB/MongoDB connection strings. See [Migration guide](MIGRATION_GUIDE.md) for supported native mappings, explicit compatibility reports, encrypted no-clobber verification and connector requirements. Source database engines are never used as ATOM DB storage.
@@ -195,7 +197,7 @@ Database migration uses one auto-detect entry point for SQLite files and Postgre
 
 ## Developer installation
 
-[Download native SDK by OS/CPU](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) or [use source from GitHub](DEVELOPER_QUICKSTART.md#direct-source--github-native-sdk-no-public-registry-required). All six [Python wheel CI jobs](https://github.com/mratom1/ATOM-DB/actions/runs/52134547913) have passed actual offline installation and encrypted CRUD/reopen on Linux, Windows and macOS x64/ARM64. Linux wheels are auditwheel-repaired manylinux_2_28 builds. All six [Node native consumer gates and the universal package](https://github.com/mratom1/ATOM-DB/actions/runs/52139323293) passed. Both [PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/) and [npm](https://www.npmjs.com/package/@mratom/atomdb) are public, with fresh independent install and encrypted CRUD/reopen verified. GitHub fallback: `npm install https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-0.4.0-universal.tgz`. See [developer guide](DEVELOPER_QUICKSTART.md) · [မြန်မာ](DEVELOPER_QUICKSTART_MM.md).
+[Download verified native SDK by OS/CPU](https://github.com/mratom1/ATOM-DB/releases) or [use source from GitHub](DEVELOPER_QUICKSTART.md#direct-source--github-native-sdk-no-public-registry-required). For the prior 0.4.0 registry release, all six [Python wheel CI jobs](https://github.com/mratom1/ATOM-DB/actions/runs/52134547913) have passed actual offline installation and encrypted CRUD/reopen on Linux, Windows and macOS x64/ARM64. Linux wheels are auditwheel-repaired manylinux_2_28 builds. All six [Node native consumer gates and the universal package](https://github.com/mratom1/ATOM-DB/actions/runs/52139323293) passed. Both [PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/) and [npm](https://www.npmjs.com/package/@mratom/atomdb) are public, with fresh independent install and encrypted CRUD/reopen verified. GitHub fallback: `npm install https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-0.4.0-universal.tgz`. See [developer guide](DEVELOPER_QUICKSTART.md) · [မြန်မာ](DEVELOPER_QUICKSTART_MM.md).
 
 မြန်မာ။ Package manager သို့မဟုတ် GitHub source/native SDK ဖြင့် ခေါ်သုံးရန် နည်းလမ်းနှစ်မျိုးရှိမည်။ လက်ရှိ OS အလိုက် native SDK release ကို ရယူ၍ တိုက်ရိုက် code တွင် အသုံးပြုနိုင်သည်။ Python သည် PyPI တွင် အသုံးပြုနိုင်ပြီ။ npm public package ကိုလည်း စစ်ဆေးပြီး တင်ထားသည်။ GitHub release မှ universal tarball ကို တိုက်ရိုက် install လုပ်လို့လည်း ရသည်။
 

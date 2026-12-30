@@ -1,5 +1,7 @@
 # Measured ATOM DB core benchmark (Linux, 2026-12-24)
 
+All recorded measurements are retained with their actual source, version and hardware. 0.4.1 measurements must be appended only after execution; historical 0.4.0 results are not renamed.
+
 Rust 1.90.0 optimized release (thin LTO). Host reported AMD EPYC 7763, 9 logical CPUs, Linux 6.18.64 x86_64, 10,206,448 kB RAM (~9.7 GiB). Virtual filesystem, underlying SSD/NVMe unknown. Single-threaded test; 4 KiB pages, 64-byte synthetic value (8-byte LE key + zero padding), sorted sequential keys, seeded random lookups. Each transaction uses real `sync_data` then alternate superblock and `sync_all`; sorted bulk publishes one atomic transaction. No encryption implemented or enabled. Reopened after load, OS cache warm/mixed; cold-cache not measured. No OS cache flushing or fabricated measurements. `check` verifies every reachable record's structure/CRC, index ordering/fences and count; 10,000 random lookup values also matched expected bytes. Child peak RSS is measured high-water across subprocesses by Linux `getrusage`, not total system page cache or per-row memory.
 
 | Rows | Sorted load seconds | Rows/s | Lookup P95 ms | DB bytes |

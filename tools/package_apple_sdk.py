@@ -6,6 +6,7 @@ runtime step must precede archive publication; physical-device execution is not 
 import argparse, hashlib, json, plistlib, shutil, subprocess, tarfile
 from pathlib import Path
 from package_embedded_sdk import copy
+from product_version import product_version
 ROOT = Path(__file__).resolve().parents[1]
 
 def run(*args):
@@ -39,6 +40,7 @@ def main():
     a = p.parse_args()
     if len(a.commit) != 40 or any(c not in '0123456789abcdef' for c in a.commit):
         raise ValueError('exact lowercase source commit required')
+    version = product_version()
     out = a.output.resolve(); out.mkdir(parents=True, exist_ok=True)
     stage = out / 'package'; stage.mkdir()
     target = a.target_dir.resolve()
@@ -69,13 +71,13 @@ def main():
     for name in ("LICENSE", "NOTICE"):
         copy(ROOT / name, stage / name)
     add_ios_licenses(stage)
-    (stage / 'PACKAGE.json').write_text(json.dumps({'project':'ATOM DB','version':'0.4.0','license':'Apache-2.0','commit':a.commit,'status':'native embedded developer preview','platform':'iOS','device_arch':['arm64'],'simulator_arch':['arm64','x86_64'],'runtime_test':'host-architecture iOS Simulator C ABI smoke incl PQ-only owner; physical device untested','pq_owner_capability':3,'scope':'static C ABI XCFramework; no Studio, signed app, server installer or App Store provisioning'}, indent=2)+'\n',encoding='utf-8')
+    (stage / 'PACKAGE.json').write_text(json.dumps({'project':'ATOM DB','version':version,'license':'Apache-2.0','commit':a.commit,'status':'native embedded developer preview','platform':'iOS','device_arch':['arm64'],'simulator_arch':['arm64','x86_64'],'runtime_test':'host-architecture iOS Simulator C ABI smoke incl PQ-only owner; physical device untested','pq_owner_capability':3,'scope':'static C ABI XCFramework; no Studio, signed app, server installer or App Store provisioning'}, indent=2)+'\n',encoding='utf-8')
     (stage / 'INTEGRATION.txt').write_text('Add AtomDB.xcframework to the Xcode target (Do Not Embed for static libraries). Import AtomDB or include atomdb.h. Link Security, CoreFoundation and SystemConfiguration frameworks and libiconv as needed. Use writable app sandbox paths. See smoke.c for the C API. No network or account is required for embedded use. Physical-device runtime and distribution signing have not been verified.\n', encoding='utf-8')
     def sha(path):
         with path.open('rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
     files = sorted(f for f in stage.rglob('*') if f.is_file())
     (stage / 'CHECKSUMS.sha256').write_text(''.join(f'{sha(f)}  {f.relative_to(stage).as_posix()}\n' for f in files),encoding='utf-8')
-    name = f'atomdb-0.4.0-preview-ios-xcframework-{a.commit[:7]}'
+    name = f'atomdb-{version}-preview-ios-xcframework-{a.commit[:7]}'
     archive = out / (name + '.tar.gz')
     with tarfile.open(archive,'x:gz') as f:
         f.add(stage, arcname=name)

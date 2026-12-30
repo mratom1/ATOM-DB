@@ -1,0 +1,88 @@
+name: Publish verified ATOM DB SDK to npm
+on:
+  push:
+    branches: [main]
+    paths: ['release/npm-publish-approved-0.4.1.json']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'mratom1/ATOM-DB' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Verify seven CI artifacts, exact six targets, approval and native offline consumer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/prepare_node_distribution.py release/npm-packages-0.4.1.json --approval release/npm-publish-approved-0.4.1.json --output prepared-npm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-verified-distribution
+          path: prepared-npm/**
+          if-no-files-found: error
+  publish:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-verified-distribution
+          path: prepared-npm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Publish exact approved tarball with npm Trusted Publishing (OIDC)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); if(a<11||(a===11&&(b<5||(b===5&&c<1)))) process.exit(1)' "$(npm --version)"
+          cd prepared-npm/dist
+          sha256sum -c SHA256SUMS
+          shopt -s nullglob
+          archives=(*.tgz)
+          test "${#archives[@]}" = 1
+          npm publish "${archives[0]}" --access public
+  verify-registry:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-verified-distribution
+          path: prepared-npm
+      - name: Verify live npm integrity and fresh registry installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(find "$PWD/prepared-npm/dist" -maxdepth 1 -name '*.tgz' -type f)"
+          test -f "$archive"
+          wanted="$(node -e 'const fs=require("fs"),c=require("crypto");console.log("sha512-"+c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$archive")"
+          actual="$(npm view @mratom/atomdb@0.4.1 dist.integrity --json | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8"))')"
+          test "$actual" = "$wanted"
+          checkout="$PWD"
+          consumer="$(mktemp -d)"
+          cd "$consumer"
+          npm init -y
+          npm install @mratom/atomdb@0.4.1 --ignore-scripts --no-audit --no-fund
+          cp "$checkout/sdk/node/consumer-test.js" "$checkout/sdk/node/pq-native-test.js" .
+          node consumer-test.js "$checkout/prepared-npm/trusted-checksums.sha256" "$(cat "$checkout/prepared-npm/canonical-manifest.sha256")"
+          node pq-native-test.js

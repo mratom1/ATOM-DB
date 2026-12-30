@@ -1,4 +1,6 @@
-# ATOM DB Developer SDK အသုံးပြုနည်း (0.4.0 စမ်းသပ်ဗားရှင်း)
+# ATOM DB Developer SDK အသုံးပြုနည်း (0.4.1 source preview)
+
+ယခု source version 0.4.1 ဖြစ်ပြီး ယခင် 0.4.0 download / local bundle နမူနာများကို အမှန်အတိုင်း ထိန်းထားသည်။ 0.4.1 package များကို CI အစစ်အောင်ပြီးမှ အသစ်အဖြစ် ဖော်ပြမည်။
 
 Developer တစ်ယောက်က ကိုယ်ရေးနေတဲ့ app / backend မှာ SQL ကို တိုက်ရိုက်ရေးပြီး ATOM DB ခေါ်သုံးနိုင်ပါတယ်။ SQLite ပေါ်မှာ ထပ်တင်ထားတာ မဟုတ်ပါဘူး။
 

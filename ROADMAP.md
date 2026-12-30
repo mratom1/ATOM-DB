@@ -1,6 +1,6 @@
 # Remaining engineering and release gates
 
-Current as of the verified 2026-12-27 platform and engine checkpoints. Product remains unreleased 0.4.0. The [master specification](MASTER_SPEC.md) defines the complete scope; the [current matrix](CURRENT_FEATURE_MATRIX.md) records verified features and gaps. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/ROADMAP.md) preserves the earlier detailed roadmap.
+Current product source is 0.4.1. Verified historical 2026-12-27/29 platform and engine checkpoints remain scoped to 0.4.0; the new release requires fresh exact-source verification. The [master specification](MASTER_SPEC.md) defines the complete scope; the [current matrix](CURRENT_FEATURE_MATRIX.md) records verified features and gaps. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/ROADMAP.md) preserves the earlier detailed roadmap.
 
 | Dependency order | Remaining gate | Required verification |
 |---|---|---|

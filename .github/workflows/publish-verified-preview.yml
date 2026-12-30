@@ -2,7 +2,7 @@ name: Publish verified licensed native SDK preview
 on:
   push:
     branches: [main]
-    paths: ['release/verified-preview.json']
+    paths: ['release/verified-preview-0.4.1.json']
   workflow_dispatch:
 permissions:
   contents: write
@@ -23,4 +23,4 @@ jobs:
       - name: Verify package evidence, publish, verify download, retire approved old releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/publish_verified_sdk_release.py release/verified-preview.json
+        run: python tools/publish_verified_sdk_release.py release/verified-preview-0.4.1.json

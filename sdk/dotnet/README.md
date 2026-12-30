@@ -1,6 +1,8 @@
 # ATOM DB .NET SDK (.NET 10)
+
+0.4.1 source/package metadata; previously verified 0.4.0 local-feed artifacts remain historical, not renamed.
 Actual Linux managed local and hybrid-TLS strict remote tests. Install the
-provided AtomDb.0.4.0.nupkg from a local NuGet feed; matching Linux x64 RID
+version-matched AtomDb.0.4.1.nupkg built from this source and added to a local NuGet feed; matching Linux x64 RID
 native asset included. Database.Open and Database.ConnectRemote; Execute,
 Each, Query, Check (local only), Dispose. Synchronous parameterized base
 types with ulong/long preserving 64-bit, byte[] BLOB, strings UTF-8.

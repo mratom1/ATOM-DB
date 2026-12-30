@@ -4,6 +4,7 @@ No credentials, user databases, build caches, or network publication are include
 import argparse, hashlib, json, os, platform, shutil, subprocess, sys, tarfile, tempfile, zipfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
+from product_version import product_version
 def sha(path):
     with path.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
 def copy(src,dst):
@@ -46,7 +47,8 @@ def main():
     a=p.parse_args();target=a.target_dir.resolve();out=a.output.resolve()
     if len(a.commit)!=40 or any(x not in "0123456789abcdef" for x in a.commit):raise ValueError("commit must be exact lowercase Git SHA")
     system,arch,os_name,native_name,static_name,cli=platform_files()
-    package=f"atomdb-0.4.0-preview-embedded-{os_name}-{arch}-{a.commit[:7]}"
+    version=product_version()
+    package=f"atomdb-{version}-preview-embedded-{os_name}-{arch}-{a.commit[:7]}"
     out.mkdir(parents=True,exist_ok=True);stage=out/package;stage.mkdir(exist_ok=False)
     so_dir=stage/"native"/f"{system}-{arch}"
     for n in (native_name,static_name,cli):copy(target/n,so_dir/n)
@@ -59,7 +61,7 @@ def main():
     pq=native.atomdb_pq_owner_capability()
     if pq not in (0,3):raise RuntimeError("unrecognized PQ owner capability")
     add_licenses(stage,a.cargo,"pq-identity" if pq==3 else None)
-    (stage/"PACKAGE.json").write_text(json.dumps({"project":"ATOM DB","version":"0.4.0","license":"Apache-2.0","status":"unreleased native embedded developer preview","commit":a.commit,"os":os_name,"arch":arch,"pq_owner_capability":pq,"native_library":str((so_dir/native_name).relative_to(stage)).replace(os.sep,"/"),"scope":"C ABI, native CLI/static library, Python SDK and optional-source-driver migration scripts; not Studio, other-language binary installers, server or distributed deployment"},indent=2)+"\n",encoding="utf-8")
+    (stage/"PACKAGE.json").write_text(json.dumps({"project":"ATOM DB","version":version,"license":"Apache-2.0","status":"unreleased native embedded developer preview","commit":a.commit,"os":os_name,"arch":arch,"pq_owner_capability":pq,"native_library":str((so_dir/native_name).relative_to(stage)).replace(os.sep,"/"),"scope":"C ABI, native CLI/static library, Python SDK and optional-source-driver migration scripts; not Studio, other-language binary installers, server or distributed deployment"},indent=2)+"\n",encoding="utf-8")
     # The packaged library must be discovered without a source-tree path or
     # ATOMDB_NATIVE_LIBRARY override; use a separate test-only working directory.
     env=os.environ.copy();env.pop("ATOMDB_NATIVE_LIBRARY",None);env.pop("PYTHONPATH",None);env["PYTHONUTF8"]="1"
@@ -73,6 +75,9 @@ def main():
         migration_test=subprocess.run([sys.executable,str(stage/"tools/migration/test_auto_migrate.py"),"-v"],cwd=work,env=env,text=True,capture_output=True)
         results.extend([migration_test.stdout,migration_test.stderr]);print(migration_test.stdout+migration_test.stderr,end="");migration_test.check_returncode()
         cli_path=so_dir/cli;fixture=Path(work)/"cli.atomdb"
+        version_result=subprocess.run([str(cli_path),"--version"],cwd=work,env=env,text=True,capture_output=True,check=True)
+        assert version_result.stdout.strip()==f"ATOM DB {version}",version_result.stdout
+        results.append(version_result.stdout)
         for args in (("create",fixture),("put",fixture,"7","fixture"),("get",fixture,"7"),("check",fixture)):
             checked=subprocess.run([str(cli_path),*map(str,args)],cwd=work,env=env,text=True,capture_output=True,check=True)
             results.append(checked.stdout)

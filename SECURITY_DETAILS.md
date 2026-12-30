@@ -1355,7 +1355,7 @@ See TEST_REPORT_SECURITY.md.
 
 ### Production-ready engine upgrade — implementation checkpoints
 
-**Current consolidated status:** [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) supersedes historical checkpoint status statements; product remains unreleased 0.4.0.
+**Current consolidated status:** [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) supersedes historical checkpoint status statements; current product source is 0.4.1. Historical 0.4.0 checkpoint statements and test evidence retain their original scope.
 **Historical baseline ledger, not the current implementation status.** Use SECURITY.md, CURRENT_FEATURE_MATRIX.md, and TEST_REPORT_ENGINE.md for current claims. Entries below were recorded during the earlier upgrade and have deliberately remained as evidence of prior gaps.
 
 Base audited: ATOM DB 0.4.0 commit 0b5d7ba19c062f273fc6f640c54f52aa698abd5e.

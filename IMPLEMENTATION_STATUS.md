@@ -1,4 +1,14 @@
-# Current implementation status — ATOM DB 0.4.0
+# Current implementation status — ATOM DB 0.4.1
+
+
+## 0.4.1 unified product version checkpoint (source; release verification pending)
+
+- The active Rust crate/Cargo locks, compiled CLI/server/election version output, native C/JNI package metadata and Android AAR BUILD metadata, iOS/desktop archive metadata, Python and npm package versions, Dart package and community Studio source, .NET package, Go local example and Docker image metadata agree on 0.4.1.
+- ABI 1, native database/catalog formats, encryption envelopes, wire protocols, transaction semantics and pinned third-party dependency versions are not bumped merely because the product version changes.
+- Previously published 0.4.0 GitHub releases, immutable npm/PyPI packages, old pinned release manifests/requirements and historical test/benchmark reports retain their exact versions, source identities and digests. Prior Studio Pro installers are separate products; they remain accurately labeled 0.4.0 until a new actual build is verified.
+- New 0.4.1 package claims require exact source build, verified native runtime scope, raw CI artifact ZIP hash, internal package hashes and public download/readback. Do not reuse or relabel the pre-unification SDK-only candidate artifacts. See the current feature matrix and actual CI evidence when it completes.
+
+မြန်မာ။ 0.4.1 ကို source/package metadata တစ်စုတစ်စည်းတည်း သတ်မှတ်ထားပြီး database သိမ်းဆည်းပုံနှင့် ABI 1 ကို မပြောင်းထားပါ။ ယခင် 0.4.0 အစစ်စစ်ဆေးချက်များနှင့် download များကို အမည်ပြောင်းမထားပါ။ ယခု version အတွက် CI build/test အောင်မြင်မှုနှင့် ဖိုင် hash အမှန်ကို စစ်ပြီးမှ release တင်ရမည်။
 
 **Engineering checkpoint: 2026-12-27. Unreleased, not production-ready.** This is the short current status; [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) is the detailed requirement-by-requirement ledger. [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/IMPLEMENTATION_STATUS.md) preserves earlier chronological checkpoints.
 

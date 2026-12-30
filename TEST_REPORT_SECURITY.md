@@ -1,5 +1,7 @@
 # Security and fault-injection verification reports
 
+Historical reports below retain their actual versions and measured/tested outcomes. 0.4.1 exact-source CI evidence must be appended after verification, not inferred from older results.
+
 Consolidated from the original engineering documents. Detailed evidence, commands and historic scope remain below; current release status is in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md).
 
 ## Contents

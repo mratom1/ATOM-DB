@@ -1,4 +1,4 @@
-# Current limitations — ATOM DB 0.4.0
+# Current limitations — ATOM DB 0.4.1
 
 **Not production-ready.** Updated with verified 2026-12-29 Linux engine and source SDK tests. The [feature matrix](CURRENT_FEATURE_MATRIX.md) is authoritative; [Historical version](https://github.com/mratom1/ATOM-DB/blob/f7684880a3338e2f722701f5e9cd2e68c74d254c/KNOWN_LIMITATIONS.md) records earlier historical limitations, some of which have since been addressed.
 

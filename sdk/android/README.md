@@ -1,4 +1,4 @@
-# Native Java/Kotlin JNI SDK (engine 0.4.0, ABI 1)
+# Native Java/Kotlin JNI SDK (engine source 0.4.1, ABI 1)
 
 The Java API calls the existing independent Rust native C ABI through a
 thin standard JNI C adapter. No external storage engine, no separate format,

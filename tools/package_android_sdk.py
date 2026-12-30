@@ -6,11 +6,13 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import zipfile
 
+from product_version import product_version
 ROOT = Path(__file__).resolve().parents[1]
 ABIS = {"arm64-v8a": ("aarch64-linux-android", "AArch64"),
         "x86_64": ("x86_64-linux-android", "Advanced Micro Devices X86-64")}
@@ -66,7 +68,11 @@ def main():
     p.add_argument("--build-tools", default="36.0.0")
     p.add_argument("--compile-api", type=int, default=36)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--commit", required=True)
     args = p.parse_args()
+    if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+        p.error("exact Git source commit required")
+    version=product_version()
     if not args.sdk:
         p.error("--sdk or ANDROID_HOME required")
     sdk = args.sdk.resolve()
@@ -120,7 +126,8 @@ def main():
                 raise RuntimeError("JNI wrapper does not depend on native engine")
             entries[f"jni/{abi}/{so.name}"] = so
     add_licenses(entries)
-    aar = out / "atomdb-android.aar"
+    entries["META-INF/atomdb/BUILD.json"]=json.dumps({"project":"ATOM DB","version":version,"commit":args.commit,"abi":1,"platform":"android","abis":sorted(ABIS),"pq_owner_capability":3,"scope":"embedded native SDK"},indent=2).encode("utf-8")
+    aar = out / f"atomdb-android-{version}.aar"
     archive(aar, entries)
     # Build a real consuming app solely from the packaged classes.jar and .so files.
     consumer = work / "consumer"
@@ -168,8 +175,8 @@ def main():
             with f.open("rb") as data:
                 report.write(f"{hashlib.file_digest(data, 'sha256').hexdigest()}  {f.name}\n")
     (out / "ANDROID-INTEGRATION.txt").write_text(
-        "Offline embedded SDK candidate with mandatory owner PQ capability (min API 23, arm64-v8a and x86_64).\n"
-        "Gradle: implementation(files(\"libs/atomdb-android.aar\"))\n"
+        f"ATOM DB {version} offline embedded SDK candidate with mandatory owner PQ capability (min API 23, arm64-v8a and x86_64).\n"
+        f"Gradle: implementation(files(\"libs/atomdb-android-{version}.aar\"))\n"
         "Import com.atomdb.AtomDatabase; use app filesDir and Java/Kotlin API.\n"
         "QA APK is disposable, self-signed, x86_64 only; not for production.\n"
         "A build is not runtime evidence: consult the CI runtime log.\n",
