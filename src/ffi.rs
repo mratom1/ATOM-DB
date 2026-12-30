@@ -629,17 +629,42 @@ pub unsafe extern "C" fn atomdb_bulk_insert_sorted(
     })
 }
 fn deliver_sql(callback:SqlCallback,user:*mut c_void,event:Event,cancelled:&mut bool,mask:u64)->crate::Result<()>{
-    if matches!(&event,Event::Row(row) if row.iter().any(|v|!allowed(mask,AtomValue::from_value(v).tag))){return Err(Error::Invalid("SQL result type not negotiated"));}
-    let Some(cb)=callback else{return Ok(());};
+    // Common-width result rows need no heap allocation for the borrowed ABI
+    // descriptors. Negotiate every type exactly once, even without a callback.
+    let mut inline=[AtomValue::new(NULL);32];
+    let mut wide=Vec::new();
     let kind;let affected;
-    let mut values=Vec::new();
-    // Keep event itself alive for all borrowed value bytes.
-    match &event{
-        Event::Columns(names)=>{kind=COLUMNS;affected=0;values.extend(names.iter().map(|s|AtomValue::text(s)));},
-        Event::Row(row)=>{kind=ROW;affected=0;values.extend(row.iter().map(AtomValue::from_value));},
-        Event::Affected(n)=>{kind=AFFECTED;affected=*n;},
-        Event::Transaction(s)=>{kind=TRANSACTION;affected=0;values.push(AtomValue::text(s));},
-    }
+    let values:&[AtomValue]=match &event{
+        Event::Row(row)=>{
+            kind=ROW;affected=0;
+            if row.len()<=inline.len(){
+                for (dst,value) in inline.iter_mut().zip(row){
+                    *dst=AtomValue::from_value(value);
+                    if !allowed(mask,dst.tag){return Err(Error::Invalid("SQL result type not negotiated"));}
+                }
+                &inline[..row.len()]
+            }else{
+                wide.reserve(row.len());
+                for value in row{
+                    let v=AtomValue::from_value(value);
+                    if !allowed(mask,v.tag){return Err(Error::Invalid("SQL result type not negotiated"));}
+                    wide.push(v);
+                }
+                &wide
+            }
+        },
+        Event::Columns(names)=>{
+            kind=COLUMNS;affected=0;
+            if names.len()<=inline.len(){
+                for (dst,name) in inline.iter_mut().zip(names){*dst=AtomValue::text(name);}
+                &inline[..names.len()]
+            }else{wide.extend(names.iter().map(|s|AtomValue::text(s)));&wide}
+        },
+        Event::Affected(n)=>{kind=AFFECTED;affected=*n;&[]},
+        Event::Transaction(s)=>{kind=TRANSACTION;affected=0;inline[0]=AtomValue::text(s);&inline[..1]},
+    };
+    let Some(cb)=callback else{return Ok(());};
+    // The event owns all borrowed strings and binary data until after callback.
     let e=AtomEvent{kind,reserved:0,values:values.as_ptr(),count:values.len(),affected};
     let rc=unsafe{cb(user,&e)};
     // Final transaction notification happens after commit/rollback; it cannot
@@ -925,3 +950,79 @@ pub unsafe extern "C" fn atomdb_remote_snapshot_commit(
     handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,param_count:usize,
     accepted_type_mask:u64,max_rows:u32,max_bytes:u32,callback:SqlCallback,user:*mut c_void,
 )->i32{unsafe{remote_sql_impl(handle,sql_text,sql_len,params,param_count,accepted_type_mask,max_rows,max_bytes,callback,user,false,true,2)}}
+
+// Browser-only contiguous result encoder. This avoids 1M host callbacks and
+// 10M per-value JS allocations for a million ten-column rows. The same parsed
+// native read-only SQL path, typed Event values and authenticated storage apply.
+#[cfg(feature="browser-session")]
+mod browser_packed{
+    use super::*;
+    use zeroize::{Zeroize,Zeroizing};
+    const MAX:usize=8*1024*1024;
+    struct Packet{data:Zeroizing<Vec<u8>>,columns:Option<usize>,rows:u32}
+    impl Packet{
+        fn new()->Self{Self{data:Zeroizing::new(vec![0;8]),columns:None,rows:0}}
+        fn append(&mut self,b:&[u8])->crate::Result<()>{
+            if b.len()>MAX-self.data.len(){return Err(Error::Invalid("packed result byte limit; paginate"));}
+            self.data.extend_from_slice(b);Ok(())
+        }
+        fn bytes(&mut self,b:&[u8])->crate::Result<()>{self.append(&(b.len() as u32).to_le_bytes())?;self.append(b)}
+        fn event(&mut self,e:Event)->crate::Result<()>{
+            match e{
+                Event::Columns(names)=>{
+                    if self.columns.is_some()||names.len()>4096{return Err(Error::Invalid("packed query requires one rowset"));}
+                    self.columns=Some(names.len());self.data[4..8].copy_from_slice(&(names.len() as u32).to_le_bytes());
+                    for name in names{self.bytes(name.as_bytes())?;}
+                }
+                Event::Row(values)=>{
+                    if self.columns!=Some(values.len())||self.rows>=100000{return Err(Error::Invalid("packed result row limit or shape"));}
+                    for v in values {
+                        match v{
+                            Value::Null=>self.append(&[NULL as u8])?,
+                            Value::Integer(n)=>{self.append(&[INTEGER as u8])?;self.append(&n.to_le_bytes())?;}
+                            Value::Unsigned(n)=>{self.append(&[UNSIGNED as u8])?;self.append(&n.to_le_bytes())?;}
+                            Value::Real(n)=>{self.append(&[REAL as u8])?;self.append(&n.to_le_bytes())?;}
+                            Value::Boolean(n)=>self.append(&[BOOLEAN as u8,u8::from(n)])?,
+                            Value::Text(s)=>{self.append(&[TEXT as u8])?;self.bytes(s.as_bytes())?;}
+                            Value::Blob(b)=>{self.append(&[BLOB as u8])?;self.bytes(&b)?;}
+                            Value::Uuid(b)=>{self.append(&[UUID as u8])?;self.bytes(&b)?;}
+                            Value::Decimal(n)=>{self.append(&[DECIMAL as u8])?;self.bytes(n.as_bytes())?;}
+                            Value::Date(n)=>{self.append(&[DATE as u8])?;self.append(&i64::from(n.days()).to_le_bytes())?;}
+                            Value::Time(n)=>{self.append(&[TIME as u8])?;self.append(&n.micros().to_le_bytes())?;}
+                            Value::Timestamp(n)=>{self.append(&[TIMESTAMP as u8])?;self.append(&n.micros().to_le_bytes())?;}
+                            Value::Json(j)=>{self.append(&[JSON as u8])?;self.bytes(j.as_bytes())?;}
+                        }
+                    }
+                    self.rows+=1;
+                }
+                Event::Transaction(_)=>{},
+                Event::Affected(_)=>return Err(Error::Invalid("packed read requires a rowset")),
+            }Ok(())
+        }
+    }
+    /// Caller must release the exact returned pointer and length once.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn atomdb_browser_read_packed(handle:u64,sql_text:*const u8,sql_len:usize,params:*const AtomValue,count:usize,out_ptr:*mut *mut u8,out_len:*mut usize)->i32{
+        boundary(||{
+            if out_ptr.is_null()||out_len.is_null(){return Err(failure(INVALID,"packed output pointer"));}
+            unsafe{out_ptr.write(ptr::null_mut());out_len.write(0);}
+            let text=unsafe{read_utf8(sql_text,sql_len,MAX_SQL)?};
+            let parameters=unsafe{convert_params(params,count,SUPPORTED_TYPES)?};
+            let mut packet=Packet::new();
+            with_rel(handle,|db|{
+                sql::PreparedStatement::prepare(text)?.execute_read_only(db,&parameters,&mut sql::QueryControl::default(),|e|packet.event(e))?;
+                Ok(())
+            })?;
+            if packet.columns.is_none(){return Err(failure(INVALID,"packed read requires a rowset"));}
+            packet.data[..4].copy_from_slice(&packet.rows.to_le_bytes());
+            let b=std::mem::take(&mut *packet.data).into_boxed_slice();
+            let len=b.len();let ptr=Box::into_raw(b) as *mut u8;
+            unsafe{out_ptr.write(ptr);out_len.write(len);}Ok(())
+        })
+    }
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn atomdb_browser_release_packed(ptr:*mut u8,len:usize){
+        if ptr.is_null()||!(8..=MAX).contains(&len){return;}
+        let mut b=unsafe{Box::from_raw(ptr::slice_from_raw_parts_mut(ptr,len))};b.zeroize();
+    }
+}

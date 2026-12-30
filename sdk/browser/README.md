@@ -152,3 +152,39 @@ No FIPS certification or independently audited browser custody is claimed.
 mode သို့ အလိုအလျောက်ပြောင်းခြင်း မရှိပါ။ Owner private key ကို DB နှင့် သီးခြား
 လုံခြုံစွာ ထိန်းသိမ်းပါ။ Commit ပြီးတိုင်း anchor အသစ်ကို သီးခြားယုံကြည်ရသော
 နေရာတွင် သိမ်းပါ။ Anchor အဟောင်း၊ key မှားခြင်း၊ password downgrade ကို ငြင်းပယ်သည်။
+
+#### Fast read-only binary batches (optional)
+
+`query()` and `atomic()` retain their existing result events. For large
+read-heavy workloads, use one transferable, little-endian typed packet per
+page; the native Rust engine serializes the entire result directly, rather
+than calling JavaScript once per row. The ordinary native SQL parser enforces
+read-only semantics. The packet is limited to 8 MiB and 100,000 rows; paginate
+larger result sets. All native storage authentication and transaction checks
+remain unchanged.
+
+```js
+import {AtomDbSession, readPackedRows} from './session.mjs';
+const db = new AtomDbSession();
+// Open an existing authorized/encrypted database using the normal open API.
+await db.open({name: 'local', password: myPassword});
+const packet = await db.queryPacked(
+  'SELECT * FROM records WHERE id >= ? AND id < ? ORDER BY id', [1, 2001]
+);
+for (const row of readPackedRows(packet)) {
+  // Exact typed values: BigInt, tagged u64/temporal/JSON, Uint8Array etc.
+  consume(row);
+}
+await db.close();
+```
+
+The packet has plaintext result bytes in application memory, just like ordinary
+SQL results; never expose or persist it unintentionally. PQ-only opening and
+independent anchor requirements remain the same. Legacy WASM without the
+native packed read export fails closed; it cannot interpret the request as a
+writable SQL operation.
+
+မြန်မာလို — Data များများ ဖတ်တဲ့အခါ `queryPacked()` က Rust engine ထဲကနေ
+binary batch ကို တိုက်ရိုက်ထုတ်ပြီး Web Worker နဲ့ UI ကြား တစ်ကြိမ်တည်း
+လွှဲပေးပါတယ်။ `readPackedRows()` နဲ့ မူရင်း data type တွေအတိုင်း ပြန်ဖတ်နိုင်ပါတယ်။
+ရေးသားခွင့် မရှိတဲ့ SQL path ဖြစ်ပြီး encryption၊ transaction၊ lock မလျှော့ထားပါ။

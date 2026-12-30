@@ -12,7 +12,7 @@ CARGO_TARGET_DIR="$target_dir" cargo rustc --release --locked --no-default-featu
 mkdir -p sdk/browser/dist
 cp "$target_dir/wasm32-wasip1/release/atomdb.wasm" sdk/browser/dist/atomdb-pq-reactor.wasm
 node --input-type=module - <<'JS'
-import fs from 'node:fs';const m=await WebAssembly.compile(fs.readFileSync('sdk/browser/dist/atomdb-pq-reactor.wasm'));for(const name of ['_initialize','atomdb_pq_owner_keypair','atomdb_pq_only_open_anchored','atomdb_browser_bulk'])if(!WebAssembly.Module.exports(m).some(x=>x.name===name))throw Error('missing PQ reactor export: '+name);
+import fs from 'node:fs';const m=await WebAssembly.compile(fs.readFileSync('sdk/browser/dist/atomdb-pq-reactor.wasm'));for(const name of ['_initialize','atomdb_pq_owner_keypair','atomdb_pq_only_open_anchored','atomdb_browser_bulk','atomdb_browser_read_packed','atomdb_browser_release_packed'])if(!WebAssembly.Module.exports(m).some(x=>x.name===name))throw Error('missing PQ reactor export: '+name);
 JS
 
 python3 sdk/browser/licenses.py --pq

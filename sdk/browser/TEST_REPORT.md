@@ -67,3 +67,41 @@ passed again. The window stores only the underlying raw file bytes in Worker
 memory; every logical frame still goes through the native authenticated
 decrypt/check path. It is cleared after each query and invalidated before
 any write/allocate/truncate. No persistent cache or additional file is created.
+
+### Native packed result transfer and page-size comparison (30 Dec 2026)
+
+The native Rust read-only SQL path now encodes an entire result into one
+bounded buffer. The Worker transfers its ArrayBuffer by ownership rather than
+structured cloning a JS object for every row. Native full-width projections move
+owned decoded fields rather than cloning them, and the ordinary C ABI uses
+bounded stack descriptors for common-width rows with the same type negotiation.
+No storage or crypto format has changed.
+
+Same 1,000,000 rows × 10 variable typed columns, native ATOMENC3 PQ-only,
+same cloud Chromium, 2,000 rows per read. Each read was repeated three times
+with independent exact comparison of all fields. Bulk write and mutations
+are one observed run per page size; timings exclude input generation and
+separate rollback anchor capture.
+
+| Page size | Binary packet read median | Full decode + independent exact check median | Bulk write | Bytes before / after 10k update+10k delete |
+|---:|---:|---:|---:|---:|
+| 4 KiB | 3.7194s | 7.9991s | 45.0853s | 128116696 / 131309688 |
+| 16 KiB | 4.4052s | 8.7230s | 22.7344s | 124539136 / 129630576 |
+| 64 KiB | 5.4056s | 10.2154s | 20.6910s | 124016584 / 134312016 |
+
+Ordinary 4 KiB row-object query: three-run median 10.1781s transfer,
+12.0497s full exact read. New packed transfer median **3.7194s**, full
+read+decode+verify median **7.9991s**. Native integrity and every mutated or
+deleted ID passed; all three sizes reopen via an independently captured anchor.
+Default stays 4 KiB; larger pages favor bulk write here but can increase
+COW space cost (64 KiB grew more). The full-read subsecond target remains unmet.
+
+`ATOMDB_ROWS=1000000 ATOMDB_BULK=1 ATOMDB_PQ=1 ATOMDB_PAGE_SIZE=4096 ATOMDB_READ_RUNS=normal,packed,normal,packed,normal,packed node sdk/browser/read-compare.cjs`.
+Repeat with `ATOMDB_PAGE_SIZE=16384` or `65536` and
+`ATOMDB_READ_RUNS=packed,packed,packed`.
+
+Native FFI 16/16 plus relational 7/7 passed (one intentional child crash
+helper ignored); wide 41-column and reordered/repeated projection exact.
+Actual browser typed query and native packed query match all 13 value tags;
+DML through packed API denied. Synthetic malformed packets rejected.
+PQ owner/rotation and offline reopen tests run with same native browser module.

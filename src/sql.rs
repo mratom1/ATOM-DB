@@ -1153,6 +1153,11 @@ fn execute(
             validate_filter(&schema, &filter)?;
             let has_json=json_projection(&projection);
             let (names,fields)=if count{(vec!["count".into()],Vec::new())}else{resolve_projection(&schema,&projection)?};
+            // The common full-row projection can move the decoded owned values
+            // rather than allocating/copying every string, BLOB and JSON twice.
+            let full_row = fields.len()==schema.columns.len()+1
+                && matches!(fields.first(),Some(OutputField::Id))
+                && fields[1..].iter().enumerate().all(|(i,field)|matches!(field,OutputField::Column(j) if *j==i));
             if !count&&!has_json{
                 if let Some((index,key))=choose_covering(&t,&filter,&names)?{
                     out(Event::Columns(names.clone()))?;
@@ -1183,6 +1188,10 @@ fn execute(
                                 if bytes>16*1024*1024{return Err(Error::Invalid("JSON projection exceeds 16 MiB"));}
                                 values.push(v);
                             }
+                            out(Event::Row(values))?;
+                        }else if full_row{
+                            let mut values=row.values;
+                            values.insert(0,Value::Unsigned(row.id));
                             out(Event::Row(values))?;
                         }else{
                             out(Event::Row(fields.iter().map(|field|match field{OutputField::Id=>Value::Unsigned(row.id),OutputField::Column(i)=>row.values[*i].clone(),OutputField::Json(..)=>unreachable!("non-JSON projection")}).collect()))?;

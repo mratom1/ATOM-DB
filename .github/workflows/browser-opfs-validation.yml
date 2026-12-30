@@ -32,6 +32,7 @@ jobs:
       - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-wasip1
       - run: RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build.sh
       - run: node sdk/browser/read-window-test.mjs
+      - run: node sdk/browser/packed-test.mjs
       - working-directory: sdk/browser
         run: |
           if [ "${{ runner.os }}" = Linux ]; then npx playwright install --with-deps ${{ matrix.browser }}; else npx playwright install ${{ matrix.browser }}; fi
@@ -49,6 +50,13 @@ jobs:
           ATOMDB_ROWS: '100000'
           ATOMDB_BULK: '1'
         run: node scale-test.cjs
+      - if: matrix.browser == 'chromium'
+        working-directory: sdk/browser
+        env:
+          ATOMDB_ROWS: '100000'
+          ATOMDB_BULK: '1'
+          ATOMDB_READ_RUNS: 'normal,packed'
+        run: node read-compare.cjs
       - uses: actions/upload-artifact@v4
         if: matrix.browser == 'chromium'
         with:
@@ -79,6 +87,7 @@ jobs:
           mkdir wasi-sdk && tar xzf wasi-sdk.tgz -C wasi-sdk --strip-components=1
       - run: RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build.sh
       - run: node sdk/browser/read-window-test.mjs
+      - run: node sdk/browser/packed-test.mjs
       - run: WASI_SDK_PATH="$PWD/wasi-sdk" RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build-pq.sh
       - working-directory: sdk/browser
         run: npx playwright install --with-deps ${{ matrix.browser }}

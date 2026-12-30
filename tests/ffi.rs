@@ -301,3 +301,21 @@ fn direct_relational_point_get_exact_types_missing_cancel_and_no_mutation(){
  let (rc,raw)=open(dir.path().join("raw.atomdb").to_str().unwrap(),CREATE,b"",b"");assert_eq!(rc,OK);
  assert_eq!(unsafe{atomdb_relational_get(raw,b"t".as_ptr(),1,0,BASE_TYPES,Some(events),user)},INVALID);assert_eq!(atomdb_close(raw),OK);
 }
+
+#[test]
+fn full_width_projection_and_wide_abi_keep_order_types_and_duplicate_columns() {
+ let d=tempfile::tempdir().unwrap();let p=d.path().join("wide.atomdb");
+ let(rc,h)=open(p.to_str().unwrap(),CREATE|RELATIONAL,b"",b"");assert_eq!(rc,OK);
+ let schema=(0..40).map(|i|format!("c{i} TEXT")).collect::<Vec<_>>().join(",");
+ assert_eq!(sql(h,&format!("CREATE TABLE wide(id INTEGER PRIMARY KEY,{schema})"),&[],None,ptr::null_mut()),OK);
+ let fields=(0..40).map(|i|format!("'row-{i}-မြန်မာ'")).collect::<Vec<_>>().join(",");
+ assert_eq!(sql(h,&format!("INSERT INTO wide VALUES(1,{fields})"),&[],None,ptr::null_mut()),OK);
+ let mut out=SqlData::default();let user=&mut out as *mut _ as *mut c_void;
+ assert_eq!(sql(h,"SELECT * FROM wide",&[],Some(events),user),OK);
+ assert_eq!(out.rows[0].len(),41);assert_eq!(out.rows[0][0],(UNSIGNED,"1".into()));
+ for i in 0..40{assert_eq!(out.rows[0][i+1],(TEXT,format!("row-{i}-မြန်မာ")));}
+ out.rows.clear();
+ assert_eq!(sql(h,"SELECT c39,c0,c39,id FROM wide",&[],Some(events),user),OK);
+ assert_eq!(out.rows[0],vec![(TEXT,"row-39-မြန်မာ".into()),(TEXT,"row-0-မြန်မာ".into()),(TEXT,"row-39-မြန်မာ".into()),(UNSIGNED,"1".into())]);
+ assert_eq!(atomdb_close(h),OK);
+}

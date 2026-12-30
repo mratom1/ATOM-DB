@@ -8,9 +8,12 @@ export class AtomDbSession {
   captureAnchor(){return this.#call('anchor');}
   rotateOwner(publicKey){return this.#call('rotateOwner',{publicKey});}
   query(sql,params=[]){return this.#call('query',{sql,params,atomic:false});}
+  queryPacked(sql,params=[]){return this.#call('queryPacked',{sql,params});}
   atomic(sql,params=[]){return this.#call('query',{sql,params,atomic:true});}
   check(){return this.#call('check');}
   bulkInsertSorted(table,rows){return this.#call('bulk',{table,rows});}
   async close(){try{return await this.#call('close');}finally{this.terminate();}}
   terminate(){this.#dead=true;this.#worker.terminate();const p=this.#pending;this.#pending=null;p?.reject(Error('worker terminated; verify commit outcome'));}
 }
+
+export {readPackedRows} from './packed.mjs';
