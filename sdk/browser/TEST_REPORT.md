@@ -35,3 +35,35 @@ Chromium actual `pq-test.cjs`: ML-KEM-768 generation, native ATOMENC3 creation, 
 Actual PQ-only **1,000,000 rows × 10 variable-width columns**: source 198,896,228 bytes (6.7782s preparation); bulk insert 39.7145s, native file 128,116,696 bytes, all one million rows/all fields exact after external-anchor reopen, read 23.9523s. Two explicit full-prefix anchor captures total 26.0487s (not hidden inside reported insert/read); initial create+schema 18.3ms, reopen verification separate. 10,000 updates + 10,000 deletes 0.8824s, all 10,000 updated IDs and all 10,000 deleted IDs verified; final native integrity 990,000 rows; 131,309,688 bytes. These are single-host observed timings, not broader statistical claims. Anchor cost is real and needs further optimization while preserving existing semantics.
 
 On the second branch CI run 52759438683, Chromium and Firefox passed typed session and storage tests. Linux WebKit returned `secure=true; opfs=undefined; crypto=function; webLocks=true`; the OPFS API itself is absent in that runner. Use macOS WebKit persistent-context runner (not a fake in-memory OPFS substitute); physical Safari remains unverified. Browser authenticated journal/PITR, independently durable anchor coordination, protected key custody/fresh DEK rotation and broader stress/security review remain explicit production gates.
+
+### OPFS read hot path follow-up (30 Dec 2026)
+
+Same cloud Linux Chromium headless shell 159, same deterministic 1,000,000
+rows × 10 typed fields, 4 KiB page size, PQ-only ATOMENC3, 2,000 rows
+per query, independently regenerated exact all fields after anchored reopen.
+Prior full read: 23.9523 s. With request-local 128 KiB raw-frame read-ahead
+and one DataView per result event: **11.5443 s** (2.07× observed speedup).
+No database format, crypto, flush, or lock semantics changed.
+
+| Measurement | Prior | Optimized |
+|---|---:|---:|
+| Full exact read + JS verification | 23.9523 s | 11.5443 s |
+| Committed bulk write | 39.7145 s | 41.7541 s |
+| Initial encrypted bytes | 128,116,696 | 128,116,696 |
+| 10k updates + 10k deletes | 0.8824 s | 0.7515 s |
+| After mutations | 131,309,688 bytes | 131,309,688 bytes |
+
+Both runs are individual observations, not a controlled multi-run median.
+Anchor capture is separate (19.4029 s total in optimized run); no rollback
+anchor has been bypassed or truncated. All updated/deleted IDs matched.
+The one-second full scan target is not met.
+
+Run: `ATOMDB_ROWS=1000000 ATOMDB_BULK=1 ATOMDB_PQ=1 node sdk/browser/scale-test.cjs`.
+Regression: `node sdk/browser/read-window-test.mjs` verifies two physical
+reads for 20 contiguous 4 KiB requests, write/truncate invalidation,
+EOF, request reset, buffer clearing, and the write lock. Persistent session
+typed CRUD/rollback/reopen and actual PQ-only rotation/downgrade/offline tests
+passed again. The window stores only the underlying raw file bytes in Worker
+memory; every logical frame still goes through the native authenticated
+decrypt/check path. It is cleared after each query and invalidated before
+any write/allocate/truncate. No persistent cache or additional file is created.

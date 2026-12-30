@@ -10,6 +10,19 @@ function getModule(){return compiled??=WebAssembly.compileStreaming(fetch(new UR
 // Unlike the generic shim, there is no Math.random fallback, or insecure
 // no-op file sync. All storage writes go directly to the exclusive OPFS handle.
 export class DirectFile extends SyncOPFSFile {
+  // Bounded transient raw-frame readahead. Never cache decrypted engine pages
+  // here. A window belongs to a single request while the OPFS handle is locked.
+  beginReadWindow(){this.endReadWindow();this.window=new Uint8Array(128*1024);this.windowAt=-1;this.windowLen=0;this.lastReadEnd=-1;}
+  endReadWindow(){this.window?.fill(0);this.window=null;this.windowAt=-1;this.windowLen=0;this.lastReadEnd=-1;}
+  invalidateReadWindow(){this.windowAt=-1;this.windowLen=0;this.lastReadEnd=-1;}
+  readBytes(size,at){
+    if(!this.window||size>this.window.length||!size)return null;
+    if(at>=this.windowAt&&at+size<=this.windowAt+this.windowLen){this.lastReadEnd=at+size;return this.window.slice(at-this.windowAt,at-this.windowAt+size);}
+    // Only prefetch sequential reads; random lookup retains the ordinary path.
+    if(this.lastReadEnd!==at){this.lastReadEnd=at+size;return null;}
+    this.windowAt=at;this.windowLen=this.handle.read(this.window,{at});
+    const n=Math.min(this.windowLen,size);this.lastReadEnd=at+n;return this.window.slice(0,n);
+  }
   path_open(flags, rights, fdflags) {
     if(flags & W.OFLAGS_TRUNC) return {ret:W.ERRNO_PERM,fd_obj:null};
     const fd=new DirectFd(this); if(fdflags & W.FDFLAGS_APPEND) fd.fd_seek(0n,W.WHENCE_END);
@@ -18,9 +31,15 @@ export class DirectFile extends SyncOPFSFile {
 }
 export class DirectFd extends OpenSyncOPFSFile {
   fd_seek(offset,whence){const old=this.position;const r=super.fd_seek(offset,whence);if(r.offset>BigInt(Number.MAX_SAFE_INTEGER)){this.position=old;return {ret:W.ERRNO_INVAL,offset:0n};}return r;}
-  fd_write(data){if(this.file.activeFd!==this)return {ret:W.ERRNO_PERM,nwritten:0};if(this.position+BigInt(data.byteLength)>BigInt(Number.MAX_SAFE_INTEGER))return {ret:W.ERRNO_INVAL,nwritten:0};return super.fd_write(data);}
-  fd_allocate(offset,len){if(this.file.activeFd!==this)return W.ERRNO_PERM;if(offset<0n||len<0n||offset+len>BigInt(Number.MAX_SAFE_INTEGER))return W.ERRNO_INVAL;return super.fd_allocate(offset,len);}
-  fd_filestat_set_size(size){if(this.file.activeFd!==this)return W.ERRNO_PERM;if(size<0n||size>BigInt(Number.MAX_SAFE_INTEGER))return W.ERRNO_INVAL;return super.fd_filestat_set_size(size);}
+  fd_read(size){
+    if(this.file.activeFd===this&&this.position>=0n&&this.position<=BigInt(Number.MAX_SAFE_INTEGER)){
+      const data=this.file.readBytes(size,Number(this.position));if(data!==null){this.position+=BigInt(data.length);return {ret:W.ERRNO_SUCCESS,data};}
+    }
+    return super.fd_read(size);
+  }
+  fd_write(data){if(this.file.activeFd!==this)return {ret:W.ERRNO_PERM,nwritten:0};if(this.position+BigInt(data.byteLength)>BigInt(Number.MAX_SAFE_INTEGER))return {ret:W.ERRNO_INVAL,nwritten:0};this.file.invalidateReadWindow();return super.fd_write(data);}
+  fd_allocate(offset,len){if(this.file.activeFd!==this)return W.ERRNO_PERM;if(offset<0n||len<0n||offset+len>BigInt(Number.MAX_SAFE_INTEGER))return W.ERRNO_INVAL;this.file.invalidateReadWindow();return super.fd_allocate(offset,len);}
+  fd_filestat_set_size(size){if(this.file.activeFd!==this)return W.ERRNO_PERM;if(size<0n||size>BigInt(Number.MAX_SAFE_INTEGER))return W.ERRNO_INVAL;this.file.invalidateReadWindow();return super.fd_filestat_set_size(size);}
   fd_sync(){if(this.file.activeFd!==this)return W.ERRNO_PERM;return super.fd_sync();}
   fd_tell(){return {ret:0,offset:this.position};}
   fd_filestat_get(){return {ret:0,filestat:this.file.stat()};}

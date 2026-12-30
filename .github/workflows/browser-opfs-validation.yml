@@ -31,6 +31,7 @@ jobs:
           python-version: '3.12'
       - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-wasip1
       - run: RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build.sh
+      - run: node sdk/browser/read-window-test.mjs
       - working-directory: sdk/browser
         run: |
           if [ "${{ runner.os }}" = Linux ]; then npx playwright install --with-deps ${{ matrix.browser }}; else npx playwright install ${{ matrix.browser }}; fi
@@ -77,6 +78,7 @@ jobs:
           echo '92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72  wasi-sdk.tgz' | sha256sum -c -
           mkdir wasi-sdk && tar xzf wasi-sdk.tgz -C wasi-sdk --strip-components=1
       - run: RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build.sh
+      - run: node sdk/browser/read-window-test.mjs
       - run: WASI_SDK_PATH="$PWD/wasi-sdk" RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build-pq.sh
       - working-directory: sdk/browser
         run: npx playwright install --with-deps ${{ matrix.browser }}
