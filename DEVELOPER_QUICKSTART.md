@@ -1,6 +1,6 @@
 # ATOM DB Developer SDK 0.4.1 — development preview source
 
-Choose embedded for offline mobile/desktop/server-local storage, or remote for an application backend connecting to ATOM DB server. Both use the independent Rust engine and .atomdb files. The prior verified 0.4.0 [licensed native SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) has Windows, Linux and macOS x64/ARM64, Android AAR, and iOS XCFramework packages. The following older integrated Linux bundle examples remain scoped to that historical format. The prior 0.4.0 Python wheel distribution remains live on PyPI; Node.js/TypeScript remains live on npm; all six prior native consumer gates passed. The 0.4.1 package matrix is being rebuilt and will be advertised only after verification. No full production certification.
+Choose embedded for offline mobile/desktop/server-local storage, or remote for an application backend connecting to ATOM DB server. Both use the independent Rust engine and .atomdb files. The [verified 0.4.1 native SDK release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230) includes Windows, Linux and macOS x64/ARM64, Android AAR, and iOS XCFramework. Older integrated Linux bundle examples remain historical 0.4.0. [PyPI 0.4.1](https://pypi.org/project/atomdb-sdk/0.4.1/) and [GitHub universal Node 0.4.1](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.1-licensed-20261230/atomdb-embedded-0.4.1-universal-311103d.tgz) are live and verified; npm registry 0.4.1 publication awaits trusted publisher setup. No full production certification.
 
 ## Start here — Linux x86-64 developer bundle
 
@@ -28,7 +28,7 @@ Use each() to stream large results; query collection is bounded. The packaged wh
 
 ### Node.js / TypeScript
 
-Public install: `npm install @mratom/atomdb`; GitHub fallback: `npm install https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.0-licensed-20261227/atomdb-0.4.0-universal.tgz`. Universal package selects the matching native library at runtime; embedded only. The following historical local bundle example is also supported.
+GitHub 0.4.1 install (npm registry currently 0.4.0): `npm install https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.1-licensed-20261230/atomdb-embedded-0.4.1-universal-311103d.tgz`. Universal package selects the matching native library at runtime; embedded only. The following historical local bundle example is also supported.
 
     mkdir my-app && cd my-app
     npm init -y
@@ -134,7 +134,7 @@ ATOM DB core is [Apache-2.0](LICENSE) for commercial and personal projects. Keep
 
 ## Direct source / GitHub native SDK (no public registry required)
 
-Download the matching OS/CPU package from [Releases](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227), verify its SHA-256 against SHA256SUMS, extract it, and run from the package root. A native binary is not interchangeable across OS or CPU.
+Download the matching OS/CPU package from [Releases](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230), verify its SHA-256 against SHA256SUMS, extract it, and run from the package root. A native binary is not interchangeable across OS or CPU.
 
 Linux/macOS, source Python wrapper:
 ```sh
@@ -167,20 +167,20 @@ cargo build --release --locked --lib
 The source examples are in `examples/developer/` and `examples/sdk_quickstart.rs`. A Rust application may reference the Git source as a dependency (pin a verified tag):
 ```toml
 [dependencies]
-atomdb = { git = "https://github.com/mratom1/ATOM-DB.git", tag = "sdk-0.4.0-licensed-20261227" }
+atomdb = { git = "https://github.com/mratom1/ATOM-DB.git", tag = "sdk-0.4.1-licensed-20261230" }
 ```
-The release includes the native C ABI header and library; Android uses the verified AAR and Java/Kotlin wrapper; iOS uses the XCFramework. For public Python and npm registry installs, the package names are `atomdb-sdk` and `@mratom/atomdb`. The Python wheels have all six native consumer gates passed, including manylinux_2_28 repair; the npm universal gate passed. Public PyPI and npm publication succeeded; use `pip install atomdb-sdk` and `npm install @mratom/atomdb`. Both passed fresh Linux consumer installation and encrypted CRUD/reopen. No mandatory ATOM service or internet is needed for embedded use once installed.
+The release includes the native C ABI header and library; Android uses the verified AAR and Java/Kotlin wrapper; iOS uses the XCFramework. For public Python and npm registry installs, the package names are `atomdb-sdk` and `@mratom/atomdb`. The Python wheels have all six native consumer gates passed, including manylinux_2_28 repair; the npm universal gate passed. Public PyPI 0.4.1 publication succeeded; use `pip install atomdb-sdk==0.4.1`. The 0.4.1 Node universal SDK is available via `npm install https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.1-licensed-20261230/atomdb-embedded-0.4.1-universal-311103d.tgz`; npm registry itself still holds 0.4.0 pending trusted-publisher setup. Both 0.4.1 packages passed fresh Linux consumer installation and encrypted CRUD/reopen, including strict PQ-only rotation. No mandatory ATOM service or internet is needed for embedded use once installed.
 
 မြန်မာ။ GitHub Release မှ OS/CPU ကိုက်ညီသည့် native SDK ရယူပါ။ Python wrapper ကို PYTHONPATH ထည့်၍ app ထဲမှာ တိုက်ရိုက် import လုပ်နိုင်သည်။ Linux x64 released SDK ကို download၊ SHA စစ်၊ သီးခြား consumer directory မှ native encrypted CRUD/reopen အမှန်တကယ် စမ်းအောင်ပြီးဖြစ်သည်။ Source code ကိုလည်း clone လုပ်၍ Rust build သို့မဟုတ် Git dependency အဖြစ် ခေါ်နိုင်သည်။ Python wheel/npm artifact များကို platform ၆ မျိုးစလုံး install runtime စမ်းပြီး public registry နှစ်ခုစလုံး တင်ထားသည်။ Public registry မှလည်း အသစ် install လုပ်ပြီး encrypted CRUD/reopen အောင်သည်။
 
 
 ### GitHub Python packages: automatic OS/CPU selection
 
-`python -m pip install --no-deps --require-hashes -r https://raw.githubusercontent.com/mratom1/ATOM-DB/main/release/python-requirements.txt` selects the matching verified wheel among the six supported platform tags using environment markers, downloads from the public GitHub release and verifies the pinned SHA-256. Linux x64 actual fresh-venv install and encrypted CRUD/reopen passed. Requires Python >=3.10 and a supported OS/CPU (Linux glibc >=2.28, macOS >=13, supported Windows x64/ARM64).
+`python -m pip install --no-deps --require-hashes -r https://raw.githubusercontent.com/mratom1/ATOM-DB/main/release/python-requirements-0.4.1.txt` selects the matching verified wheel among the six supported platform tags using environment markers, downloads from the public GitHub release and verifies the pinned SHA-256. Linux x64 actual fresh-venv install and encrypted CRUD/reopen passed. Requires Python >=3.10 and a supported OS/CPU (Linux glibc >=2.28, macOS >=13, supported Windows x64/ARM64).
 
-မြန်မာ။ Command တစ်ကြောင်းဖြင့် မိမိ OS/CPU ကို အလိုအလျောက်ရွေး၊ GitHub release မှ download လုပ်ပြီး SHA-256 စစ်၍ pip install လုပ်နိုင်သည်။ Linux x64 အစစ်စမ်းအောင်ထားသည်။ PyPI သီးခြား publish လုပ်နေဆဲဖြစ်သည်။
+မြန်မာ။ Command တစ်ကြောင်းဖြင့် မိမိ OS/CPU ကို အလိုအလျောက်ရွေး၊ GitHub release မှ download လုပ်ပြီး SHA-256 စစ်၍ pip install လုပ်နိုင်သည်။ Linux x64 အစစ်စမ်းအောင်ထားသည်။ PyPI 0.4.1 တွင်လည်း တင်ပြီးဖြစ်သည်။
 
 
-**PyPI live — Python:** `python -m pip install atomdb-sdk`. [0.4.0 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.0/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
+**PyPI live — Python:** `python -m pip install atomdb-sdk==0.4.1`. [0.4.1 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.1/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
 
 မြန်မာ။ PyPI တွင် Python embedded SDK ကို တင်ပြီးဖြစ်သည်။ pip က ကိုယ့် OS/CPU အတွက် wheel တစ်ခုသာ ရွေးမည်။
