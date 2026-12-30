@@ -1,6 +1,14 @@
 name: Publish verified ATOM DB wheels to PyPI
 on:
   workflow_dispatch:
+    inputs:
+      release_scope:
+        description: Explicit verified release scope (default full)
+        type: choice
+        options:
+          - full
+          - core-full_studio-windows-linux
+        default: full
 permissions: {}
 jobs:
   prepare:
@@ -14,8 +22,13 @@ jobs:
       - name: Verify six pinned native wheel artifacts and maintainer approval
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SCOPE: ${{ inputs.release_scope }}
         run: |
-          python tools/require_release_042.py python
+          case "$RELEASE_SCOPE" in
+            full) python tools/require_release_042.py python ;;
+            core-full_studio-windows-linux) python tools/require_release_scoped_042.py python ;;
+            *) exit 2 ;;
+          esac
           python3 tools/prepare_python_distribution.py release/python-packages-0.4.2.json --approval release/pypi-publish-approved-0.4.2.json --output prepared-python
       - uses: actions/upload-artifact@v4
         with:

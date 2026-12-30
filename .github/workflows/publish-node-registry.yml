@@ -1,6 +1,14 @@
 name: Publish verified ATOM DB SDK to npm
 on:
   workflow_dispatch:
+    inputs:
+      release_scope:
+        description: Explicit verified release scope (default full)
+        type: choice
+        options:
+          - full
+          - core-full_studio-windows-linux
+        default: full
 permissions: {}
 jobs:
   prepare:
@@ -20,8 +28,13 @@ jobs:
       - name: Verify seven CI artifacts, exact six targets, approval and native offline consumer
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SCOPE: ${{ inputs.release_scope }}
         run: |
-          python tools/require_release_042.py npm
+          case "$RELEASE_SCOPE" in
+            full) python tools/require_release_042.py npm ;;
+            core-full_studio-windows-linux) python tools/require_release_scoped_042.py npm ;;
+            *) exit 2 ;;
+          esac
           python tools/prepare_node_distribution.py release/npm-packages-0.4.2.json --approval release/npm-publish-approved-0.4.2.json --output prepared-npm
       - uses: actions/upload-artifact@v4
         with:
