@@ -6,13 +6,42 @@ Independent, Rust-native database engine for embedded applications and experimen
 
 [![Core CI](https://github.com/mratom1/ATOM-DB/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mratom1/ATOM-DB/actions/workflows/ci.yml)
 
-**0.4.1 developer-preview source — Apache-2.0.** Engine, CLI, experimental server, native SDK package metadata and source-language wrappers share this product version. The C ABI remains 1 and stored database/crypto formats are unchanged. The [0.4.1 verified native release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230) is published from source commit `311103d`: all eight native platforms passed their scoped runtime/package checks; all published files were downloaded and SHA-256 verified.
+**0.4.2 source candidate — Apache-2.0.** Engine, CLI, experimental server and SDK source metadata share 0.4.2. The C ABI remains 1; legacy relational storage stays readable and unchanged by default. The new authenticated adaptive PQ format is explicitly opt-in for new PQ databases and requires a supporting reader. The current **published** SDK release remains [0.4.1](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230), from source commit `311103d`: all eight native platforms passed their scoped runtime/package checks; all published files were downloaded and SHA-256 verified.
 
 **Verified prior releases remain available:** [0.4.0 eight-platform native preview](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) (Windows/Linux/macOS x64 and ARM64, Android AAR, iOS XCFramework) and [seven-platform cache hotfix](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-cache-hotfix-20261229-seven-platforms) (no new macOS ARM64 package). Those are historical 0.4.0 binaries, not 0.4.1. Physical mobile devices, full server/Studio distributions, browser offline storage and complete security gates remain distinct and are not production-certified.
 
-မြန်မာ။ ယခု source သည် 0.4.1 developer preview ဖြစ်ပြီး engine၊ CLI၊ server၊ SDK metadata တို့ version တူညီသည်။ Native ABI 1 နှင့် database format မပြောင်းပါ။ [0.4.1 native release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230) တွင် OS/CPU ၈ မျိုး အစစ်အမှန်စမ်းသပ်ပြီး checksum စစ်ထားသည့် package များ ထုတ်ပြီးဖြစ်သည်။ အထက်ပါ 0.4.0 release များသည် ယခင်အတည်ပြုထားသော ဗားရှင်းဖြစ်၍ ဆက်ရယူနိုင်ပါသည်။
+မြန်မာ။ ယခု source သည် 0.4.2 candidate ဖြစ်ပြီး engine၊ CLI၊ server၊ SDK metadata တို့ version တူညီသည်။ Native ABI 1 ဆက်လက်သုံးထားပြီး မူလ database format ကို အလိုအလျောက် မပြောင်းပါ။ PQ သီးသန့် database အသစ်ဖန်တီးချိန်တွင် adaptive compression ကို ရွေးချယ်သုံးနိုင်ပါသည်။ 0.4.2 ကို မထုတ်ရသေးဘဲ လက်ရှိ အတည်ပြုထားသော download နှင့် registry version သည် 0.4.1 ဖြစ်သည်။ [0.4.1 native release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230) တွင် OS/CPU ၈ မျိုး အစစ်အမှန်စမ်းသပ်ပြီး checksum စစ်ထားသည့် package များ ထုတ်ပြီးဖြစ်သည်။ အထက်ပါ 0.4.0 release များသည် ယခင်အတည်ပြုထားသော ဗားရှင်းဖြစ်၍ ဆက်ရယူနိုင်ပါသည်။
 
 **0.4.1 verified package checks:** [Native release readback](https://github.com/mratom1/ATOM-DB/actions/runs/52680380820) · [Six Python wheels](https://github.com/mratom1/ATOM-DB/actions/runs/52677209021) · [PyPI public install/readback](https://github.com/mratom1/ATOM-DB/actions/runs/52680952681) · [Six Node targets + universal](https://github.com/mratom1/ATOM-DB/actions/runs/52677208985) · [GitHub offline package readback](https://github.com/mratom1/ATOM-DB/actions/runs/52680952732) · [npm public install/readback and provenance](https://github.com/mratom1/ATOM-DB/actions/runs/52681893334).
+
+## Release history / ဗားရှင်းမှတ်တမ်း (latest first)
+
+| Version / ဗားရှင်း | Status / အခြေအနေ | Downloads and scope / ရယူနိုင်သည့်အရာ |
+|---|---|---|
+| **0.4.2** | **Source candidate only — မထုတ်ရသေး** | Explicit adaptive PQ compression, browser OPFS and SDK compatibility work. Release checks and matching Studio installers must pass before publication. [Source candidate](https://github.com/mratom1/ATOM-DB/tree/candidate/pq-compression-0.4.2) |
+| **0.4.1** | **Latest published — လက်ရှိ ထုတ်ပြီးဗားရှင်း** | [Eight native platforms](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230) · [npm 0.4.1](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.1) · [PyPI 0.4.1](https://pypi.org/project/atomdb-sdk/0.4.1/) |
+| **0.4.0 cache hotfix** | Historical / ယခင် | [Seven-platform hotfix](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-cache-hotfix-20261229-seven-platforms); no new Mac ARM64 artifact in this package set. |
+| **0.4.0** | Historical / ယခင် | [Eight-platform native preview](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.0-licensed-20261227) |
+
+### 0.4.1 → 0.4.2 native comparison / လက်တွေ့နှိုင်းယှဉ်ချက်
+
+Actual release-distributed **0.4.1** native SDK and exact **0.4.2 CI-built candidate** (not a released binary), same Linux x64 cloud host, same mandatory PQ-only `ATOMENC3` encryption, 16 KiB pages, owner anchor on reopen, exact typed SHA-256 match for every row. Times are medians of three independent fresh imports/reads for Relaxation and seven randomized fresh imports/reads per mode for NYC. Read includes native C ABI callback serialization; full includes SHA verification. These are representative workload results, not a universal speed claim.
+
+| Workload / အချက်အလက် | Metric / တိုင်းတာချက် | Published 0.4.1 | Candidate 0.4.2 (adaptive ON) |
+|---|---|---:|---:|
+| Relaxation catalog 308,300 × 11 | File size / ဖိုင်အရွယ် | 820,440,440 B | **440,684,712 B (−46.29%)** |
+| | Bulk import / ထည့်သွင်းချိန် | 4.694 s | 4.472 s |
+| | Read / ဖတ်ရှုချိန် | 2.758 s | 2.771 s |
+| | Read + exact verification / ဖတ်ပြီး တိုက်စစ် | 3.285 s | 3.307 s |
+| | Anchored reopen / အတည်ပြုပြန်ဖွင့် | 3.653 s | 3.115 s |
+| NYC Taxi 1,000,000 × 20 | File size / ဖိုင်အရွယ် | 83,692,648 B | 83,709,072 B |
+| | Bulk import / ထည့်သွင်းချိန် | 0.745 s | 0.761 s |
+| | Read / ဖတ်ရှုချိန် | 0.861 s | 0.870 s |
+| | Read + exact verification / ဖတ်ပြီး တိုက်စစ် | 0.986 s | 0.995 s |
+
+Relaxation uses 3,083 actual catalog entries replicated 100 times with unique row IDs, not 308,300 distinct films. NYC uses one million actual public source rows; short rows never cross the 256-byte compression threshold, so only one authenticated format-marker page (16,424 B) is added and compression offers no storage gain on this workload. Candidate compression OFF controls had broadly comparable read speed; compression itself was not the cause of the earlier larger local-build timing differences. Physical device, server concurrency and every workload are not inferred from these results.
+
+မြန်မာ။ အစစ်အမှန် Relaxation catalog ကို အဆ ၁၀၀ ပွားပြီး ID အသစ်ပေးထားသော workload တွင် ဖိုင်အရွယ် 46.29% လျော့သွားပြီး read speed က ယခင်နှင့် နီးပါးတူပါသည်။ NYC Taxi ၁ သန်းတွင် row တိုသောကြောင့် compression ကို အလိုအလျောက် ကျော်သွားပြီး format အတည်ပြု page တစ်ခုသာ တိုးပါသည်။ ဒေတာအမျိုးအစားတိုင်း ဖိုင်ပိုသေး၊ အမြန်ပိုမြန်မည်ဟု မဆိုလိုပါ။ နှစ်မျိုးလုံးတွင် data အားလုံး အတိအကျ တူညီပါသည်။
 
 ## Browser OPFS candidate / Browser offline စမ်းသပ်ချက်
 

@@ -49,23 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-latest
-            arch: x64
-            machine: AMD64
-            target: x86_64-pc-windows-msvc
-          - runner: windows-11-arm
-            arch: arm64
-            machine: ARM64
-            target: aarch64-pc-windows-msvc
-          - runner: macos-15
-            arch: arm64
-            machine: arm64
-            target: aarch64-apple-darwin
-          - runner: macos-15-intel
-            arch: x64
-            machine: x86_64
-            target: x86_64-apple-darwin
+        include: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'ATOM DB 0.4.2 exact full-release staging:') && '[{"runner":"windows-latest","arch":"x64","machine":"AMD64","target":"x86_64-pc-windows-msvc"},{"runner":"windows-11-arm","arch":"arm64","machine":"ARM64","target":"aarch64-pc-windows-msvc"},{"runner":"macos-26","arch":"arm64","machine":"arm64","target":"aarch64-apple-darwin"},{"runner":"macos-26-intel","arch":"x64","machine":"x86_64","target":"x86_64-apple-darwin"}]' || '[{"runner":"windows-latest","arch":"x64","machine":"AMD64","target":"x86_64-pc-windows-msvc"},{"runner":"windows-11-arm","arch":"arm64","machine":"ARM64","target":"aarch64-pc-windows-msvc"},{"runner":"macos-15","arch":"arm64","machine":"arm64","target":"aarch64-apple-darwin"},{"runner":"macos-15-intel","arch":"x64","machine":"x86_64","target":"x86_64-apple-darwin"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     steps:

@@ -9,19 +9,25 @@ on:
       - 'Cargo.lock'
       - 'src/**'
       - 'include/**'
+      - 'tools/qa/desktop_pq_artifact.py'
       - '.github/workflows/desktop-pq-native.yml'
 permissions:
   contents: read
 jobs:
+  release-stage-guard:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'ATOM DB 0.4.2 exact full-release staging:') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Verify explicit release staging marker
+        run: python tools/qa/check_release_stage.py
   runtime:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: windows-latest, platform: windows, arch: x64, library: atomdb.dll}
-          - {os: ubuntu-latest, platform: linux, arch: x64, library: libatomdb.so}
-          - {os: macos-15, platform: macos, arch: arm64, library: libatomdb.dylib}
-          - {os: macos-15-intel, platform: macos, arch: x64, library: libatomdb.dylib}
+        include: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'ATOM DB 0.4.2 exact full-release staging:') && '[{"os":"windows-latest","platform":"windows","arch":"x64","library":"atomdb.dll"},{"os":"ubuntu-latest","platform":"linux","arch":"x64","library":"libatomdb.so"}]' || '[{"os":"windows-latest","platform":"windows","arch":"x64","library":"atomdb.dll"},{"os":"ubuntu-latest","platform":"linux","arch":"x64","library":"libatomdb.so"},{"os":"macos-15","platform":"macos","arch":"arm64","library":"libatomdb.dylib"},{"os":"macos-15-intel","platform":"macos","arch":"x64","library":"libatomdb.dylib"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -43,29 +49,7 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           ARCH: ${{ matrix.arch }}
           LIBRARY: ${{ matrix.library }}
-        run: |
-          python - <<'PY'
-          import ctypes, hashlib, os, pathlib, platform, shutil, subprocess, tomllib
-          root=pathlib.Path('target/release').resolve()
-          lib=ctypes.CDLL(str(root/os.environ['LIBRARY']))
-          for symbol, expected in [('atomdb_abi_version',1),('atomdb_remote_capability',2)]:
-              f=getattr(lib,symbol); f.restype=ctypes.c_uint32
-              value=f(); assert value==expected,(symbol,value); print(symbol,value)
-          getattr(lib,'atomdb_remote_open_pq_cert')
-          out=pathlib.Path('desktop-native');out.mkdir()
-          suffix='.exe' if os.environ['PLATFORM']=='windows' else ''
-          version=tomllib.loads(pathlib.Path('Cargo.toml').read_text())['package']['version']
-          for name,expected in [('atomdb'+suffix,f'ATOM DB {version}'),('atomdb-server'+suffix,f'ATOM DB server {version}')]:
-              actual=subprocess.check_output([str(root/name),'--version'],text=True).strip()
-              assert actual==expected,(name,actual,expected)
-              print(actual)
-          for name in [os.environ['LIBRARY'],'atomdb'+suffix,'atomdb-server'+suffix]:
-              shutil.copy2(root/name,out/name)
-          for name in ['LICENSE','NOTICE']:shutil.copy2(name,out/name)
-          (out/'BUILD.txt').write_text(f"version={version}\ncommit={os.environ['GITHUB_SHA']}\nplatform={os.environ['PLATFORM']}\narch={os.environ['ARCH']}\nfeatures=server-pq\nverified=ffi_abi_and_pq_capability\n")
-          (out/'SHA256SUMS').write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in sorted(out.iterdir())))
-          print('Native PQ artifact verified; does not imply full platform application runtime.')
-          PY
+        run: python tools/qa/desktop_pq_artifact.py --target-dir target/release --platform "$PLATFORM" --arch "$ARCH" --library "$LIBRARY" --commit "$GITHUB_SHA" --output desktop-native
       - uses: actions/upload-artifact@v4
         with:
           name: atomdb-desktop-pq-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}

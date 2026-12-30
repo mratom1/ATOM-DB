@@ -12,6 +12,7 @@ from verified_ci_artifact import fetch_artifact_zip
 from prepare_node_distribution import prepare as prepare_node
 from prepare_python_distribution import prepare as prepare_python
 from qa.package_browser_042 import verify_runtime
+from release_website_metadata import write_metadata
 VERSION='0.4.2'
 TAG='sdk-0.4.2'
 DIGEST=re.compile(r'[a-f0-9]{64}\Z')
@@ -32,11 +33,13 @@ GATES={
  'cow':'ATOM DB shared COW regression',
 }
 GATE_IDS={'core':468009182,'desktop-arm':470445643,'apple':468108098,'android':470445641,'npm':470504796,'python':470504799,'adaptive':474515068,'pq-sdk':473011669,'desktop-pq':470660199,'pq-migration':468927681,'postgres':470378583,'cross-db':470392971,'cow':473041595}
-GATE_JOB_COUNTS={'core':3,'desktop-arm':2,'apple':3,'android':1,'npm':7,'python':6,'adaptive':6,'pq-sdk':1,'desktop-pq':4,'pq-migration':1,'postgres':1,'cross-db':1,'cow':1}
-NATIVE_GATE={'windows-x64':'core','linux-x64':'core','macos-arm64':'core',
+GATE_JOB_COUNTS={'core':3,'desktop-arm':2,'apple':3,'android':1,'npm':7,'python':6,'adaptive':6,'pq-sdk':1,'desktop-pq':3,'pq-migration':1,'postgres':1,'cross-db':1,'cow':1}
+NATIVE_GATE={'windows-x64':'core','linux-x64':'core','macos-arm64':'apple',
              'windows-arm64':'desktop-arm','linux-arm64':'desktop-arm',
              'macos-x64':'apple','ios':'apple','android':'android'}
 BROWSERS={'chromium','firefox'}
+MAC_RELEASE_JOBS={'macos-arm64':'macos (macos-26, arm64)','macos-x64':'macos (macos-26-intel, x64)'}
+MAC_REQUIRED_STEPS={'Release Mac architecture and staging identity','Release Mac full core assertions','Release Mac full optimized native tests','Release Mac adaptive PQ owner/CRUD/copy tests','Release Mac adaptive row/hostile codec tests','Release Mac required catalog compression marker tests','Release Mac metadata version verification','Build native embedded SDK with adaptive PQ','Package and test native macOS embedded SDK','Release Mac build native strict-PQ desktop runtime','Release Mac actual strict-PQ capability and checksums','Upload verified consolidated strict-PQ runtime'}
 STUDIO_OS={'windows','linux','macos'}
 def check_hash(value,what):
     need(isinstance(value,str) and DIGEST.fullmatch(value),f'missing pinned {what} SHA256')
@@ -49,13 +52,20 @@ def pin(entry,target,run):
     check_hash(entry.get('outer_sha256'),'outer artifact')
 def load_json(path):return json.loads(path.read_text(encoding='utf-8'))
 def check_manifest(m):
-    need(set(m)=={'tag','version','target','validation_runs','native','browser','node_manifest_sha256','python_manifest_sha256','studio_manifest_sha256'},'unexpected/missing release manifest fields')
+    need(set(m)=={'tag','version','target','validation_runs','native','browser','macos_validation','node_manifest_sha256','python_manifest_sha256','studio_manifest_sha256'},'unexpected/missing release manifest fields')
     need(m['version']==VERSION and m['tag']==TAG,'wrong release identity');source_id(m['target'])
     runs=m['validation_runs'];need(set(runs)==set(GATES) and all(is_run(v) for v in runs.values()) and len(set(runs.values()))==len(GATES),'complete exact validation run matrix required')
     native=m['native'];need(len(native)==len(PLATFORMS) and {n['platform'] for n in native}==PLATFORMS,'all eight native platforms required')
     for n in native:
         p=n['platform'];pin(n,m['target'],runs[NATIVE_GATE[p]]);check_hash(n.get('sha256'),'native inner package')
         if p=='android':pin(n['runtime'],m['target'],runs['android'])
+    for e in native:
+        if e['platform'] in MAC_RELEASE_JOBS:need(e['job']==MAC_RELEASE_JOBS[e['platform']], 'native Mac package is not consolidated exact job')
+    mac=m['macos_validation'];need(len(mac)==2 and {e['platform'] for e in mac}==set(MAC_RELEASE_JOBS),'both consolidated Mac strict-PQ runtime artifacts required')
+    for e in mac:
+        pin(e,m['target'],runs['apple'])
+        need(e['job']==MAC_RELEASE_JOBS[e['platform']] and e['artifact']==f"atomdb-desktop-pq-macos-{e['platform'].split('-')[1]}-{m['target']}",'wrong consolidated Mac runtime artifact/job')
+        check_hash(e.get('build_sha256'),'strict-PQ BUILD metadata')
     b=m['browser'];need(len(b)==2 and {x['browser'] for x in b}==BROWSERS,'both Chromium and Firefox exact browser artifacts required')
     for x in b:pin(x,m['target'],runs['adaptive']);need(x['job']==f"browser-pq ({x['browser']})",'browser job mismatch');check_hash(x.get('sha256'),'browser inner package')
     for key in ('node_manifest_sha256','python_manifest_sha256','studio_manifest_sha256'):check_hash(m[key],key)
@@ -66,7 +76,21 @@ def check_main_run(run_id,key,target):
     need(r.get('id')==run_id and r.get('workflow_id')==GATE_IDS[key] and r.get('head_sha')==target and r.get('head_branch')=='main' and r.get('event')=='push' and r.get('name')==expected and r.get('status')=='completed' and r.get('conclusion')=='success',f'full exact main validation not successful: {expected}')
     jobs=api(f'actions/runs/{run_id}/jobs?per_page=100&filter=latest')['jobs']
     need(len(jobs)==GATE_JOB_COUNTS[key] and all(j.get('conclusion')=='success' for j in jobs),'required validation job cancelled, skipped, or missing: '+expected)
+    if key in {'core','desktop-pq','adaptive'}:
+        names={j['name'] for j in jobs}
+        need('release-stage-guard' in names and not any('macos' in j['name'] for j in jobs),'not exact release-specific consolidated matrix')
+        guard=next(j for j in jobs if j['name']=='release-stage-guard')
+        need(any(x.get('name')=='Verify explicit release staging marker' and x.get('conclusion')=='success' for x in guard.get('steps',[])),'release staging guard did not actually execute')
+    if key=='apple':
+        need({j['name'] for j in jobs}==set(MAC_RELEASE_JOBS.values())|{'ios'},'unexpected Apple release matrix')
+        for p,name in MAC_RELEASE_JOBS.items():
+            j=next(x for x in jobs if x['name']==name)
+            actual={s['name'] for s in j.get('steps',[]) if s.get('conclusion')=='success'}
+            need(MAC_REQUIRED_STEPS<=actual,'consolidated Mac actual validation steps missing/skipped: '+p)
+
 def verify_main(m):
+    source=api(f"git/commits/{m['target']}")
+    need(source.get('message','').startswith('ATOM DB 0.4.2 exact full-release staging:'),'target not the explicit consolidated release source')
     ref=api('git/ref/heads/main')['object'];head=ref['sha']
     # Main may have advanced only to approved manifests/notes after the tested source.
     # No executable or workflow changes after the tested commit.
@@ -131,17 +155,26 @@ def engine_inputs(commit):
     # the actual CI native compile/package tooling. Compare exact git objects,
     # rather than treating a missing file or arbitrary packaging diff as harmless.
     exact={'Cargo.toml','Cargo.lock','build.rs','rust-toolchain','rust-toolchain.toml',
-           '.github/workflows/ci.yml','LICENSE','NOTICE',
+           'LICENSE','NOTICE',
            'tools/package_embedded_sdk.py','tools/product_version.py'}
     # Apple workflow can gain a simulator test trigger after the Studio artifact
     # was built. The source-native compile command must still match exactly.
     entries={x['path']:(x['mode'],x['sha']) for x in t['tree'] if x['type']=='blob' and
              (x['path'] in exact or x['path'].startswith(('src/','include/','.cargo/')))}
-    need({'Cargo.toml','Cargo.lock','src/lib.rs','include/atomdb.h','.github/workflows/ci.yml','tools/package_embedded_sdk.py'}<=set(entries),'native engine build inputs missing')
-    apple=api(f'contents/.github/workflows/apple-abi-validation.yml?ref={commit}')
-    raw=base64.b64decode(apple['content']);prefix,sep,body=raw.partition(b'\npermissions:\n')
-    need(bool(sep) and b'jobs:' in body and b'cargo build --release --locked --features pq-identity,experimental-relational-lz4' in body,'Apple compile workflow missing')
-    entries['.github/workflows/apple-abi-validation.yml:exact-job-body']=('sha256',hashlib.sha256(sep+body).hexdigest())
+    need({'Cargo.toml','Cargo.lock','src/lib.rs','include/atomdb.h','tools/package_embedded_sdk.py'}<=set(entries),'native engine build inputs missing')
+    # Exact native compile commands and compiler environment are preserved,
+    # even though the scheduling matrix changes. Actual binary SHA is separately pinned.
+    for workflow,command,env_lines in (
+        ('ci.yml','cargo +1.90.0 build --release --locked --offline --features pq-identity,experimental-relational-lz4',
+         ['CARGO_PROFILE_RELEASE_LTO: "false"','CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"']),
+        ('apple-abi-validation.yml','cargo build --release --locked --features pq-identity,experimental-relational-lz4',
+         ["RUSTUP_TOOLCHAIN: '1.90.0'","CARGO_PROFILE_RELEASE_LTO: 'false'","CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'"])):
+        doc=api(f'contents/.github/workflows/{workflow}?ref={commit}')
+        raw=base64.b64decode(doc['content']).decode()
+        need(not re.search(r'(?m)^\s*(?:RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTC_WRAPPER|RUSTC|MACOSX_DEPLOYMENT_TARGET|CARGO_TARGET_[A-Z0-9_]+_RUSTFLAGS)\s*:',raw),'unexpected native compiler override')
+        lines=[x.strip().removeprefix('- ') for x in raw.splitlines()]
+        need(lines.count('run: '+command)==1 and all(x in lines for x in env_lines) and any('rustup toolchain install 1.90.0 --profile minimal' in x for x in lines),'native CI compile command/profile mismatch')
+        entries['.github/workflows/'+workflow+':exact-native-compile-inputs']=('sha256',hashlib.sha256(('\n'.join([command]+env_lines+['rustup toolchain install 1.90.0 --profile minimal'])).encode()).hexdigest())
     return entries
 def native_library_sha(archive):
     if archive.suffix=='.zip':
@@ -190,6 +223,13 @@ def verify_studio(m,studio_path):
         actual={a['name']:a for a in r['assets']}
         names={a['filename'] for a in p['assets']}
         need(len(names)==len(p['assets']) and p.get('owner_signed_manifest') in names and len(names)>=2,'owner signed Studio manifest and installer assets required')
+        installers=p.get('installers',[])
+        need(len(installers)==len(proofs) and {a['platform'] for a in installers}==set(p['architectures']),'Studio installer matrix/proofs mismatch')
+        for a in installers:
+            need(set(a)=={'platform','filename','sha256','bytes'} and a['filename'] in names and a['filename']!=p['owner_signed_manifest'] and type(a['bytes']) is int and a['bytes']>0,'missing pinned Studio installer metadata')
+            expected=next(x for x in p['assets'] if x['filename']==a['filename'])
+            need(expected['sha256']==a['sha256'] and actual[a['filename']].get('size')==a['bytes'],'Studio installer metadata differs from actual public asset')
+
         with tempfile.TemporaryDirectory(prefix='atomdb-studio-readback-') as tmp:
             d=Path(tmp)
             for a in p['assets']:
@@ -197,6 +237,14 @@ def verify_studio(m,studio_path):
                 need(name in actual and actual[name].get('digest')=='sha256:'+a['sha256'] and actual[name].get('state')=='uploaded','Studio asset digest missing/conflicting')
                 gh('release','download',p['tag'],'--repo',REPO,'--dir',d,'--pattern',name)
                 need(sha256(d/name)==a['sha256'],'Studio public readback digest mismatch')
+def verify_consolidated_desktop(entry,target,d):
+    run_artifact(entry,d)
+    arch=entry['platform'].split('-')[1]
+    need({p.name for p in d.iterdir()}=={'libatomdb.dylib','atomdb','atomdb-server','LICENSE','NOTICE','BUILD.txt','SHA256SUMS'},'unexpected consolidated desktop PQ inventory')
+    expected=f'version={VERSION}\ncommit={target}\nplatform=macos\narch={arch}\nfeatures=server-pq\nverified=ffi_abi_and_pq_capability\n'
+    need((d/'BUILD.txt').read_text()==expected and sha256(d/'BUILD.txt')==entry['build_sha256'],'strict-PQ build metadata mismatch')
+    verify_checksum_text((d/'SHA256SUMS').read_text(),lambda n:(d/n).read_bytes(),{p.name for p in d.iterdir()}-{'SHA256SUMS'})
+    need(same_notice((d/'LICENSE').read_bytes(),(ROOT/'LICENSE').read_bytes()) and same_notice((d/'NOTICE').read_bytes(),(ROOT/'NOTICE').read_bytes()),'strict-PQ notice mismatch')
 def prepare(mpath,approval_path,node_path,python_path,studio_path,output):
     m=load_json(mpath);check_manifest(m);verify_approval(mpath,load_json(approval_path));verify_main(m);verify_studio(m,studio_path)
     for p,key,gate in ((node_path,'node_manifest_sha256','npm'),(python_path,'python_manifest_sha256','python')):
@@ -205,20 +253,21 @@ def prepare(mpath,approval_path,node_path,python_path,studio_path,output):
     output.mkdir(parents=True,exist_ok=False);items=[]
     with tempfile.TemporaryDirectory(prefix='atomdb-042-stage-') as tmp:
         temp=Path(tmp)
+        for e in m['macos_validation']:verify_consolidated_desktop(e,m['target'],temp/('strict-'+e['platform']))
         for n in m['native']:
             p=n['platform'];d=temp/p;run_artifact(n,d)
             if p=='android':
                 aar=d/f'atomdb-android-{VERSION}.aar';log=temp/'android-runtime';run_artifact(n['runtime'],log)
                 verify_checksum_text((d/'SHA256SUMS').read_text(),lambda k:(d/k).read_bytes(),{aar.name,'atomdb-android-smoke-qa.apk'})
-                digest=android_042(aar,log/'runtime.log',n['run'],m['target']);binary=aar;shutil.copy2(log/'runtime.log',output/'android-runtime.log')
-            else:binary=inner_archive(d);digest,_=native_042(binary,p,m['target'])
+                digest=android_042(aar,log/'runtime.log',n['run'],m['target']);binary=aar;verified_files=1;shutil.copy2(log/'runtime.log',output/'android-runtime.log')
+            else:binary=inner_archive(d);digest,verified_files=native_042(binary,p,m['target'])
             need(digest==n['sha256'],'pinned native package inner digest mismatch');shutil.copy2(binary,output/binary.name)
-            items.append({'platform':p,'filename':binary.name,'sha256':digest,'source':m['target'],'run':n['run'],'artifact_id':n['artifact_id']})
+            items.append({'platform':p,'filename':binary.name,'bytes':binary.stat().st_size,'sha256':digest,'source':m['target'],'run':n['run'],'artifact':n['artifact_id'],'artifact_id':n['artifact_id'],'outer_sha256':n['outer_sha256'],'verified_files':verified_files})
         browser_hashes={}
         for x in m['browser']:
             browser=x['browser'];d=temp/browser;run_artifact(x,d);binary=inner_archive(d);need(sha256(binary)==x['sha256'],'pinned browser inner digest mismatch')
             browser_hashes[browser]=verify_browser(binary,x,m['target']);shutil.copy2(binary,output/binary.name)
-            items.append({'platform':'browser-'+browser,'filename':binary.name,'sha256':x['sha256'],'source':m['target'],'run':x['run'],'artifact_id':x['artifact_id']})
+            items.append({'platform':'browser-'+browser,'filename':binary.name,'bytes':binary.stat().st_size,'sha256':x['sha256'],'source':m['target'],'run':x['run'],'artifact':x['artifact_id'],'artifact_id':x['artifact_id'],'outer_sha256':x['outer_sha256'],'verified_files':len(browser_hashes[browser])+2})
         need(browser_hashes['chromium']==browser_hashes['firefox'],'tested browser distribution bytes differ')
         # Local temporary approval is derived from the already SHA-pinned master approval.
         tmpapproval=temp/'node-prepare.json';tmpapproval.write_text(json.dumps({'project':'@mratom/atomdb','version':VERSION,'manifest_sha256':sha256(node_path),'publish':True}))
@@ -229,7 +278,12 @@ def prepare(mpath,approval_path,node_path,python_path,studio_path,output):
         for n in ('PYTHON-SHA256SUMS','PYTHON-PACKAGE-MANIFEST.json'):shutil.copy2(pout/n,output/n)
     for n in ('LICENSE','NOTICE'):shutil.copy2(ROOT/n,output/n)
     shutil.copy2(studio_path,output/'STUDIO-VERIFIED-RELEASES.json')
-    (output/'RELEASE-MANIFEST.json').write_text(json.dumps({'tag':TAG,'version':VERSION,'target':m['target'],'license':'Apache-2.0','packages':items,'node_manifest_sha256':m['node_manifest_sha256'],'python_manifest_sha256':m['python_manifest_sha256'],'studio_manifest_sha256':m['studio_manifest_sha256'],'browser_scope':'Chromium and Firefox offline OPFS verified; Safari/WebKit and physical mobile browser runtime unverified','physical_mobile_scope':'Android x86_64 API36 emulator and iOS Simulator verified; ARM64 device libraries built, physical device runtime unverified','missing_platforms':[]},indent=2)+'\n')
+    offline=[]
+    node_entry=load_json(node_path)['universal']
+    for kind,entry in [('npm',node_entry)]+[('python-wheel',x) for x in load_json(python_path)['wheels']]:
+        f=output/entry['filename'];need(f.is_file() and sha256(f)==entry['sha256'],'offline package inventory digest mismatch')
+        offline.append({'kind':kind,'platform':entry.get('platform','universal'),'tag':TAG,'asset':f.name,'bytes':f.stat().st_size,'sha256':entry['sha256'],'source':m['target']})
+    (output/'RELEASE-MANIFEST.json').write_text(json.dumps({'tag':TAG,'version':VERSION,'target':m['target'],'license':'Apache-2.0','packages':items,'offline_packages':offline,'node_manifest_sha256':m['node_manifest_sha256'],'python_manifest_sha256':m['python_manifest_sha256'],'studio_manifest_sha256':m['studio_manifest_sha256'],'browser_scope':'Chromium and Firefox offline OPFS verified; Safari/WebKit and physical mobile browser runtime unverified','physical_mobile_scope':'Android x86_64 API36 emulator and iOS Simulator verified; ARM64 device libraries built, physical device runtime unverified','missing_platforms':[]},indent=2)+'\n')
     (output/'SHA256SUMS').write_text(''.join(f'{sha256(p)}  {p.name}\n' for p in sorted(output.iterdir())))
     print('Prepared complete exact main release matrix only; no GitHub or registry publication.')
     return m
@@ -244,6 +298,9 @@ def tag_sha_optional():
 def publish(m,staging):
     need(os.environ.get('GITHUB_REPOSITORY')==REPO and os.environ.get('GITHUB_REF')=='refs/heads/main','publish restricted to approved main')
     need(tag_sha_optional() in {None,m['target']},'conflicting existing Git tag')
+    # Approved publication only. SHA256SUMS is already completed; metadata has
+    # its own independently verified GitHub asset digest (no circular checksum).
+    write_metadata(staging,approved=True)
     expected={p.name:p for p in staging.iterdir()};existing=[r for r in api('releases?per_page=100') if r['tag_name']==TAG]
     need(len(existing)<=1,'duplicate release tag')
     if not existing:
