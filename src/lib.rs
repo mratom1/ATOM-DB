@@ -590,6 +590,8 @@ pub struct Db {
     cache_hits: u64,
     cache_misses: u64,
     reuse:Option<packed_reuse::ReusePool>,
+    // Authenticated immutable relational catalog policy, loaded on RelDb open.
+    pub(crate) relational_compression:bool,
     #[cfg(unix)]
     pitr:Option<pitr::PitrWriter>,
 }
@@ -716,6 +718,7 @@ impl Db {
             cache_hits: 0,
             cache_misses: 0,
             reuse:None,
+            relational_compression:false,
             #[cfg(unix)]
             pitr:None,
         })
@@ -837,6 +840,7 @@ impl Db {
             cache_hits: 0,
             cache_misses: 0,
             reuse:None,
+            relational_compression:false,
             #[cfg(unix)]
             pitr:None,
         };

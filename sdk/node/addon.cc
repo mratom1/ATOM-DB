@@ -74,13 +74,16 @@ static napi_value pq_generate(napi_env e,napi_callback_info){try{
     if(status!=ATOMDB_OK){volatile uint8_t *bytes=static_cast<uint8_t*>(k);for(size_t i=0;i<ATOMDB_PQ_PRIVATE_KEY_BYTES;i++)bytes[i]=0;native_ok(status);}
     prop(e,out,"publicKey",pub);prop(e,out,"privateKey",priv);return out;
 }catch(const std::exception&ex){return error(e,ex);}}
+static napi_value pq_compression_capability(napi_env e,napi_callback_info){try{napi_value out;ok(napi_create_uint32(e,atomdb_pq_compression_capability(),&out));return out;}catch(const std::exception&ex){return error(e,ex);}}
 static napi_value pq_open(napi_env e,napi_callback_info info){try{
-    size_t n=5;napi_value a[5];ok(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));if(n!=5)throw std::runtime_error("pqOpen(path,create,public,private,anchor)");
+    size_t n=6;napi_value a[6];ok(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));if(n!=5&&n!=6)throw std::runtime_error("pqOpen(path,create,public,private,anchor[,compression])");
     auto p=text(e,a[0],32768),pub=bytes(e,a[2],ATOMDB_PQ_PUBLIC_KEY_BYTES),anchor=bytes(e,a[4],ATOMDB_ROLLBACK_ANCHOR_BYTES);
     Secret key{bytes(e,a[3],ATOMDB_PQ_PRIVATE_KEY_BYTES)};bool create=false;ok(napi_get_value_bool(e,a[1],&create));
     if(!(atomdb_pq_owner_capability()&2))throw std::runtime_error("mandatory PQ owner capability unavailable");
+    bool compression=false;if(n==6)ok(napi_get_value_bool(e,a[5],&compression));
+    if(compression&&(!create||atomdb_pq_compression_capability()!=1))throw std::runtime_error("adaptive relational compression unavailable or open requested");
     std::unique_ptr<Db>d(new Db);
-    native_ok(create?atomdb_pq_only_create(p.data(),p.size(),1,0,pub.data(),pub.size(),&d->h):
+    native_ok(create?atomdb_pq_only_create(p.data(),p.size(),compression?2:1,0,pub.data(),pub.size(),&d->h):
         atomdb_pq_only_open_anchored(p.data(),p.size(),1,pub.data(),pub.size(),key.v.data(),key.v.size(),anchor.data(),anchor.size(),&d->h));
     napi_value out;ok(napi_create_external(e,d.get(),finalize,nullptr,&out));d.release();return out;
 }catch(const std::exception&ex){return error(e,ex);}}
@@ -170,7 +173,7 @@ static napi_value execute_db(napi_env e,napi_callback_info info){try{
     native_ok(status);return undef(e);
 }catch(const std::exception&ex){return error(e,ex);}}
 NAPI_MODULE_INIT(){
-    napi_property_descriptor p[]={{"open",nullptr,open_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"remoteOpen",nullptr,remote_open,nullptr,nullptr,nullptr,napi_default,nullptr},{"close",nullptr,close_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"check",nullptr,check_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"execute",nullptr,execute_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"generation",nullptr,generation_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqCapability",nullptr,pq_capability,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqGenerate",nullptr,pq_generate,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqOpen",nullptr,pq_open,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqAnchor",nullptr,pq_anchor,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqRotate",nullptr,pq_rotate,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqFreshCopy",nullptr,pq_fresh_copy,nullptr,nullptr,nullptr,napi_default,nullptr}};
+    napi_property_descriptor p[]={{"open",nullptr,open_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"remoteOpen",nullptr,remote_open,nullptr,nullptr,nullptr,napi_default,nullptr},{"close",nullptr,close_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"check",nullptr,check_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"execute",nullptr,execute_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"generation",nullptr,generation_db,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqCapability",nullptr,pq_capability,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqCompressionCapability",nullptr,pq_compression_capability,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqGenerate",nullptr,pq_generate,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqOpen",nullptr,pq_open,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqAnchor",nullptr,pq_anchor,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqRotate",nullptr,pq_rotate,nullptr,nullptr,nullptr,napi_default,nullptr},{"pqFreshCopy",nullptr,pq_fresh_copy,nullptr,nullptr,nullptr,napi_default,nullptr}};
     if(napi_define_properties(env,exports,sizeof p/sizeof p[0],p)!=napi_ok)return nullptr;
     return exports;
 }

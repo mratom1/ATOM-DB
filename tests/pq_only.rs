@@ -106,3 +106,39 @@ fn generic_encrypted_copy_and_compaction_cannot_downgrade_pq_only(){
     assert!(atomdb::encryption::copy_relational(&mut db,&bad,b"pw",None).is_err()&&!bad.exists());
     assert_eq!(db.capture_rollback_anchor().unwrap(),anchor);
 }
+
+#[cfg(feature="experimental-relational-lz4")]
+#[test]
+fn adaptive_compression_policy_pq_migration_and_relational_semantics(){
+    use atomdb::compact;
+    let dir=tempfile::tempdir().unwrap();
+    let owner=OwnerKemKey::generate().unwrap();
+    let new_owner=OwnerKemKey::generate().unwrap();
+    let legacy=dir.path().join("legacy"); let migrated=dir.path().join("migrated");let copied=dir.path().join("copied");let fresh=dir.path().join("fresh");
+    let long="မြန်မာ storage testing ".repeat(900);let changed="updated မြန်မာ ".repeat(1000);
+    let mut old=RelDb::create_pq_only(&legacy,16384,owner.public_key()).unwrap();
+    assert!(!old.relational_compression());
+    sql::execute_script(&mut old,"CREATE TABLE t(id UNSIGNED PRIMARY KEY,n INTEGER NOT NULL CHECK(n>0),v TEXT NOT NULL);CREATE INDEX ix ON t(n); CREATE TABLE retired(id UNSIGNED PRIMARY KEY, v TEXT); DROP TABLE retired",|_|Ok(())).unwrap();
+    for i in 1..=3{sql::execute_prepared(&mut old,"INSERT INTO t VALUES(?,?,?)",&[Value::Unsigned(i),Value::Integer(i as i64),Value::Text(long.clone())],|_|Ok(())).unwrap();}
+    let anchor=old.capture_rollback_anchor().unwrap();
+    let migration=compact::pq_only_relational_compressed(&mut old,&migrated,&new_owner).unwrap();
+    assert_eq!((migration.copy.tables,migration.copy.records),(1,3));assert_eq!(old.capture_rollback_anchor().unwrap(),anchor);assert!(!old.relational_compression());
+    assert!(compact::pq_only_relational_compressed(&mut old,&migrated,&new_owner).is_err());drop(old);
+    assert!(RelDb::open_pq_only_anchored(&migrated,&owner,&migration.anchor).is_err());assert!(RelDb::open_encrypted(&migrated,b"no downgrade",None).is_err());
+    let mut db=RelDb::open_pq_only_anchored(&migrated,&new_owner,&migration.anchor).unwrap();assert!(db.relational_compression());assert_eq!(db.check().unwrap(),(1,3));
+    assert_eq!(db.get("t",1).unwrap().unwrap().values[1],Value::Text(long.clone()));
+    let mut rows=Vec::new();sql::execute_prepared(&mut db,"SELECT v FROM t WHERE n=?",&[Value::Integer(2)],|e|{if let sql::Event::Row(r)=e{rows.push(r)}Ok(())}).unwrap();
+    assert_eq!(rows,vec![vec![Value::Text(long.clone())]]);
+    let g=db.stats().unwrap().generation;assert!(sql::execute_script(&mut db,"UPDATE t SET n=0 WHERE id=2",|_|Ok(())).is_err());assert_eq!(db.stats().unwrap().generation,g);
+    assert!(sql::execute_script(&mut db,"CREATE TABLE retired(id UNSIGNED PRIMARY KEY,v TEXT)",|_|Ok(())).is_err());
+    sql::execute_prepared(&mut db,"UPDATE t SET v=? WHERE id=1",&[Value::Text(changed.clone())],|_|Ok(())).unwrap();sql::execute_script(&mut db,"DELETE FROM t WHERE id=3; ALTER TABLE t ADD COLUMN active BOOLEAN DEFAULT true",|_|Ok(())).unwrap();
+    assert_eq!(db.check().unwrap(),(1,2));let anchor2=db.capture_rollback_anchor().unwrap();drop(db);
+    assert!(RelDb::open_pq_only_anchored(&migrated,&new_owner,&migration.anchor).is_err());
+    let mut db=RelDb::open_pq_only_anchored(&migrated,&new_owner,&anchor2).unwrap();assert!(db.relational_compression());assert_eq!(db.get("t",1).unwrap().unwrap().values,vec![Value::Integer(1),Value::Text(changed.clone()),Value::Boolean(true)]);
+    assert!(db.get("t",3).unwrap().is_none());assert_eq!(db.check().unwrap(),(1,2));
+    assert!(atomdb::backup::relational(&mut db,dir.path().join("bad-password-backup"),b"pw",None).is_err());
+    let copy=compact::pq_only_relational(&mut db,&copied,&owner).unwrap();drop(db);
+    let mut db=RelDb::open_pq_only_anchored(&copied,&owner,&copy.anchor).unwrap();assert!(db.relational_compression());assert_eq!(db.get("t",1).unwrap().unwrap().values[1],Value::Text(changed));assert_eq!(db.check().unwrap(),(1,2));drop(db);
+    let mut db=RelDb::create_pq_only_compressed(&fresh,16384,owner.public_key()).unwrap();assert!(db.relational_compression());assert_eq!(db.check().unwrap(),(0,0));assert_eq!(db.stats().unwrap().record_count,0);
+    let a=db.capture_rollback_anchor().unwrap();drop(db);let mut db=RelDb::open_pq_only_anchored(&fresh,&owner,&a).unwrap();assert!(db.relational_compression());assert_eq!(db.check().unwrap(),(0,0));
+}

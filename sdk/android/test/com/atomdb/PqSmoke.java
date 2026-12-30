@@ -11,7 +11,7 @@ public final class PqSmoke {
   expect(pqOwnerCapability()==3);
   try(PqOwner owner=generatePqOwner();PqOwner next=generatePqOwner()){
    byte[] anchor,newAnchor;
-   try(AtomDatabase db=createPqOnly(p,true,owner.publicKey)){
+   try(AtomDatabase db="1".equals(System.getenv("ATOMDB_REQUIRE_ADAPTIVE_COMPRESSION"))?createPqOnlyCompressed(p,owner.publicKey):createPqOnly(p,true,owner.publicKey)){
     db.sql("CREATE TABLE t(id UNSIGNED PRIMARY KEY,word TEXT)",null,null);
     BigInteger initial=db.nativeGeneration();
     expect(db.sqlAtomicBatch("INSERT INTO t VALUES(?,?); INSERT INTO t VALUES(?,?)",new Value[]{Value.unsigned(BigInteger.ONE),Value.text("မြန်မာ"),Value.unsigned(BigInteger.TWO),Value.text("🔐")},null));

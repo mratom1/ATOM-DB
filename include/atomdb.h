@@ -84,7 +84,10 @@ int32_t atomdb_restore_encrypted(const uint8_t *source,size_t source_len,const u
 #define ATOMDB_PQ_PRIVATE_KEY_BYTES 2400
 #define ATOMDB_ROLLBACK_ANCHOR_BYTES 112
 uint32_t atomdb_pq_owner_capability(void);
+/* 1 if explicit new PQ relational adaptive compression creation is supported. */
+uint32_t atomdb_pq_compression_capability(void);
 int32_t atomdb_pq_owner_keypair(uint8_t *public_out,size_t public_len,uint8_t *private_out,size_t private_len);
+/* relational: 0 raw, 1 legacy relational, 2 adaptive compression (new database only). */
 int32_t atomdb_pq_only_create(const uint8_t *path,size_t path_len,uint32_t relational,uint32_t page_size,
  const uint8_t *public_key,size_t public_len,atomdb_handle *out);
 int32_t atomdb_pq_only_open_anchored(const uint8_t *path,size_t path_len,uint32_t relational,

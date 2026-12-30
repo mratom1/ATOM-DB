@@ -9,14 +9,16 @@ const MAX_RETIRED_NAMES: usize = 64;
 const MAX_CATALOG_RETIRED: usize = 65536;
 const RENAME_MAGIC:&[u8;8]=b"ATCAT012";
 const HISTORY_MAGIC:&[u8;8]=b"ATHIST01";
+// Mandatory catalog capability. Old readers reject this at OPEN (key 0).
+const PQ_COMPRESSED_HISTORY_MAGIC:&[u8;8]=b"ATHIST02";
 #[derive(Default,Debug,Clone,PartialEq,Eq)]
-struct CatalogHistory{retired_max_id:u64,names:Vec<String>}
+struct CatalogHistory{retired_max_id:u64,names:Vec<String>,compression:bool}
 impl CatalogHistory{
  fn encode(&self)->Result<Vec<u8>>{
-  if self.retired_max_id==0||self.names.is_empty()||self.names.len()>MAX_CATALOG_RETIRED||self.names.windows(2).any(|x|x[0]>=x[1]){
+  if ((!self.compression||!self.names.is_empty())&&(self.retired_max_id==0||self.names.is_empty()))||self.names.is_empty()!=(self.retired_max_id==0)||self.names.len()>MAX_CATALOG_RETIRED||self.names.windows(2).any(|x|x[0]>=x[1]){
    return Err(Error::Invalid("invalid catalog history"));
   }
-  let mut out=HISTORY_MAGIC.to_vec();out.extend_from_slice(&self.retired_max_id.to_le_bytes());out.extend_from_slice(&(self.names.len() as u32).to_le_bytes());
+  let mut out=if self.compression{PQ_COMPRESSED_HISTORY_MAGIC.to_vec()}else{HISTORY_MAGIC.to_vec()};out.extend_from_slice(&self.retired_max_id.to_le_bytes());out.extend_from_slice(&(self.names.len() as u32).to_le_bytes());
   for name in &self.names{
    if ident(name)?!=*name{return Err(Error::Invalid("invalid retired catalog name"));}
    out.extend_from_slice(&(name.len() as u16).to_le_bytes());out.extend_from_slice(name.as_bytes());
@@ -25,9 +27,9 @@ impl CatalogHistory{
   Ok(out)
  }
  fn decode(mut b:&[u8])->Result<Self>{
-  if take(&mut b,8)?!=HISTORY_MAGIC{return Err(Error::Corrupt("catalog history magic"));}
+  let magic=take(&mut b,8)?;let compression=if magic==PQ_COMPRESSED_HISTORY_MAGIC{true}else if magic==HISTORY_MAGIC{false}else{return Err(Error::Invalid("unsupported relational catalog capability"));};
   let retired_max_id=get_u64(&mut b)?;let n=get_u32(&mut b)? as usize;
-  if retired_max_id==0||n==0||n>MAX_CATALOG_RETIRED{return Err(Error::Corrupt("catalog history count/floor"));}
+  if ((!compression||n!=0)&&(retired_max_id==0||n==0))||(n==0)!=(retired_max_id==0)||n>MAX_CATALOG_RETIRED{return Err(Error::Corrupt("catalog history count/floor"));}
   let mut names=Vec::with_capacity(n);
   for _ in 0..n{
    let len=get_u16(&mut b)? as usize;if len==0||len>MAX_NAME{return Err(Error::Corrupt("catalog history name length"));}
@@ -36,7 +38,7 @@ impl CatalogHistory{
    names.push(name.to_owned());
   }
   if !b.is_empty(){return Err(Error::Corrupt("catalog history trailing bytes"));}
-  Ok(Self{retired_max_id,names})
+  Ok(Self{retired_max_id,names,compression})
  }
 }
 fn read_history(db:&mut Db,m:Meta)->Result<Option<CatalogHistory>>{
@@ -556,9 +558,17 @@ fn cat_decode_base(id: u64, mut b: &[u8], catalog_root: u64, pages: u64) -> Resu
         root,
     })
 }
-pub(crate) fn encode_checked_row(table:&TableInfo,values:&[Value])->Result<Vec<u8>>{
+pub(crate) fn encode_checked_row(table:&TableInfo,values:&[Value],compression:bool)->Result<Vec<u8>>{
     let legacy_len=validated_row_size(&table.schema,values)?;table.constraints.enforce(values)?;
     let packed=packed_row::encode_with_capacity(values,legacy_len);
+    #[cfg(feature="experimental-relational-lz4")]
+    if compression&&packed.len()>=packed_row::MIN_COMPRESS_BYTES{
+        if let Some(compressed)=packed_row::maybe_compress(&packed){
+            if compressed.len()<legacy_len{return Ok(compressed);}
+        }
+    }
+    #[cfg(not(feature="experimental-relational-lz4"))]
+    let _=compression;
     if packed.len()<legacy_len{Ok(packed)}else{encode_row(&table.schema,values)}
 }
 pub(crate) fn decode_checked_row(table:&TableInfo,id:u64,bytes:&[u8])->Result<Row>{
@@ -652,6 +662,7 @@ pub(crate) fn decode_row(schema:&Schema,id:u64,b:&[u8])->Result<Row>{decode_row_
 fn decode_row_selection(schema:&Schema,id:u64,mut b:&[u8],selected:Option<usize>)->Result<Row>{
     if selected.is_some_and(|i|i>=schema.columns.len()){return Err(Error::Invalid("projection column index"));}
     if b.starts_with(packed_row::MAGIC){return packed_row::decode_selection(schema,id,b,selected);}
+    if b.starts_with(packed_row::COMPRESSED_MAGIC){return packed_row::decode_compressed(schema,id,b,selected);}
     if take(&mut b, 8)? != ROW_MAGIC {
         return Err(Error::Corrupt("row format"));
     }
@@ -746,7 +757,10 @@ impl RelDb {
         Self::from_db(Db::open_mode(path, REL_VERSION)?)
     }
     pub(crate) fn from_db(mut db:Db)->Result<Self>{
-        let m=db.m;let history_present=read_history(&mut db,m)?.is_some();
+        let m=db.m;let history=read_history(&mut db,m)?;let history_present=history.is_some();
+        let compression=history.as_ref().is_some_and(|h|h.compression);
+        if compression&&!db.file.pq_only(){return Err(Error::Invalid("compressed relational catalog requires mandatory PQ-only storage"));}
+        db.relational_compression=compression;
         let logical=m.count.checked_sub(u64::from(history_present)).ok_or(Error::Corrupt("catalog count"))?;
         if logical>MAX_TABLES{return Err(Error::Corrupt("catalog size"));}
         Ok(Self{db,history_present,journal_path:None,last_table:None,cached_primary_sql:None})
@@ -811,6 +825,17 @@ impl RelDb {
     pub fn create_pq_only(path:impl AsRef<Path>,ps:u32,recipient:&[u8])->Result<Self>{
         Self::from_db(Db::create_pq_only_mode(path,ps,REL_VERSION,recipient)?)
     }
+    /// Explicit no-clobber creation of a new adaptive-compression PQ database.
+    /// Never upgrades existing files. Authenticated mandatory capability is
+    /// committed before returning a usable handle.
+    #[cfg(all(feature="pq-identity",feature="experimental-relational-lz4"))]
+    pub fn create_pq_only_compressed(path:impl AsRef<Path>,ps:u32,recipient:&[u8])->Result<Self>{
+        let mut db=Db::create_pq_only_mode(path,ps,REL_VERSION,recipient)?;
+        let marker=CatalogHistory{compression:true,..CatalogHistory::default()}.encode()?;
+        let mut tx=db.transaction()?;tx.put(0,&marker)?;tx.commit()?;
+        Self::from_db(db)
+    }
+    pub fn relational_compression(&self)->bool{self.db.relational_compression}
     #[cfg(feature="pq-identity")]
     pub fn open_pq_only_anchored(path:impl AsRef<Path>,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator,
         anchor:&crate::rollback_anchor::RollbackAnchor)->Result<Self>{
@@ -930,7 +955,9 @@ impl RelDb {
         if m.version!=self.db.m.version||m.ps!=self.db.m.ps||m.generation>self.db.m.generation||m.pages>self.db.m.pages{
             return Err(Error::Corrupt("SQL read snapshot outside retained committed state"));
         }
-        let pending_history=read_history(&mut self.db,m)?.is_some();
+        let history=read_history(&mut self.db,m)?;
+        let pending_history=history.is_some();
+        if history.as_ref().is_some_and(|h|h.compression)!=self.db.relational_compression{return Err(Error::Corrupt("catalog capability changed"));}
         let mut tx=self.db.transaction()?;tx.m=m;tx.snapshot_only=true;
         Ok(RelTx{tx,failed:false,history_present:&mut self.history_present,pending_history,journal_path:None,savepoints:Vec::new(),last_table:&mut self.last_table,mixed_numeric:None,mixed_catalog:None})
     }
@@ -938,7 +965,7 @@ impl RelDb {
         self.db.usable()?;
         let m = self.db.m;
         let history=read_history(&mut self.db,m)?;
-        if history.is_some()!=self.history_present{return Err(Error::Corrupt("catalog history state"));}
+        if history.is_some()!=self.history_present||history.as_ref().is_some_and(|h|h.compression)!=self.db.relational_compression{return Err(Error::Corrupt("catalog history/capability state"));}
         let logical=m.count.checked_sub(u64::from(history.is_some())).ok_or(Error::Corrupt("catalog count"))?;
         if logical>MAX_TABLES{return Err(Error::Corrupt("catalog size"));}
         // Validate the catalog tree first, then load descriptors one at a time.
@@ -949,6 +976,7 @@ impl RelDb {
         let mut retired_count=history.names.len();
         let mut names=history.names.into_iter().collect::<BTreeSet<_>>();
 
+        let compression=self.db.relational_compression;
         let mut index_names=BTreeSet::new();
         let mut roots = BTreeSet::new();
         let mut total = 0u64;
@@ -971,6 +999,7 @@ impl RelDb {
             } else {
                 self.db
                     .verify_tree(t.root, 0, None, None, &mut |k, v| {
+                        if !compression&&v.starts_with(packed_row::COMPRESSED_MAGIC){return Err(Error::Corrupt("compressed row without authenticated catalog capability"));}
                         decode_checked_row(&t, k, v)?;
                         Ok(())
                     })?
@@ -1163,7 +1192,7 @@ impl RelTx<'_> {
     }
     pub fn insert(&mut self, name: &str, row: Row) -> Result<()> {
         if !self.is_indexed(name)?{
-            self.with_table(name, |tx, schema,cat| {let b=encode_checked_row(schema,&row.values)?;let targets=foreign_keys::targets(tx.db,cat,schema)?;foreign_keys::enforce(tx.db,&targets,&row.values)?;tx.insert(row.id,&b)?;schema.observe_insert_id(row.id);Ok(())})
+            self.with_table(name, |tx, schema,cat| {let b=encode_checked_row(schema,&row.values,tx.db.relational_compression)?;let targets=foreign_keys::targets(tx.db,cat,schema)?;foreign_keys::enforce(tx.db,&targets,&row.values)?;tx.insert(row.id,&b)?;schema.observe_insert_id(row.id);Ok(())})
         }else{self.indexed_change(name,row.id,Some(row),Change::Insert).map(|_|())}
     }
     pub fn insert_many(
@@ -1188,7 +1217,7 @@ impl RelTx<'_> {
             let mut n = 0u64;
             for row in rows {
                 let r = row?;
-                let b=encode_checked_row(schema,&r.values)?;memo.enforce(tx.db,&targets,&r.values)?;tx.insert(r.id,&b)?;schema.observe_insert_id(r.id);
+                let b=encode_checked_row(schema,&r.values,tx.db.relational_compression)?;memo.enforce(tx.db,&targets,&r.values)?;tx.insert(r.id,&b)?;schema.observe_insert_id(r.id);
                 n = n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
             }
             Ok(n)
@@ -1219,7 +1248,7 @@ impl RelTx<'_> {
             let mut memo=foreign_keys::ReferenceMemo::new();let mut n=0u64;
             for item in items{
                 if let Some(row)=item?{
-                    let bytes=encode_checked_row(t,&row.values)?;
+                    let bytes=encode_checked_row(t,&row.values,tx.db.relational_compression)?;
                     memo.enforce(tx.db,&targets,&row.values)?;
                     tx.insert(row.id,&bytes)?;t.observe_insert_id(row.id);
                     n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
@@ -1262,20 +1291,21 @@ impl RelTx<'_> {
             }
             if schema.foreign_keys.is_empty(){
                 let mut high=schema.auto_high_water;
-                let count=tx.bulk_load_sorted_owned(rows.into_iter().map(|r|{let r=r?;let bytes=encode_checked_row(schema,&r.values)?;if let Some(h)=high.as_mut(){*h=(*h).max(r.id);}Ok((r.id,bytes))}))?;
+                let compression=tx.db.relational_compression;
+                let count=tx.bulk_load_sorted_owned(rows.into_iter().map(|r|{let r=r?;let bytes=encode_checked_row(schema,&r.values,compression)?;if let Some(h)=high.as_mut(){*h=(*h).max(r.id);}Ok((r.id,bytes))}))?;
                 schema.auto_high_water=high;return Ok(count);
             }
             if tx.m.root!=0{return Err(Error::Invalid("bulk load requires a new empty store"));}
             let targets=foreign_keys::targets(tx.db,cat,schema)?;
             let mut builder=crate::PackedBuilder::new();
             let mut memo=foreign_keys::ReferenceMemo::new();
-            for r in rows{let r=r?;let b=encode_checked_row(schema,&r.values)?;memo.enforce(tx.db,&targets,&r.values)?;builder.push(tx,r.id,&b)?;schema.observe_insert_id(r.id);}
+            for r in rows{let r=r?;let b=encode_checked_row(schema,&r.values,tx.db.relational_compression)?;memo.enforce(tx.db,&targets,&r.values)?;builder.push(tx,r.id,&b)?;schema.observe_insert_id(r.id);}
             builder.finish(tx)
         })
     }
     pub fn update(&mut self, name: &str, row: Row) -> Result<()> {
         if !self.is_indexed(name)?{
-            self.with_table(name, |tx,schema,cat|{let b=encode_checked_row(schema,&row.values)?;let targets=foreign_keys::targets(tx.db,cat,schema)?;foreign_keys::enforce(tx.db,&targets,&row.values)?;tx.update(row.id,&b)})
+            self.with_table(name, |tx,schema,cat|{let b=encode_checked_row(schema,&row.values,tx.db.relational_compression)?;let targets=foreign_keys::targets(tx.db,cat,schema)?;foreign_keys::enforce(tx.db,&targets,&row.values)?;tx.update(row.id,&b)})
         }else{self.indexed_change(name,row.id,Some(row),Change::Update).map(|_|())}
     }
     /// Stream fully specified replacements in input order inside this transaction.
@@ -1313,7 +1343,7 @@ impl RelTx<'_> {
             let mut n=0u64;
             for row in rows {
                 let r=row?;
-                let b=encode_checked_row(schema,&r.values)?;
+                let b=encode_checked_row(schema,&r.values,tx.db.relational_compression)?;
                 memo.enforce(tx.db,&targets,&r.values)?;
                 tx.update(r.id,&b)?;
                 n=n.checked_add(1).ok_or(Error::Invalid("count overflow"))?;
@@ -1356,7 +1386,7 @@ impl RelTx<'_> {
                 let mut row=decode_checked_row(schema,id,&old)?;
                 transform(&schema.schema,&mut row,change)?;
                 if row.id!=id { return Err(Error::Invalid("primary ID cannot be updated")); }
-                let bytes=encode_checked_row(schema,&row.values)?;
+                let bytes=encode_checked_row(schema,&row.values,tx.db.relational_compression)?;
                 memo.enforce(tx.db,&targets,&row.values)?;
                 tx.put(id,&bytes)?;
                 affected()?;
@@ -1569,8 +1599,20 @@ mod tests {
         let mut tx=db.transaction().unwrap();assert!(tx.insert("t",Row{id:3,values:vec![a.clone()]}).is_err());assert!(tx.commit().is_err());assert_eq!(db.check().unwrap(),(1,2));
     }
     #[test]
+    fn mandatory_compression_marker_strict_and_plain_rejected(){
+        let marker=CatalogHistory{compression:true,..CatalogHistory::default()};
+        let m=marker.encode().unwrap();assert_eq!(&m[..8],PQ_COMPRESSED_HISTORY_MAGIC);assert_eq!(CatalogHistory::decode(&m).unwrap(),marker);
+        for i in 0..m.len(){assert!(CatalogHistory::decode(&m[..i]).is_err());}
+        let mut invalid=m.clone();invalid[7]=b'9';assert!(CatalogHistory::decode(&invalid).is_err());
+        let mut invalid=m.clone();invalid[8]=1;assert!(CatalogHistory::decode(&invalid).is_err());
+        let mut invalid=m.clone();invalid[16]=1;assert!(CatalogHistory::decode(&invalid).is_err());
+        let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("plain");
+        let mut db=Db::create_mode(&path,4096,REL_VERSION).unwrap();let mut tx=db.transaction().unwrap();tx.put(0,&m).unwrap();tx.commit().unwrap();drop(db);
+        assert!(RelDb::open(&path).is_err());
+    }
+    #[test]
     fn catalog_history_encoding_corruption_and_retired_cap_fail_closed(){
-        let hist=CatalogHistory{retired_max_id:9,names:vec!["a".into(),"old".into()]};
+        let hist=CatalogHistory{retired_max_id:9,names:vec!["a".into(),"old".into()],compression:false};
         let bytes=hist.encode().unwrap();assert_eq!(CatalogHistory::decode(&bytes).unwrap(),hist);
         for i in 0..bytes.len(){assert!(CatalogHistory::decode(&bytes[..i]).is_err());}
         let mut bad=hist.clone();bad.names=vec!["x".into(),"x".into()];assert!(bad.encode().is_err());
@@ -1579,7 +1621,7 @@ mod tests {
         let d=tempfile::tempdir().unwrap();let mut db=RelDb::create(d.path().join("hist.atomdb"),4096).unwrap();
         let schema=Schema{columns:vec![Column{name:"v".into(),data_type:Type::Text,nullable:true}]};
         let mut tx=db.transaction().unwrap();tx.create_table("active",schema).unwrap();tx.commit().unwrap();
-        let history=CatalogHistory{retired_max_id:100_000,names:(0..MAX_CATALOG_RETIRED).map(|i|format!("old_{i:06}")).collect()};
+        let history=CatalogHistory{retired_max_id:100_000,names:(0..MAX_CATALOG_RETIRED).map(|i|format!("old_{i:06}")).collect(),compression:false};
         let mut tx=db.db.transaction().unwrap();tx.put(0,&history.encode().unwrap()).unwrap();tx.commit().unwrap();db.history_present=true;
         assert_eq!(db.check().unwrap(),(1,0));let generation=db.stats().unwrap().generation;
         let mut tx=db.transaction().unwrap();assert!(tx.drop_table("active").is_err());assert!(tx.commit().is_err());assert_eq!(db.stats().unwrap().generation,generation);assert_eq!(db.check().unwrap(),(1,0));
@@ -1897,7 +1939,16 @@ mod tests {
 /// Build a packed logical relational copy without retaining table row collections.
 /// IDs, catalog schema and opaque validated row bytes are preserved exactly.
 pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Result<(u64,u64)> {
+    let compression=source.db.relational_compression;
+    build_packed_with_compression(source,destination,compression)
+}
+pub(crate) fn build_packed_with_compression(source:&mut RelDb,destination:&mut RelDb,compression:bool)->Result<(u64,u64)>{
     let source_meta = source.db.m;
+    if source.db.relational_compression&&!compression{return Err(Error::Invalid("compressed catalog downgrade not supported"));}
+    let add_marker=compression&&!source.history_present;
+    let marker=if add_marker{Some(Ok((0,CatalogHistory{compression:true,..CatalogHistory::default()}.encode()?)))}else{None};
+
+    if compression&&!destination.db.file.pq_only(){return Err(Error::Invalid("compressed PQ compact destination must remain PQ-only"));}
     let mut ids = Vec::new();
     source.list_tables(|table| { ids.push(table.id); Ok(true) })?;
     let mut tx = destination.db.transaction()?;
@@ -1914,7 +1965,7 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
         tx.m = Meta { pages: tx.m.pages, root: 0, count: 0, ..catalog };
         let count = tx.bulk_load_sorted(source.db.cursor_at(table_meta(source_meta, &table))?.map(|r|{
             let (id,raw)=r?;let row=decode_checked_row(&table,id,&raw)?;
-            Ok((id,encode_checked_row(&table,&row.values)?))
+            Ok((id,encode_checked_row(&table,&row.values,compression)?))
         }))?;
         if count != table.rows { return Err(Error::Corrupt("relational compaction row count mismatch")); }
         total = total.checked_add(count).ok_or(Error::Corrupt("relational compaction count overflow"))?;
@@ -1990,7 +2041,7 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
     let mut mappings = roots.into_iter();
     let rows = source.db.cursor()?.map(|row| {
         let (id, bytes) = row?;
-        if id==0{CatalogHistory::decode(&bytes)?;return Ok((id,bytes));}
+        if id==0{let mut history=CatalogHistory::decode(&bytes)?;history.compression=compression;return Ok((id,history.encode()?));}
         let (expected_id, root, count,index_roots) = mappings.next().ok_or(Error::Corrupt("missing compacted table root"))?;
         if id != expected_id { return Err(Error::Corrupt("compacted catalog order mismatch")); }
         let mut table = cat_decode(id, &bytes, source_meta.root, source_meta.pages)?;
@@ -2003,22 +2054,32 @@ pub(crate) fn build_packed(source: &mut RelDb, destination: &mut RelDb) -> Resul
         }
         Ok((id, cat_encode(&table)?))
     });
-    let tables = tx.bulk_load_sorted(rows)?;
-    if tables != source_meta.count || mappings.next().is_some() {
+    let tables = tx.bulk_load_sorted(marker.into_iter().chain(rows))?;
+    if tables != source_meta.count.checked_add(u64::from(add_marker)).ok_or(Error::Corrupt("catalog count overflow"))? || mappings.next().is_some() {
         return Err(Error::Corrupt("compacted catalog length mismatch"));
     }
     tx.commit()?;
-    destination.history_present=source.history_present;
-    let logical=tables.checked_sub(u64::from(source.history_present)).ok_or(Error::Corrupt("catalog count"))?;
+    destination.history_present=source.history_present||add_marker;
+    destination.db.relational_compression=compression;
+    let logical=tables.checked_sub(u64::from(destination.history_present)).ok_or(Error::Corrupt("catalog count"))?;
     Ok((logical,total))
 }
 
 /// Compare exactly the visible logical catalog and every raw encoded row.
 /// The physical roots necessarily differ in a compacted copy.
 pub(crate) fn compare_packed(source: &mut RelDb, destination: &mut RelDb) -> Result<()> {
+    compare_packed_with_compression(source,destination,false)
+}
+pub(crate) fn compare_packed_with_compression(source:&mut RelDb,destination:&mut RelDb,allow_upgrade:bool)->Result<()>{
     let source_meta = source.db.m;
     let dest_meta = destination.db.m;
-    if source_meta.count != dest_meta.count || source.db.get_at(source_meta,0)?!=destination.db.get_at(dest_meta,0)? { return Err(Error::Corrupt("compacted catalog history/count mismatch")); }
+    if allow_upgrade{
+        if !destination.db.relational_compression||!destination.db.file.pq_only(){return Err(Error::Corrupt("missing migrated PQ compression capability"));}
+        let mut a=read_history(&mut source.db,source_meta)?.unwrap_or_default();
+        let b=read_history(&mut destination.db,dest_meta)?.ok_or(Error::Corrupt("missing migrated capability"))?;
+        a.compression=true;
+        if a!=b||source_meta.count.checked_sub(u64::from(source.history_present))!=dest_meta.count.checked_sub(u64::from(destination.history_present)){return Err(Error::Corrupt("migrated catalog history/count mismatch"));}
+    }else if source_meta.count != dest_meta.count || source.db.get_at(source_meta,0)?!=destination.db.get_at(dest_meta,0)? { return Err(Error::Corrupt("compacted catalog history/count mismatch")); }
     let mut ids = Vec::new();
     source.list_tables(|table| { ids.push(table.id); Ok(true) })?;
     let mut dest_ids = Vec::new();
@@ -2424,6 +2485,7 @@ impl RelTx<'_>{
             if !old.foreign_keys.is_empty()||!old.referenced_by.is_empty(){foreign_keys::verify(self.tx.db,cat,&old)?;}
             self.tx.m=Meta{root:0,count:0,..cat};
             let mut builder=crate::PackedBuilder::new();
+            let compression=self.tx.db.relational_compression;
             let mut next=if old.root==0{None}else{Some(0u64)};
             while let Some(lo)=next{
                 let mut rows=Vec::with_capacity(INDEX_BATCH);
@@ -2431,7 +2493,7 @@ impl RelTx<'_>{
                 self.tx.db.walk(old.root,cat.pages,0,lo,u64::MAX,&mut|id,raw|{
                     let mut row=decode_checked_row(&old,id,raw)?;
                     row.values.push(fill.clone());
-                    let encoded=encode_checked_row(&new,&row.values)?;
+                    let encoded=encode_checked_row(&new,&row.values,compression)?;
                     if encoded.len()>crate::MAX_VALUE{return Err(Error::Invalid("row byte limit"));}
                     let cost=encoded.len().checked_add(64).ok_or(Error::Invalid("migration memory overflow"))?;
                     let size=bytes.checked_add(cost).ok_or(Error::Invalid("migration memory overflow"))?;
@@ -2728,7 +2790,7 @@ impl RelTx<'_>{
             let cat=self.tx.m;self.mixed_catalog=Some(cat);self.tx.m=table_meta(cat,t);
         }
         let cat=Meta{pages:self.tx.m.pages,..self.mixed_catalog.ok_or(Error::Corrupt("missing mixed catalog"))?};
-        let encoded=row.as_ref().map(|r|encode_checked_row(t,&r.values)).transpose()?;
+        let encoded=row.as_ref().map(|r|encode_checked_row(t,&r.values,self.tx.db.relational_compression)).transpose()?;
         let states=self.mixed_numeric.as_mut().ok_or(Error::Corrupt("missing mixed posting overlay"))?;
         for (idx,i) in t.indexes.iter().enumerate(){
             let a=row_key(t,i,old.as_ref())?;let b=row_key(t,i,row.as_ref())?;
@@ -2766,7 +2828,7 @@ impl RelTx<'_>{
                 Change::Delete if old.is_none()=>return Ok(false),
                 _=>{}
             }
-            let encoded=row.as_ref().map(|r|encode_checked_row(t,&r.values)).transpose()?;
+            let encoded=row.as_ref().map(|r|encode_checked_row(t,&r.values,self.tx.db.relational_compression)).transpose()?;
             if let Some(r)=&row{let targets=foreign_keys::targets(self.tx.db,cat,t)?;foreign_keys::enforce(self.tx.db,&targets,&r.values)?;}
             for idx in 0..t.indexes.len(){
                 let mut i=t.indexes[idx].clone();

@@ -10,7 +10,7 @@ void main(List<String> args){
  final owner=lib.generatePqOwner(),next=lib.generatePqOwner();
  final p='${d.path}/db.atomdb';AtomDatabase? db;
  try{
-  db=lib.createPqOnly(p,owner.publicKey);
+  db=lib.createPqOnly(p,owner.publicKey,compression:Platform.environment['ATOMDB_REQUIRE_ADAPTIVE_COMPRESSION']=='1');
   db.sql('CREATE TABLE t(id UNSIGNED PRIMARY KEY,word TEXT)');
   final g=db.nativeGeneration();
   db.sql('INSERT INTO t VALUES(?,?); INSERT INTO t VALUES(?,?)',params:[AtomUnsigned(BigInt.one),'မြန်မာ',AtomUnsigned(BigInt.two),'🔐'],atomicBatch:true);

@@ -51,12 +51,15 @@ class Handle {
 }
 class Database extends Handle {
   constructor(file, options = {}) {
-    const {create=false, password=null, key=null, journaled=false,pqOnly=null}=options;
+    const {create=false, password=null, key=null, journaled=false,pqOnly=null,compression=false}=options;
+    if(typeof compression!=="boolean"||(compression&&(!create||pqOnly===null)))throw new TypeError("compression is an explicit new PQ relational database option");
     if(pqOnly!==null){
       if(password!==null||key!==null||journaled)throw new TypeError('PQ-only database cannot use password/key fallback or journaled mode');
       const {publicKey,privateKey=null,anchor=null}=pqOnly;
       if(!Buffer.isBuffer(publicKey)||publicKey.length!==1184||(!create&&(!Buffer.isBuffer(privateKey)||privateKey.length!==2400||!Buffer.isBuffer(anchor)||anchor.length!==112)))throw new TypeError('PQ owner public key, and private key + trusted anchor for open, required');
-      super(native.pqOpen(file,create,publicKey,privateKey||Buffer.alloc(0),anchor||Buffer.alloc(0)));return;
+      if(compression&&native.pqCompressionCapability?.()!==1)throw new Error('adaptive relational compression unavailable');
+      const args=[file,create,publicKey,privateKey||Buffer.alloc(0),anchor||Buffer.alloc(0)];
+      if(compression)args.push(true);super(native.pqOpen(...args));return;
     }
     if(password!==null && (!Buffer.isBuffer(password)||password.length===0))throw new TypeError('password must be a non-empty Buffer');
     if(key!==null && (!Buffer.isBuffer(key)||key.length!==32||password===null))throw new TypeError('key requires password and a 32-byte Buffer');
@@ -79,4 +82,5 @@ class RemoteDatabase extends Handle {
 function int64(value){if(typeof value!=='bigint')throw new TypeError('int64 requires BigInt');return Object.freeze({type:'i64',value});}
 function generatePqOwner(){return native.pqGenerate();}
 function pqOwnerCapability(){return native.pqCapability();}
-module.exports={Database,RemoteDatabase,int64,generatePqOwner,pqOwnerCapability};
+function pqCompressionCapability(){return native.pqCompressionCapability?.()??0;}
+module.exports={Database,RemoteDatabase,int64,generatePqOwner,pqOwnerCapability,pqCompressionCapability};

@@ -269,17 +269,28 @@ pub fn pq_only_raw(source:&mut Db,destination:impl AsRef<Path>,owner:&dyn crate:
 }
 #[cfg(feature="pq-identity")]
 pub fn pq_only_relational(source:&mut crate::relational::RelDb,destination:impl AsRef<Path>,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator)->Result<PqCompactReport>{
-    let dest=destination.as_ref();let stats=source.stats()?;
+    pq_only_relational_policy(source,destination.as_ref(),owner,false)
+}
+/// Explicit fresh-DEK migration into a new compressed PQ-only database.
+/// Destination no-clobber, full logical/constraint/index comparison, no source change.
+#[cfg(all(feature="pq-identity",feature="experimental-relational-lz4"))]
+pub fn pq_only_relational_compressed(source:&mut crate::relational::RelDb,destination:impl AsRef<Path>,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator)->Result<PqCompactReport>{
+    pq_only_relational_policy(source,destination.as_ref(),owner,true)
+}
+#[cfg(feature="pq-identity")]
+fn pq_only_relational_policy(source:&mut crate::relational::RelDb,destination:&Path,owner:&dyn crate::pq_dek_envelope::OwnerDecapsulator,upgrade:bool)->Result<PqCompactReport>{
+    let dest=destination;let stats=source.stats()?;
     if stats.format_version!=2{return Err(Error::Invalid("relational PQ copy requires native relational mode"));}
     check_source(stats)?;let expected=source.check()?;
     let (path,db)=pq_staging(dest,stats,owner)?;
     let mut target=crate::relational::RelDb::from_db(db)?;
-    let actual=crate::relational::build_packed(source,&mut target)?;
+    let compression=upgrade||source.relational_compression();
+    let actual=crate::relational::build_packed_with_compression(source,&mut target,compression)?;
     if actual!=expected{return Err(Error::Corrupt("PQ copied relational count mismatch"));}
     let anchor=target.capture_rollback_anchor()?;drop(target);
     let mut target=crate::relational::RelDb::open_pq_only_anchored(&path,owner,&anchor)?;
     if target.check()?!=expected{return Err(Error::Corrupt("PQ copied relational integrity mismatch"));}
-    crate::relational::compare_packed(source,&mut target)?;
+    crate::relational::compare_packed_with_compression(source,&mut target,upgrade)?;
     let copy=report(stats,target.stats()?,actual.0,actual.1);drop(target);
     crate::backup::publish(path,dest)?;Ok(PqCompactReport{copy,anchor})
 }

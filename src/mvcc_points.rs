@@ -340,7 +340,7 @@ impl RelPointTransaction{
     }
     fn stage(&mut self,table:TableInfo,id:u64,kind:Kind,row:Option<Row>)->Result<()>{
         check_ops(self.ops.len(),self.limits.max_operations)?;
-        let bytes=match row{Some(r)=>relational::encode_checked_row(&table,&r.values)?,None=>Vec::new()};
+        let bytes=match row{Some(r)=>relational::encode_checked_row(&table,&r.values,false)?,None=>Vec::new()};
         let next=charge(self.used,bytes.len(),self.limits.max_write_bytes)?;
         let name=table.name;
         let idx=self.ops.len();self.latest.insert((name.clone(),id),idx);

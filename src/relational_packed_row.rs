@@ -1,6 +1,41 @@
 //! Bounded lossless packed relational row codec. Existing ATROW002 remains readable.
 use super::*;
 pub(super) const MAGIC:&[u8;8]=b"ATROW003";
+/// Versioned compressed row marker. Only authenticated compression-enabled
+/// catalogs can be written with this codec.
+pub(super) const COMPRESSED_MAGIC:&[u8;8]=b"ATROW004";
+const COMPRESSED_HEADER:usize=12;
+pub(super) const MIN_COMPRESS_BYTES:usize=256;
+/// Row-local only: no dictionary, shared compression state, or cross-row history.
+#[cfg(feature="experimental-relational-lz4")]
+#[inline(never)]
+pub(super) fn maybe_compress(packed:&[u8])->Option<Vec<u8>>{
+    if packed.len()<MIN_COMPRESS_BYTES||packed.len()>MAX_VALUE{return None;}
+    let payload=lz4_flex::block::compress(packed);
+    // Require useful savings and avoid expanding incompressible values.
+    if payload.len().checked_add(COMPRESSED_HEADER+32)? >= packed.len(){return None;}
+    let mut out=Vec::with_capacity(COMPRESSED_HEADER+payload.len());
+    out.extend_from_slice(COMPRESSED_MAGIC);
+    out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+    out.extend_from_slice(&payload);
+    Some(out)
+}
+pub(super) fn decode_compressed(schema:&Schema,id:u64,b:&[u8],selected:Option<usize>)->Result<Row>{
+    if b.len()<COMPRESSED_HEADER||b.len()>MAX_VALUE||!b.starts_with(COMPRESSED_MAGIC){
+        return Err(Error::Corrupt("compressed row format"));
+    }
+    let len=u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
+    // Reject oversized logical rows before allocating even for hostile inputs.
+    if !(MIN_COMPRESS_BYTES..=MAX_VALUE).contains(&len)||b.len().checked_add(32).is_none_or(|n|n>=len){
+        return Err(Error::Corrupt("compressed row length"));
+    }
+    let mut plain=zeroize::Zeroizing::new(vec![0u8;len]);
+    let wrote=lz4_flex::block::decompress_into(&b[COMPRESSED_HEADER..],&mut plain)
+        .map_err(|_|Error::Corrupt("compressed row LZ4"))?;
+    if wrote!=len{return Err(Error::Corrupt("compressed row decoded length"));}
+    decode_selection(schema,id,&plain,selected)
+}
+
 fn var(out:&mut Vec<u8>,mut n:u64){while n>=128{out.push((n as u8&127)|128);n>>=7;}out.push(n as u8);}
 fn read_var(b:&mut &[u8])->Result<u64>{
     // Most real-world IDs, counters and lengths fit one byte.
@@ -136,6 +171,28 @@ fn decode_fields(schema:&Schema,mut b:&[u8],selected:Option<usize>,mut emit:impl
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[cfg(feature="experimental-relational-lz4")]
+    #[test]
+    fn experimental_compression_roundtrip_hostile_bounds_and_projection(){
+        let s=Schema{columns:vec![Column{name:"n".into(),data_type:Type::Unsigned,nullable:false},Column{name:"v".into(),data_type:Type::Text,nullable:false}]};
+        let values=vec![Value::Unsigned(98),Value::Text("မြန်မာစာ Myanmar  ".repeat(500))];
+        let p=encode(&values);
+        let c=maybe_compress(&p).unwrap();
+        assert!(c.len()<p.len()/2);
+        assert_eq!(decode_compressed(&s,1,&c,None).unwrap().values,values);
+        assert_eq!(decode_compressed(&s,1,&c,Some(0)).unwrap().values,vec![Value::Unsigned(98)]);
+        for n in 0..c.len(){assert!(decode_compressed(&s,1,&c[..n],None).is_err());}
+        let mut extra=c.clone();extra.push(0xff);assert!(decode_compressed(&s,1,&extra,None).is_err());
+        for n in [0u32,255,u32::MAX,(p.len()-1) as u32,(p.len()+1) as u32] {
+            let mut bad=c.clone();bad[8..12].copy_from_slice(&n.to_le_bytes());
+            assert!(decode_compressed(&s,1,&bad,None).is_err());
+        }
+        // Even a projection validates the unselected field's UTF-8.
+        let mut bad=p.clone();*bad.last_mut().unwrap()=0xff;
+        let bad=maybe_compress(&bad).unwrap();
+        assert!(decode_compressed(&s,1,&bad,Some(0)).is_err());
+        assert!(maybe_compress(&encode(&[Value::Unsigned(1)])).is_none());
+    }
     #[test]
     fn all_scalar_extremes_bitmap_and_exact_real_bits(){
         let schema=Schema{columns:vec![

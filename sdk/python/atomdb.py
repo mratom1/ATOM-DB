@@ -205,6 +205,13 @@ class PqOwnerKeyPair:
     def __exit__(self,*_):self.close()
 
 class Database(_Handle):
+    @staticmethod
+    def pq_compression_capability(library=None):
+        native=_Handle();native._init(library)
+        try:cap=native.lib.atomdb_pq_compression_capability
+        except AttributeError:return 0
+        cap.argtypes=[];cap.restype=c.c_uint32
+        return int(cap())
     def __init__(self,library,path,*,create=False,password=None,key=None,journaled=False):
         self._init(library);L=self.lib
         L.atomdb_open.argtypes=[c.c_char_p,c.c_size_t,c.c_uint32,c.c_uint32,c.c_char_p,c.c_size_t,c.c_char_p,c.c_size_t,c.POINTER(c.c_uint64)];L.atomdb_open.restype=c.c_int32
@@ -216,14 +223,20 @@ class Database(_Handle):
         if password is not None and not pw:raise AtomError("empty encrypted database password")
         self._check(L.atomdb_open(p,len(p),flags,0,pw,len(pw),k,len(k),c.byref(self.handle)))
     @classmethod
-    def create_pq_only(cls,library,path,owner_public,*,page_size=4096):
+    def create_pq_only(cls,library,path,owner_public,*,page_size=4096,compression=False):
         if not isinstance(owner_public,bytes) or len(owner_public)!=1184:raise AtomError("invalid owner public key")
         db=cls.__new__(cls);db._init(library);db._bind_local_sql(db.lib)
         try:fn=db.lib.atomdb_pq_only_create
         except AttributeError:raise AtomError("native SDK lacks mandatory PQ-only create")
         fn.argtypes=[c.c_char_p,c.c_size_t,c.c_uint32,c.c_uint32,c.c_char_p,c.c_size_t,c.POINTER(c.c_uint64)];fn.restype=c.c_int32
         p=str(Path(path).resolve()).encode("utf-8")
-        db._check(fn(p,len(p),1,page_size,owner_public,len(owner_public),c.byref(db.handle)))
+        if not isinstance(compression,bool):raise AtomError("compression must be Boolean")
+        if compression:
+            try:cap=db.lib.atomdb_pq_compression_capability
+            except AttributeError:raise AtomError("native SDK lacks adaptive relational compression")
+            cap.argtypes=[];cap.restype=c.c_uint32
+            if cap()!=1:raise AtomError("adaptive relational compression unavailable")
+        db._check(fn(p,len(p),2 if compression else 1,page_size,owner_public,len(owner_public),c.byref(db.handle)))
         return db
     @classmethod
     def open_pq_only(cls,library,path,owner,anchor):

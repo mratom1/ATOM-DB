@@ -44,7 +44,7 @@ if((Database.PqOwnerCapability()&2)!=0){
         using var first=PqOwnerKeyPair.Generate();
         using var second=PqOwnerKeyPair.Generate();
         byte[] anchor,newAnchor;
-        using(var d=Database.CreatePqOnly(data,first.PublicKey)){
+        using(var d=Environment.GetEnvironmentVariable("ATOMDB_REQUIRE_ADAPTIVE_COMPRESSION")=="1"?Database.CreatePqOnlyCompressed(data,first.PublicKey):Database.CreatePqOnly(data,first.PublicKey)){
             d.Execute("CREATE TABLE t(id UNSIGNED PRIMARY KEY,word TEXT)");
             ulong initial=d.NativeGeneration();
             d.ExecuteAtomicBatch("INSERT INTO t VALUES(?,?); INSERT INTO t VALUES(?,?)",[1UL,"မြန်မာ",2UL,"🔐"]);

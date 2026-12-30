@@ -93,6 +93,7 @@ public final class AtomDatabase implements AutoCloseable {
         @Override public void close(){java.util.Arrays.fill(privateKey,(byte)0);}
     }
     public static int pqOwnerCapability(){return nativePqCapability();}
+    public static int pqCompressionCapability(){return nativePqCompressionCapability();}
     public static PqOwner generatePqOwner(){
         if((pqOwnerCapability()&2)==0)throw new IllegalStateException("mandatory PQ owner unavailable");
         PqOwner owner=new PqOwner(new byte[1184],new byte[2400]);
@@ -102,6 +103,12 @@ public final class AtomDatabase implements AutoCloseable {
         if((pqOwnerCapability()&2)==0)throw new IllegalStateException("mandatory PQ owner unavailable");
         if(publicKey==null||publicKey.length!=1184)throw new IllegalArgumentException("invalid owner public key");
         return new AtomDatabase(nativePqOpen(utf8(path),true,relational,4096,publicKey,null,null));
+    }
+    /** Explicit new relational adaptive-compression PQ database. */
+    public static AtomDatabase createPqOnlyCompressed(String path,byte[] publicKey){
+        if(nativePqCompressionCapability()!=1)throw new IllegalStateException("adaptive relational compression unavailable");
+        if(publicKey==null||publicKey.length!=1184)throw new IllegalArgumentException("invalid owner public key");
+        return new AtomDatabase(nativePqCreateCompressed(utf8(path),4096,publicKey));
     }
     public static AtomDatabase openPqOnly(String path,boolean relational,PqOwner owner,byte[] anchor){
         if((pqOwnerCapability()&2)==0)throw new IllegalStateException("mandatory PQ owner unavailable");
@@ -202,6 +209,8 @@ public final class AtomDatabase implements AutoCloseable {
     private static native boolean nativeSql(long handle,byte[] sql,int[] tags,long[] bits,double[] real,byte[][] data,SqlVisitor visitor);
     private static native boolean nativeSqlBatch(long handle,byte[] sql,int[] tags,long[] bits,double[] real,byte[][] data,SqlVisitor visitor);
     private static native int nativePqCapability();
+    private static native int nativePqCompressionCapability();
+    private static native long nativePqCreateCompressed(byte[] path,int page,byte[] publicKey);
     private static native void nativePqGenerate(byte[] publicKey,byte[] privateKey);
     private static native long nativePqOpen(byte[] path,boolean create,boolean relational,int page,byte[] publicKey,byte[] privateKey,byte[] anchor);
     private static native long nativeCommittedGeneration(long handle);

@@ -178,6 +178,11 @@ pub extern "C" fn atomdb_abi_version()->u32{ABI_VERSION}
 /// mandatory ATOMENC3. Default non-PQ builds fail closed on these APIs.
 #[unsafe(no_mangle)]
 pub extern "C" fn atomdb_pq_owner_capability()->u32{if cfg!(feature="pq-identity"){3}else{0}}
+/// New authenticated relational compression creation capability.
+#[unsafe(no_mangle)]
+pub extern "C" fn atomdb_pq_compression_capability()->u32{
+    u32::from(cfg!(all(feature="pq-identity",feature="experimental-relational-lz4")))
+}
 #[unsafe(no_mangle)]
 #[allow(unused_variables)]
 pub unsafe extern "C" fn atomdb_pq_owner_keypair(public_out:*mut u8,public_len:usize,private_out:*mut u8,private_len:usize)->i32{
@@ -200,7 +205,8 @@ pub unsafe extern "C" fn atomdb_pq_owner_keypair(public_out:*mut u8,public_len:u
         }
     })
 }
-/// New no-clobber mandatory PQ-only native file. relational=1 or raw=0.
+/// New no-clobber mandatory PQ-only native file. 0=raw, 1=legacy relational,
+/// 2=explicit adaptive-compression relational (new authenticated format).
 #[unsafe(no_mangle)]
 #[allow(unused_variables)]
 pub unsafe extern "C" fn atomdb_pq_only_create(path:*const u8,path_len:usize,relational:u32,page_size:u32,
@@ -211,10 +217,18 @@ pub unsafe extern "C" fn atomdb_pq_only_create(path:*const u8,path_len:usize,rel
         #[cfg(not(feature="pq-identity"))] {Err(failure(INVALID,"PQ owner capability unavailable"))}
         #[cfg(feature="pq-identity")] {
             let p=unsafe{read_utf8(path,path_len,MAX_PATH)?};
-            if p.is_empty()||p.contains('\0')||relational>1{return Err(failure(INVALID,"invalid PQ create arguments"));}
+            if p.is_empty()||p.contains('\0')||relational>2{return Err(failure(INVALID,"invalid PQ create arguments"));}
             let public=unsafe{read_bytes(public_key,public_len,crate::pq_dek_envelope::PUBLIC_KEY_BYTES)?};
             let ps=if page_size==0{4096}else{page_size};
-            let db=if relational==1{Database::Rel(RelDb::create_pq_only(p,ps,public)?)}else{Database::Raw(Db::create_pq_only(p,ps,public)?)};
+            let db=match relational{
+                0=>Database::Raw(Db::create_pq_only(p,ps,public)?),
+                1=>Database::Rel(RelDb::create_pq_only(p,ps,public)?),
+                2=>{
+                    #[cfg(feature="experimental-relational-lz4")] {Database::Rel(RelDb::create_pq_only_compressed(p,ps,public)?)}
+                    #[cfg(not(feature="experimental-relational-lz4"))] {return Err(failure(INVALID,"adaptive relational compression unavailable"));}
+                }
+                _=>unreachable!()
+            };
             unsafe{out.write(register(db)?);}Ok(())
         }
     })

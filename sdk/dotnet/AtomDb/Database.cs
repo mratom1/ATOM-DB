@@ -31,6 +31,7 @@ internal static unsafe class Native {
     [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern int atomdb_remote_query(ulong h,byte* sql,nuint len,Value* parameters,nuint count,ulong mask,uint rows,uint bytes,Callback? cb,IntPtr user);
     [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern uint atomdb_pq_owner_capability();
     [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern int atomdb_pq_owner_keypair(byte* pub,nuint pubLen,byte* priv,nuint privLen);
+    [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern uint atomdb_pq_compression_capability();
     [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern int atomdb_pq_only_create(byte* path,nuint pathLen,uint relational,uint pageSize,byte* pub,nuint pubLen,out ulong h);
     [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern int atomdb_pq_only_open_anchored(byte* path,nuint pathLen,uint relational,byte* pub,nuint pubLen,byte* priv,nuint privLen,byte* anchor,nuint anchorLen,out ulong h);
     [DllImport(Lib,CallingConvention=CallingConvention.Cdecl)] internal static extern int atomdb_capture_rollback_anchor(ulong h,byte* anchor,nuint len);
@@ -76,11 +77,17 @@ public sealed unsafe class Database:IDisposable {
         fixed(byte* p=file)fixed(byte* pp=pw)fixed(byte* kp=k){Native.Check(Native.atomdb_open(p,(nuint)file.Length,flags,0,pp,(nuint)pw.Length,kp,(nuint)k.Length,out ulong h));return new Database(h);}
     }
     public static uint PqOwnerCapability()=>Native.atomdb_pq_owner_capability();
-    public static Database CreatePqOnly(string path,byte[] publicKey,uint pageSize=4096){
+    public static uint PqCompressionCapability()=>Native.atomdb_pq_compression_capability();
+    public static Database CreatePqOnly(string path,byte[] publicKey,uint pageSize=4096)=>CreatePqOnlyPolicy(path,publicKey,pageSize,1);
+    public static Database CreatePqOnlyCompressed(string path,byte[] publicKey,uint pageSize=4096){
+        if(Native.atomdb_pq_compression_capability()!=1)throw new AtomDbException(2,"adaptive relational compression unavailable");
+        return CreatePqOnlyPolicy(path,publicKey,pageSize,2);
+    }
+    private static Database CreatePqOnlyPolicy(string path,byte[] publicKey,uint pageSize,uint mode){
         Native.CheckAbi();if((PqOwnerCapability()&2)==0)throw new AtomDbException(2,"mandatory PQ owner capability unavailable");
         if(publicKey.Length!=1184)throw new ArgumentException("invalid PQ owner public key");
         var f=Encoding.UTF8.GetBytes(Path.GetFullPath(path));
-        fixed(byte* p=f)fixed(byte* k=publicKey){Native.Check(Native.atomdb_pq_only_create(p,(nuint)f.Length,1,pageSize,k,1184,out ulong h));return new Database(h);}
+        fixed(byte* p=f)fixed(byte* k=publicKey){Native.Check(Native.atomdb_pq_only_create(p,(nuint)f.Length,mode,pageSize,k,1184,out ulong h));return new Database(h);}
     }
     public static Database OpenPqOnly(string path,PqOwnerKeyPair owner,byte[] anchor){
         Native.CheckAbi();if((PqOwnerCapability()&2)==0)throw new AtomDbException(2,"mandatory PQ owner capability unavailable");

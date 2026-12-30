@@ -200,6 +200,13 @@ JNIEXPORT void JNICALL Java_com_atomdb_AtomDatabase_nativePqGenerate(JNIEnv *e,j
     if(rc==ATOMDB_OK){(*e)->SetByteArrayRegion(e,pub,0,sizeof p,(jbyte*)p);if(!(*e)->ExceptionCheck(e))(*e)->SetByteArrayRegion(e,priv,0,sizeof k,(jbyte*)k);}
     volatile uint8_t *w=k;for(size_t i=0;i<sizeof k;i++)w[i]=0;error(e,rc);
 }
+JNIEXPORT jint JNICALL Java_com_atomdb_AtomDatabase_nativePqCompressionCapability(JNIEnv *e,jclass c){(void)e;(void)c;return (jint)atomdb_pq_compression_capability();}
+JNIEXPORT jlong JNICALL Java_com_atomdb_AtomDatabase_nativePqCreateCompressed(JNIEnv *e,jclass c,jbyteArray path,jint page,jbyteArray pub){
+    (void)c;bytes p={0},u={0};uint64_t h=0;
+    if(input(e,path,32768,&p)&&input(e,pub,ATOMDB_PQ_PUBLIC_KEY_BYTES,&u))
+        error(e,atomdb_pq_only_create(p.p,p.n,2,(uint32_t)page,u.p,u.n,&h));
+    wipe(&p);wipe(&u);return (jlong)h;
+}
 JNIEXPORT jlong JNICALL Java_com_atomdb_AtomDatabase_nativePqOpen(JNIEnv *e,jclass c,jbyteArray path,jboolean create,jboolean relational,jint page,jbyteArray pub,jbyteArray priv,jbyteArray anchor){
     (void)c;bytes p={0},u={0},k={0},a={0};atomdb_handle h=0;
     if(input(e,path,32768,&p)&&input(e,pub,ATOMDB_PQ_PUBLIC_KEY_BYTES,&u)&&input(e,priv,ATOMDB_PQ_PRIVATE_KEY_BYTES,&k)&&input(e,anchor,ATOMDB_ROLLBACK_ANCHOR_BYTES,&a)){

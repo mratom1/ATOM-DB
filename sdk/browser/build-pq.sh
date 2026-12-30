@@ -8,7 +8,9 @@ export PATH="$WASI_SDK_PATH/bin:$PATH"
 crt="$(rustc --print sysroot)/lib/rustlib/wasm32-wasip1/lib/self-contained/crt1-reactor.o"
 test -f "$crt"
 target_dir="${ATOMDB_PQ_TARGET_DIR:-target/browser-pq-reactor}"
-CARGO_TARGET_DIR="$target_dir" cargo rustc --release --locked --no-default-features --features browser-session,pq-identity --lib --target wasm32-wasip1 --crate-type cdylib -- -C link-arg="$crt" -C link-arg=--export=_initialize
+features=browser-session,pq-identity
+if [ "${ATOMDB_ADAPTIVE_PQ:-0}" = 1 ]; then features="$features,experimental-relational-lz4"; fi
+CARGO_TARGET_DIR="$target_dir" cargo rustc --release --locked --no-default-features --features "$features" --lib --target wasm32-wasip1 --crate-type cdylib -- -C link-arg="$crt" -C link-arg=--export=_initialize
 mkdir -p sdk/browser/dist
 cp "$target_dir/wasm32-wasip1/release/atomdb.wasm" sdk/browser/dist/atomdb-pq-reactor.wasm
 node --input-type=module - <<'JS'

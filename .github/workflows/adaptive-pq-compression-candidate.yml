@@ -1,0 +1,123 @@
+name: Adaptive PQ compression candidate (not release)
+on:
+  push:
+    branches: ['candidate/pq-compression-0.4.2']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo +1.90.0 test --release --locked --features pq-identity,experimental-relational-lz4 --test pq_only
+      - run: |
+          cargo +1.90.0 test --release --locked --features pq-identity,experimental-relational-lz4 --lib relational::packed_row::tests::
+      - run: cargo +1.90.0 test --release --locked --features pq-identity,experimental-relational-lz4 --lib mandatory_compression_marker
+  native-sdk-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+      CARGO_BUILD_JOBS: '2'
+      ATOMDB_REQUIRE_ADAPTIVE_COMPRESSION: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.13'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.14.5'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo +1.90.0 build --release --locked --features pq-identity,experimental-relational-lz4 --lib
+      - name: Actual C ABI adaptive creation and anchor reopen
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude sdk/c/adaptive-pq-smoke.c -L"$PWD/target/release" -latomdb -Wl,-rpath,"$PWD/target/release" -o /tmp/atom-compression-smoke
+          /tmp/atom-compression-smoke "$(mktemp -d)/compressed.atomdb"
+      - name: Actual Go SDK adaptive creation and anchor reopen
+        working-directory: sdk/go
+        run: |
+          export CGO_LDFLAGS="-L$GITHUB_WORKSPACE/target/release -Wl,-rpath,$GITHUB_WORKSPACE/target/release"
+          export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/release"
+          go test -v -run TestAdaptivePQCompression ./...
+      - name: Actual Python SDK adaptive PQ
+        run: |
+          PYTHONPATH=sdk/python ATOMDB_NATIVE_LIBRARY="$PWD/target/release/libatomdb.so" python3 sdk/python/test_adaptive_pq.py
+      - name: Actual Node SDK adaptive PQ
+        run: |
+          inc="$(dirname "$(dirname "$(command -v node)")")/include/node"
+          test -f "$inc/node_api.h"
+          g++ -std=c++17 -shared -fPIC -DNAPI_VERSION=8 -I"$inc" sdk/node/addon.cc -L"$PWD/target/release" -latomdb -Wl,-rpath,"$PWD/target/release" -o /tmp/atomdb.node
+          ATOMDB_NODE_ADDON=/tmp/atomdb.node node sdk/node/adaptive-pq-smoke.cjs
+      - name: .NET SDK PQ adaptive marker and anchor
+        run: ATOMDB_NATIVE_LIBRARY="$PWD/target/release/libatomdb.so" ATOMDB_REQUIRE_PQ=1 dotnet run --project sdk/dotnet/Smoke -c Release
+      - name: Dart FFI SDK PQ adaptive marker and anchor
+        working-directory: sdk/dart
+        run: |
+          dart pub get --enforce-lockfile
+          dart run test/pq_only.dart "$GITHUB_WORKSPACE/target/release/libatomdb.so"
+      - name: Java JNI PQ adaptive marker and anchor
+        run: |
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          mkdir "$temp/classes" "$temp/fixtures"
+          cc -std=c11 -shared -fPIC -Wall -Wextra -Werror -Iinclude -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" sdk/android/native/atomdb_jni.c -L"$PWD/target/release" -latomdb -Wl,-rpath,"$PWD/target/release" -o "$temp/libatomdb_jni.so"
+          javac --release 8 -encoding UTF-8 -Xlint:all,-options -Werror -d "$temp/classes" sdk/android/java/com/atomdb/AtomDatabase.java
+          javac -encoding UTF-8 -cp "$temp/classes" -d "$temp/classes" sdk/android/test/com/atomdb/PqSmoke.java
+          java -Djava.library.path="$PWD/target/release:$temp" -cp "$temp/classes" com.atomdb.PqSmoke "$temp/fixtures"
+  browser-pq:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: rustup toolchain install 1.90.0 --profile minimal --target wasm32-wasip1
+      - name: Obtain pinned official WASI SDK 35.0
+        run: |
+          curl -fLsS --retry 2 https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz -o wasi-sdk.tgz
+          echo '92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72  wasi-sdk.tgz' | sha256sum -c -
+          mkdir wasi-sdk && tar xzf wasi-sdk.tgz -C wasi-sdk --strip-components=1
+      - run: RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build.sh
+      - run: ATOMDB_ADAPTIVE_PQ=1 WASI_SDK_PATH="$PWD/wasi-sdk" RUSTUP_TOOLCHAIN=1.90.0 bash sdk/browser/build-pq.sh
+      - working-directory: sdk/browser
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      - working-directory: sdk/browser
+        env:
+          ATOMDB_BROWSER: ${{ matrix.browser }}
+          ATOMDB_ADAPTIVE_PQ: '1'
+        run: node pq-test.cjs

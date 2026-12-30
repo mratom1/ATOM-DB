@@ -24,7 +24,8 @@ func (k *PqOwnerKeyPair) Close() {
 }
 
 // PqOwnerCapability returns the capability bitmask of the linked native engine.
-func PqOwnerCapability() uint32 { return uint32(C.atomdb_pq_owner_capability()) }
+func PqOwnerCapability() uint32       { return uint32(C.atomdb_pq_owner_capability()) }
+func PqCompressionCapability() uint32 { return uint32(C.atomdb_pq_compression_capability()) }
 func bytesPtr(b []byte) *C.uint8_t {
 	if len(b) == 0 {
 		return nil
@@ -45,6 +46,17 @@ func GeneratePqOwner() (*PqOwnerKeyPair, error) {
 	return k, nil
 }
 func CreatePqOnly(path string, ownerPublic []byte) (*DB, error) {
+	return createPqOnly(path, ownerPublic, 1)
+}
+
+// CreatePqOnlyCompressed creates a new no-clobber adaptive-compression PQ database.
+func CreatePqOnlyCompressed(path string, ownerPublic []byte) (*DB, error) {
+	if PqCompressionCapability() != 1 {
+		return nil, errors.New("adaptive relational compression unavailable")
+	}
+	return createPqOnly(path, ownerPublic, 2)
+}
+func createPqOnly(path string, ownerPublic []byte, mode C.uint32_t) (*DB, error) {
 	if len(path) == 0 || len(path) > 32768 || len(ownerPublic) != C.ATOMDB_PQ_PUBLIC_KEY_BYTES {
 		return nil, errors.New("invalid path or PQ public key")
 	}
@@ -55,7 +67,7 @@ func CreatePqOnly(path string, ownerPublic []byte) (*DB, error) {
 	}
 	p := []byte(path)
 	var h C.atomdb_handle
-	if err := nativeError(C.atomdb_pq_only_create(bytesPtr(p), C.size_t(len(p)), 1, 0, bytesPtr(ownerPublic), C.size_t(len(ownerPublic)), &h)); err != nil {
+	if err := nativeError(C.atomdb_pq_only_create(bytesPtr(p), C.size_t(len(p)), mode, 0, bytesPtr(ownerPublic), C.size_t(len(ownerPublic)), &h)); err != nil {
 		return nil, err
 	}
 	return &DB{h: h}, nil
