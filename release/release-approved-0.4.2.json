@@ -1,0 +1,12 @@
+{
+  "project": "ATOM DB",
+  "version": "0.4.2",
+  "manifest_sha256": "f7a231f1a3ce38d33b9cbd7c598c2e1cbbbfd7ebdc87b7d3d92c1c5fba98d2b9",
+  "publish": true,
+  "scope": "core-full_studio-windows-linux",
+  "studio_missing_os": [
+    "macos"
+  ],
+  "target": "616673bed3e6ddccce8f06436ee3148bffd41812",
+  "tooling_commit": "eeca4b278d8fd25b4b4b965e2bce31650dccdb6e"
+}

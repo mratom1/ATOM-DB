@@ -1,0 +1,162 @@
+{
+  "tag": "sdk-0.4.2",
+  "version": "0.4.2",
+  "target": "616673bed3e6ddccce8f06436ee3148bffd41812",
+  "validation_runs": {
+    "core": 52803102033,
+    "desktop-arm": 52803102172,
+    "apple": 52803102156,
+    "android": 52803102027,
+    "npm": 52803104718,
+    "python": 52803102228,
+    "adaptive": 52803102304,
+    "pq-sdk": 52803102378,
+    "desktop-pq": 52803102340,
+    "pq-migration": 52803102150,
+    "postgres": 52803102058,
+    "cross-db": 52803102029,
+    "cow": 52803102143
+  },
+  "native": [
+    {
+      "artifact_id": 18262807551,
+      "artifact": "atomdb-embedded-windows-latest-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "d022d5e279c6815ed9172726e5f1a8b48d309b59f34376ecb91b325483facefe",
+      "job": "embedded (windows-latest)",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102033,
+      "platform": "windows-x64",
+      "sha256": "9eb3ec6136c62b6b8892c9b432ea413206dfe2b3b352b434d7ecf7e7fd79addc"
+    },
+    {
+      "artifact_id": 18261259391,
+      "artifact": "atomdb-embedded-ubuntu-latest-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "11fbc828619c388544bfad7737ff968e3e9f151dac1fc651f9c9eb924a977565",
+      "job": "embedded (ubuntu-latest)",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102033,
+      "platform": "linux-x64",
+      "sha256": "7543aa0411de69f0813cd1a41214ae6cc14dcd751db008ec542f2bd78446382d"
+    },
+    {
+      "artifact_id": 18262159382,
+      "artifact": "atomdb-embedded-windows-arm64-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "5e10f701e2fd9bc922fc40641a2e022643d1d9191ca962a032607e6a3f844d15",
+      "job": "native-arm64 (windows-11-arm, aarch64-pc-windows-msvc, windows)",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102172,
+      "platform": "windows-arm64",
+      "sha256": "6a85c763d1539c249905519c6d4ff05614e50f6f26dc4228a3dac21dac22bd47"
+    },
+    {
+      "artifact_id": 18263482060,
+      "artifact": "atomdb-embedded-linux-arm64-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "a4d437cdf40d7dd416e2c8ca66b02b440a87c7abfa6285eecd5a0f9ddc96b7b6",
+      "job": "native-arm64 (ubuntu-24.04-arm, aarch64-unknown-linux-gnu, linux)",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102172,
+      "platform": "linux-arm64",
+      "sha256": "7b47294910cf11f6a5427f999aa5877baf9b3006dc751a2fba6c8c58288c125f"
+    },
+    {
+      "artifact_id": 18269689512,
+      "artifact": "atomdb-macos-arm64-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "b37d4f1171890a8769ae41f55bc6243ed41506eacacfe3a020126cc92fe6ad78",
+      "job": "macos (macos-26, arm64)",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102156,
+      "platform": "macos-arm64",
+      "sha256": "279351960cccbf4d237a2ba485eb3ea1e1ac16d634cc9de41ec79e76530e844a"
+    },
+    {
+      "artifact_id": 18265011171,
+      "artifact": "atomdb-macos-x64-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "b7cb3dca6aed2e0f3ae32cfd6a1f12d571da12d15db0dc8ed4434114a3b6fcec",
+      "job": "macos (macos-26-intel, x64)",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102156,
+      "platform": "macos-x64",
+      "sha256": "9b85b6a0754c4cc212d437509b7df0bb77dcbdea12f10da5100cd39fa010154c"
+    },
+    {
+      "artifact_id": 18262932507,
+      "artifact": "atomdb-ios-xcframework-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "f675cba6b12b8ba47ca5a8c414f84f22ffab2d5e8c802ea2c0361da854d40dc9",
+      "job": "ios",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102156,
+      "platform": "ios",
+      "sha256": "892359b186463c87d405bb9bade0975311c5d8253aa4c611d8b2998f3eb8b9de"
+    },
+    {
+      "artifact_id": 18262224673,
+      "artifact": "atomdb-android-embedded-build",
+      "outer_sha256": "9b8afe599fab04a31153c7b651d3cc515b9f57df1498770d727cf3bf11f0ffab",
+      "job": "android",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102027,
+      "runtime": {
+        "artifact_id": 18263220823,
+        "artifact": "atomdb-android-x86_64-runtime-logs",
+        "outer_sha256": "136a49348f441519630d3281eafd115af48a84ad54ff672352e4fab0cd9819aa",
+        "job": "android",
+        "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+        "run": 52803102027
+      },
+      "platform": "android",
+      "sha256": "9bdb78942a1c2f2c436b5f8e5386c6a41f840977d135fa2a7575e2a32e1ca1f0"
+    }
+  ],
+  "browser": [
+    {
+      "artifact_id": 18262796377,
+      "artifact": "atomdb-browser-pq-0.4.2-chromium-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "f9469b01e77243b9b26220c64a4971ea30c7270515e0b20ad8803f60b2370665",
+      "job": "browser-pq (chromium)",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102304,
+      "browser": "chromium",
+      "sha256": "91b77ad90904135bc92415301e44979ec9248e74f6feb46c72c2d2739a908456"
+    },
+    {
+      "artifact_id": 18263016438,
+      "artifact": "atomdb-browser-pq-0.4.2-firefox-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "c843970d110f48e2c950494ec5746460eee6ca17176a47d30b43c680d5766f81",
+      "job": "browser-pq (firefox)",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102304,
+      "browser": "firefox",
+      "sha256": "63de8ddabcef79daf856ad19f716de53f644e960dd7c49e36754fccc55a7b1b3"
+    }
+  ],
+  "macos_validation": [
+    {
+      "artifact_id": 18270127186,
+      "artifact": "atomdb-desktop-pq-macos-arm64-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "6cd1dac1bf81199b7e84fd4cfa42cdc3a441cf7842335b32f0cd8424f93fa03b",
+      "job": "macos (macos-26, arm64)",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102156,
+      "platform": "macos-arm64",
+      "build_sha256": "1281191505c9d4a47dc4e482ac6dfbfdf2af4eb05e67f187308d7240fbf0bf5f"
+    },
+    {
+      "artifact_id": 18263609995,
+      "artifact": "atomdb-desktop-pq-macos-x64-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "3358ed39545dfe670cbdb15d44fc6880735cbd41b3b5932cfa5459aae8406830",
+      "job": "macos (macos-26-intel, x64)",
+      "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+      "run": 52803102156,
+      "platform": "macos-x64",
+      "build_sha256": "c3c2b00f3d2a293c8e879a3af841d50fcc1d1fb8172ab143b80b2c7e714ef95f"
+    }
+  ],
+  "node_manifest_sha256": "a45a8fb430432771d2e9d4d935badefa189a925eb74d25a24bd9717b2942115e",
+  "python_manifest_sha256": "32463f87721cdd54f42e162d5bcfd1df90cc028971c11cbd93b7a607203fb111",
+  "studio_manifest_sha256": "45a5b866717eb0c096179cf78f3c0bd4944d1050752ee3206b561e5b0efcc6c8",
+  "scope": "core-full_studio-windows-linux",
+  "studio_missing_os": [
+    "macos"
+  ],
+  "tooling_commit": "eeca4b278d8fd25b4b4b965e2bce31650dccdb6e"
+}

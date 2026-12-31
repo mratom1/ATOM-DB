@@ -1,0 +1,70 @@
+{
+  "project": "@mratom/atomdb",
+  "version": "0.4.2",
+  "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+  "run": 52803104718,
+  "native": [
+    {
+      "artifact_id": 18266556685,
+      "artifact": "atomdb-node-macos-26-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "e13f3edcd1b4493faa0bd5d3bbcd8b95042dbc423c287476cda338ea9ed560aa",
+      "job": "node-package (macos-26, aarch64-apple-darwin, arm64)",
+      "platform": "darwin-arm64",
+      "filename": "atomdb-embedded-0.4.2-darwin-arm64-616673b.tgz",
+      "sha256": "8b74e0bc8ba21f2416fd45e384bd6b3ec70fa71fa48c215fcc9daabff0525495"
+    },
+    {
+      "artifact_id": 18262684224,
+      "artifact": "atomdb-node-macos-26-intel-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "e3b55f1081f22381722608e4a620c5223a133d3f3f19321fce978738a77f535c",
+      "job": "node-package (macos-26-intel, x86_64-apple-darwin, x64)",
+      "platform": "darwin-x64",
+      "filename": "atomdb-embedded-0.4.2-darwin-x64-616673b.tgz",
+      "sha256": "8ba7c0a476e885aaad7b2a1c3dbc1c19f388f5bb7fd008fb032dc30ae99d401e"
+    },
+    {
+      "artifact_id": 18263625005,
+      "artifact": "atomdb-node-ubuntu-24.04-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "9e66811afc4ec5e7bdf55d6a9d6243720efbd7ed0886b48bec441d4e9fea193d",
+      "job": "node-package (ubuntu-24.04, x86_64-unknown-linux-gnu, x64)",
+      "platform": "linux-x64",
+      "filename": "atomdb-embedded-0.4.2-linux-x64-616673b.tgz",
+      "sha256": "da6adc447e5bd126a92aa2ca3237bb75bf144a41f00ecc42d0ef9057f9c7c404"
+    },
+    {
+      "artifact_id": 18262037650,
+      "artifact": "atomdb-node-ubuntu-24.04-arm-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "3bf546580ef0e7c93843c5c8d147e2688770f98aa7d30cccafa1838896b81fca",
+      "job": "node-package (ubuntu-24.04-arm, aarch64-unknown-linux-gnu, arm64)",
+      "platform": "linux-arm64",
+      "filename": "atomdb-embedded-0.4.2-linux-arm64-616673b.tgz",
+      "sha256": "9c83ccc44c6f55ac53fc3b37dfbb330e284babfe2ad214a789005749f6c95a5f"
+    },
+    {
+      "artifact_id": 18263146238,
+      "artifact": "atomdb-node-windows-latest-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "19aeaefe2d67ef6b0bdf0d2340cd63e4b725871c984295393a780effb0e6a3ef",
+      "job": "node-package (windows-latest, x86_64-pc-windows-msvc, x64)",
+      "platform": "win32-x64",
+      "filename": "atomdb-embedded-0.4.2-win32-x64-616673b.tgz",
+      "sha256": "fef18c0b10c62aab3f31ff17ad7a174cce5ceacc47ca6c30dfe21c2f4b251ea2"
+    },
+    {
+      "artifact_id": 18262367999,
+      "artifact": "atomdb-node-windows-11-arm-616673bed3e6ddccce8f06436ee3148bffd41812",
+      "outer_sha256": "b93478647709d98c466c1712a42bb36599dcfce838c41110eda94922a6bdd612",
+      "job": "node-package (windows-11-arm, aarch64-pc-windows-msvc, arm64)",
+      "platform": "win32-arm64",
+      "filename": "atomdb-embedded-0.4.2-win32-arm64-616673b.tgz",
+      "sha256": "8ec1d820cc5b378c473223f76ed1e4833eb2d6069b96723534723b01acde0522"
+    }
+  ],
+  "universal": {
+    "artifact_id": 18266721994,
+    "artifact": "atomdb-node-universal-616673bed3e6ddccce8f06436ee3148bffd41812",
+    "outer_sha256": "6c5002c40d21d5053db452dcca12653ca26de909267db9f2bc05ef87c8b892ef",
+    "job": "universal",
+    "filename": "atomdb-embedded-0.4.2-universal-616673b.tgz",
+    "sha256": "acd788bbb20358a07ab27df744ab170cb8f416d68d8b3f04ec826d2501d9c497"
+  }
+}

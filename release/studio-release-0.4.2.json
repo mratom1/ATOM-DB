@@ -1,0 +1,96 @@
+{
+  "version": "0.4.2",
+  "target": "616673bed3e6ddccce8f06436ee3148bffd41812",
+  "scope": "core-full_studio-windows-linux",
+  "studio_missing_os": [
+    "macos"
+  ],
+  "platforms": [
+    {
+      "os": "windows",
+      "release_id": 504815182,
+      "tag": "studio-pro-0.4.2-windows",
+      "owner_verified": true,
+      "architectures": [
+        "windows-x64"
+      ],
+      "engine_proofs": [
+        {
+          "kind": "owner-signed-studio-native-rebuild",
+          "platform": "windows-x64",
+          "provenance_token": "ASPRP1.eyJidWlsZCI6eyJhcnRpZmFjdCI6InN0dWRpby1wcm8tMDQyLXdpbmRvd3MteDY0LWZpbmFsLWVuY3J5cHRlZCIsImFydGlmYWN0X2lkIjoxODI1OTMxOTAzOSwiYnl0ZXMiOjE0NjAwMTAyLCJjb21waWxlX2NvbW1hbmQiOiJjYXJnbyArMS45MC4wIGJ1aWxkIC0tcmVsZWFzZSAtLWxvY2tlZCAtLWZlYXR1cmVzIHNlcnZlci1wcSxleHBlcmltZW50YWwtcmVsYXRpb25hbC1sejQgLS10YXJnZXQgeDg2XzY0LXBjLXdpbmRvd3MtbXN2YyAtLWxpYiIsImNvbXBpbGVfZW52aXJvbm1lbnQiOnsicnVubmVyIjoid2luZG93cy0yMDI1IiwicnVzdF90b29sY2hhaW4iOiIxLjkwLjAifSwiam9iIjoxNjM0MTUxOTUyMjEsImxvZ3MiOnsibmF0aXZlX2NoZWNrb3V0X3NoYTI1NiI6IjkxMGEyZDY4NzIwN2QwNmU2N2ZiZjVkM2RiZWJjMGUwNTE5MmQ3MThlYjk5MmQ4NDI1MTIzMWJiZjZmN2YzYjIiLCJuYXRpdmVfY29tcGlsZV9zaGEyNTYiOiIxMDZjMjRhZjgxMTA5YzM1NzU2NzA2ZDQ4ZDhkYzFhYWRhYjQzZmIyOWFhMDQ0ZGEwYTViYjJmNDI2ZDkxNjMwIiwicnVzdF90b29sY2hhaW5fc2hhMjU2IjoiM2UxOTBiODc1MDQwNmMwMmY5NzY0OTA5NDlhODI3MzU2OGFhYmMzMTVhMTBmNWZiMmZjZGM2MmE0NjQzODVjMCJ9LCJuYXRpdmVfYnl0ZXMiOjQ4NzYyODgsIm5hdGl2ZV9wYXRoIjoiYXRvbWRiLmRsbCIsIm5hdGl2ZV9zaGEyNTYiOiIwYTFkNTc5NTYyNTJjY2RiZmFhYzNlNzE1ZDk5NzRkNzAxNmEyMzAwMWYyOTU4MmJiMmJhMTVmYmYzYjAzYmU0Iiwib3V0ZXJfc2hhMjU2IjoiMjJlYmQyODYyNTdiMTU4ZGRmNTliYzA1OTE1MmFmOGY5YzcwOWRhMTY2YzVmN2U5N2UzNzVlZGJjNzUwZjU0NiIsInJ1biI6NTI3OTQyNTk4MDcsIndvcmtmbG93IjoiLmdpdGh1Yi93b3JrZmxvd3Mvc3R1ZGlvLTA0Mi1maW5hbC55bWwiLCJ3b3JrZmxvd19jb21taXQiOiI5NTgyNzc4NTdmNGM3MjA2YzExMDIyNWI4OTUzNzY1M2U5NTM4MWZlIn0sImNvcmVfdGFyZ2V0IjoiNjE2NjczYmVkM2U2ZGRjY2NlOGYwNjQzNmVlMzE0OGJmZmQ0MTgxMiIsImVuZ2luZV9zb3VyY2UiOiIxMTU4MDAxY2FjYzQ4MGEwMzU2MjZkMTc4ZmY2MTE3ZWYyZDE3Y2QzIiwiaW5zdGFsbGVyIjp7ImFzc2V0X2lkIjo5NzU0NzI3ODgsImJ1aWxkX2lkIjoiMzcxOTViYTYzM2I2MWY3ZWIxYmNhNjFmYjA0Y2RjYTEiLCJieXRlcyI6MTQ3MTMwMDAsImZpbGVuYW1lIjoiQVRPTS1EQi1TdHVkaW8tUHJvLTAuNC4yLXdpbi14NjQuZXhlIiwibWFuaWZlc3Rfc2hhMjU2IjoiN2NlOTEwNTA4NDk5YmM5ODlhOTk1NjZkMzQ0M2ZhNDNhYTJkMTRmZDdiYTYzZGRiOGYzOTVmZTgwZWY2MWRjMiIsIm1hbmlmZXN0X3Rva2VuX3NoYTI1NiI6IjhkZGM3MGYwZWE2MjRlOTg3ODU2NGFlYmI4MmQwZjRlNWI2NDcwNzViZWEyZWYxODAwNDg5ZTQ1OTRiNzM4OWQiLCJyZWxlYXNlX2lkIjo1MDQ4MTUxODIsInNoYTI1NiI6Ijg4ZjZkM2NlMWViOTljZGM5Y2JiYTU4MjE0MWU4YWZjMWVlNTIxYTY1ZWFkNDU0NWEyMzU3ZmY1YTVlNzNlODYifSwicGxhdGZvcm0iOiJ3aW5kb3dzLXg2NCIsInByaXZhdGVfcmVwbyI6Im1yYXRvbTEvQVRPTS1EQi1TdHVkaW8tUHJvLXByaXZhdGUiLCJwcm9kdWN0IjoiQVRPTSBEQiBTdHVkaW8gUHJvIiwicWEiOnsiYXJ0aWZhY3QiOiJzdHVkaW8tcHJvLTA0Mi1maW5hbC13aW5kb3dzLXg2NC1vd25lci1wYWNrYWdlLXFhLWVuY3J5cHRlZCIsImFydGlmYWN0X2lkIjoxODI1OTE1MjU4MCwiYnl0ZXMiOjE4MzksImpvYiI6MTYzNDIxNDU3MzY0LCJsYXVuY2giOnRydWUsIm91dGVyX3NoYTI1NiI6IjQ0MmFhMmNlYTc1NDdmYjI4MGYyYzhjZGU1OTU2OTNkNzhiMDhkODJlNzhkNTUwNTQyOGNmNGU3MGVkMzBlMGEiLCJyZXBvcnRfc2hhMjU2IjoiYWUxMzM2M2RmMmUzYzE1YTc2NTA1MmRhY2IzMzE4YWVkM2RhYjA3MjRjYmNlMDI2NzgyMTZjMzg0OTM1Mzc2MiIsInJ1biI6NTI3OTYwODk0MzQsInNpZ25lZF9pbnZlbnRvcnkiOnRydWUsInVwZ3JhZGUiOnRydWUsIndvcmtmbG93IjoiLmdpdGh1Yi93b3JrZmxvd3MvcGFja2FnZS12ZXJpZmljYXRpb24tMDQyLnltbCIsIndvcmtmbG93X2NvbW1pdCI6IjQ2YjAxNmYyOWMwZGQ5ZWQ5ZDAzNWI2MDc3Y2U1ZjJhM2Y2N2JmZmMifSwic2NoZW1hIjoxLCJzY29wZSI6ImNvcmUtZnVsbF9zdHVkaW8td2luZG93cy1saW51eCIsInN0dWRpb19zb3VyY2UiOiI2ZmQ2ZDk5MmFmZjQ1ZGM4MzQxMjk1MjAxOGVhY2IwMjgzY2Q0ZTc1IiwidmVyc2lvbiI6IjAuNC4yIn0.4xzFt1HLBGl5LD__o4Pm8xvEkDLJyFsXheRV_VRwTx9vRxMbb_MNp4vMO1NoCj29D1tzcXDOtP1vFDeNUi9nCA"
+        }
+      ],
+      "assets": [
+        {
+          "filename": "ATOM-DB-Studio-Pro-0.4.2-win-x64.exe",
+          "sha256": "88f6d3ce1eb99cdc9cbba582141e8afc1ee521a65ead4545a2357ff5a5e73e86"
+        },
+        {
+          "filename": "PACKAGE-QA.txt",
+          "sha256": "ae13363df2e3c15a765052dacb3318aed3dab0724cbce02678216c3849353762"
+        },
+        {
+          "filename": "studio-pro-release.manifest",
+          "sha256": "7ce910508499bc989a99566d3443fa43aa2d14fd7ba63ddb8f395fe80ef61dc2"
+        },
+        {
+          "filename": "verified-installer.sha256",
+          "sha256": "9787c844c3c016250135bdc00fdc51f947738039a9438a6f5d4a872a76c08230"
+        }
+      ],
+      "owner_signed_manifest": "studio-pro-release.manifest",
+      "installers": [
+        {
+          "platform": "windows-x64",
+          "filename": "ATOM-DB-Studio-Pro-0.4.2-win-x64.exe",
+          "sha256": "88f6d3ce1eb99cdc9cbba582141e8afc1ee521a65ead4545a2357ff5a5e73e86",
+          "bytes": 14713000
+        }
+      ]
+    },
+    {
+      "os": "linux",
+      "release_id": 504816853,
+      "tag": "studio-pro-0.4.2-linux",
+      "owner_verified": true,
+      "architectures": [
+        "linux-x64"
+      ],
+      "engine_proofs": [
+        {
+          "kind": "owner-signed-studio-native-rebuild",
+          "platform": "linux-x64",
+          "provenance_token": "ASPRP1.eyJidWlsZCI6eyJhcnRpZmFjdCI6InN0dWRpby1wcm8tMDQyLWxpbnV4LXg2NC1maW5hbC1lbmNyeXB0ZWQiLCJhcnRpZmFjdF9pZCI6MTgyNTk4MDU2NjYsImJ5dGVzIjoxMjg5MzAyOSwiY29tcGlsZV9jb21tYW5kIjoiY2FyZ28gKzEuOTAuMCBidWlsZCAtLXJlbGVhc2UgLS1sb2NrZWQgLS1mZWF0dXJlcyBzZXJ2ZXItcHEsZXhwZXJpbWVudGFsLXJlbGF0aW9uYWwtbHo0IC0tdGFyZ2V0IHg4Nl82NC11bmtub3duLWxpbnV4LWdudSAtLWxpYiIsImNvbXBpbGVfZW52aXJvbm1lbnQiOnsicnVubmVyIjoidWJ1bnR1LTI0LjA0IiwicnVzdF90b29sY2hhaW4iOiIxLjkwLjAifSwiam9iIjoxNjM0MTUxOTU2MjIsImxvZ3MiOnsibmF0aXZlX2NoZWNrb3V0X3NoYTI1NiI6IjkxMGEyZDY4NzIwN2QwNmU2N2ZiZjVkM2RiZWJjMGUwNTE5MmQ3MThlYjk5MmQ4NDI1MTIzMWJiZjZmN2YzYjIiLCJuYXRpdmVfY29tcGlsZV9zaGEyNTYiOiJhMGU4NjAxYjFlODZlMmVhYTliZDYwNGQzMjI2M2IwNDgxMThjZGEyMjhkNzQyYWM3NjEwMmIwN2YyMDJkOTkyIiwicnVzdF90b29sY2hhaW5fc2hhMjU2IjoiY2E2MWJjOGI5ODQ1ODlkNDlmN2YxYzk1OThmOTczN2RkZjY1OGU3NTIwOTVlMWI2OTRmMWNhYzBmMDUyOTY0OCJ9LCJuYXRpdmVfYnl0ZXMiOjY5MjA3MjgsIm5hdGl2ZV9wYXRoIjoibGliL2xpYmF0b21kYi5zbyIsIm5hdGl2ZV9zaGEyNTYiOiI5NjI2MGUwN2RmM2EwNTMwZDA1YzhkODY1ZmQ4MDI2MWEzMDlkZTIyOTQ3ZTNiYmY0ZjAyYzllNmI4ZTBjZTIyIiwib3V0ZXJfc2hhMjU2IjoiNTEwZjE4YWJkNDI2N2MwMDViMGMxYTNmYTI5ODUzNzEyMzhlMDExY2U1MGFjMGI5MjVmZDY2YzI2OGFjMTM4MyIsInJ1biI6NTI3OTQyNTk4MDcsIndvcmtmbG93IjoiLmdpdGh1Yi93b3JrZmxvd3Mvc3R1ZGlvLTA0Mi1maW5hbC55bWwiLCJ3b3JrZmxvd19jb21taXQiOiI5NTgyNzc4NTdmNGM3MjA2YzExMDIyNWI4OTUzNzY1M2U5NTM4MWZlIn0sImNvcmVfdGFyZ2V0IjoiNjE2NjczYmVkM2U2ZGRjY2NlOGYwNjQzNmVlMzE0OGJmZmQ0MTgxMiIsImVuZ2luZV9zb3VyY2UiOiIxMTU4MDAxY2FjYzQ4MGEwMzU2MjZkMTc4ZmY2MTE3ZWYyZDE3Y2QzIiwiaW5zdGFsbGVyIjp7ImFzc2V0X2lkIjo5NzU0ODEwMjEsImJ1aWxkX2lkIjoiM2U5MjgyOTA4Y2Q1Yjc3MDJmYTJiNGM2YjQ1MTc4MTAiLCJieXRlcyI6MTExMDgzMTYsImZpbGVuYW1lIjoiQVRPTS1EQi1TdHVkaW8tUHJvLTAuNC4yLWxpbnV4LXg2NC5kZWIiLCJtYW5pZmVzdF9zaGEyNTYiOiI0OThkYzY2MjUwMTAzNDIyOWI1NDI5NjY5YzJmMzM1NGY4ZmNhZTVlM2IxZjFjODU3OWU2NWMwZDNlZDA5Zjk0IiwibWFuaWZlc3RfdG9rZW5fc2hhMjU2IjoiZjI2NGY5MTY4MWQ0YTNjNWE3Mjg5NzI3OTg2ZGZmNGI5ODI1NzdlZDA1MDJjZTk4NzFmMTcwYjY5YTIzNTk4NCIsInJlbGVhc2VfaWQiOjUwNDgxNjg1Mywic2hhMjU2IjoiNmM1YmZlNzZhZjNmNzIzNjQxMGJlNjJmYWYwNjBkZDI2ZDllYjFkMDI1YWUzYzIzMjRjNTVkYWM0NGVmNWFlZiJ9LCJwbGF0Zm9ybSI6ImxpbnV4LXg2NCIsInByaXZhdGVfcmVwbyI6Im1yYXRvbTEvQVRPTS1EQi1TdHVkaW8tUHJvLXByaXZhdGUiLCJwcm9kdWN0IjoiQVRPTSBEQiBTdHVkaW8gUHJvIiwicWEiOnsiYXJ0aWZhY3QiOiJzdHVkaW8tcHJvLTA0Mi1maW5hbC1saW51eC14NjQtb3duZXItcGFja2FnZS1xYS1lbmNyeXB0ZWQiLCJhcnRpZmFjdF9pZCI6MTgyNjA3MjA1NTQsImJ5dGVzIjoxMTExMTg3Mywiam9iIjoxNjM0MjE0NTc4NzAsImxhdW5jaCI6dHJ1ZSwib3V0ZXJfc2hhMjU2IjoiMjU0YzZlYzFlNjhiMThlYTBmNDQ0NDc0NmIxNDdhMDI1MTU4OTdkMzVjNWIxOWFkZGYxMDJjZTcxMTAzZjhkYiIsInJlcG9ydF9zaGEyNTYiOiI2Y2UwZjI4MTY2NDAxMWZlZDQyYmI5MjljODVjMGRiYWVmMzc1NWExNjQyNjQ0YjVmODU3ODNjY2FiYzNkNTFmIiwicnVuIjo1Mjc5NjA4OTQzNCwic2lnbmVkX2ludmVudG9yeSI6dHJ1ZSwidXBncmFkZSI6dHJ1ZSwid29ya2Zsb3ciOiIuZ2l0aHViL3dvcmtmbG93cy9wYWNrYWdlLXZlcmlmaWNhdGlvbi0wNDIueW1sIiwid29ya2Zsb3dfY29tbWl0IjoiNDZiMDE2ZjI5YzBkZDllZDlkMDM1YjYwNzdjZTVmMmEzZjY3YmZmYyJ9LCJzY2hlbWEiOjEsInNjb3BlIjoiY29yZS1mdWxsX3N0dWRpby13aW5kb3dzLWxpbnV4Iiwic3R1ZGlvX3NvdXJjZSI6IjZmZDZkOTkyYWZmNDVkYzgzNDEyOTUyMDE4ZWFjYjAyODNjZDRlNzUiLCJ2ZXJzaW9uIjoiMC40LjIifQ.FBHfNQn3MErJngItUoD2zu_2-8XT05xHiBL6YJcbuRuJFM0-2zSz8g3SNUJRMGqMWh6Ch_tHi6kKOQkKI4o5Cg"
+        }
+      ],
+      "assets": [
+        {
+          "filename": "ATOM-DB-Studio-Pro-0.4.2-linux-x64.deb",
+          "sha256": "6c5bfe76af3f7236410be62faf060dd26d9eb1d025ae3c2324c55dac44ef5aef"
+        },
+        {
+          "filename": "PACKAGE-QA.txt",
+          "sha256": "6ce0f281664011fed42bb929c85c0dbaef3755a1642644b5f85783ccabc3d51f"
+        },
+        {
+          "filename": "studio-pro-release.manifest",
+          "sha256": "498dc662501034229b5429669c2f3354f8fcae5e3b1f1c8579e65c0d3ed09f94"
+        },
+        {
+          "filename": "verified-installer.sha256",
+          "sha256": "8ffce20a5a49382ed4c1c82f1ae14cbf952c7076226f8c513133300183b951ea"
+        }
+      ],
+      "owner_signed_manifest": "studio-pro-release.manifest",
+      "installers": [
+        {
+          "platform": "linux-x64",
+          "filename": "ATOM-DB-Studio-Pro-0.4.2-linux-x64.deb",
+          "sha256": "6c5bfe76af3f7236410be62faf060dd26d9eb1d025ae3c2324c55dac44ef5aef",
+          "bytes": 11108316
+        }
+      ]
+    }
+  ]
+}

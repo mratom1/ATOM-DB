@@ -1,0 +1,62 @@
+{
+  "name": "atomdb-sdk",
+  "version": "0.4.2",
+  "source": "616673bed3e6ddccce8f06436ee3148bffd41812",
+  "run": 52803102228,
+  "wheels": [
+    {
+      "artifact_id": 18264560130,
+      "artifact": "python-native-macos-26",
+      "outer_sha256": "1af187ba7f683fb4f6a789da96758dfee406812e71fcc7758547b9cfb5ae17b9",
+      "job": "native (macos-26, arm64, arm64, aarch64-apple-darwin)",
+      "filename": "atomdb_sdk-0.4.2-py3-none-macosx_13_0_arm64.whl",
+      "platform": "macosx_13_0_arm64",
+      "sha256": "5d9a51f61703aee5771cbb1ec0888f9e023f2249787ad06e51006a69c665aa2a"
+    },
+    {
+      "artifact_id": 18263860317,
+      "artifact": "python-native-macos-26-intel",
+      "outer_sha256": "9acc751c0ccd3d216f6ee889b601140b908b6f6b05a34c8ece842592871a0f40",
+      "job": "native (macos-26-intel, x64, x86_64, x86_64-apple-darwin)",
+      "filename": "atomdb_sdk-0.4.2-py3-none-macosx_13_0_x86_64.whl",
+      "platform": "macosx_13_0_x86_64",
+      "sha256": "332a89e7297505a02819c72972a88082427e8499a57140d687c3a6ddb3907e2b"
+    },
+    {
+      "artifact_id": 18262648253,
+      "artifact": "python-manylinux-aarch64",
+      "outer_sha256": "9f2eef5a739ada9ca622462d34c643483a6e499c138d24d6204c795b3515109e",
+      "job": "linux (ubuntu-24.04-arm, aarch64)",
+      "filename": "atomdb_sdk-0.4.2-py3-none-manylinux_2_28_aarch64.whl",
+      "platform": "manylinux_2_28_aarch64",
+      "sha256": "b62cb4367e99cded0667926bf4de92312a0085c32831462c1df832ffb359eaad"
+    },
+    {
+      "artifact_id": 18262229677,
+      "artifact": "python-native-windows-latest",
+      "outer_sha256": "339e964dfb99a464633e82868f574d30193ff2b28dc8841eae8ac0c3a919254a",
+      "job": "native (windows-latest, x64, AMD64, x86_64-pc-windows-msvc)",
+      "filename": "atomdb_sdk-0.4.2-py3-none-win_amd64.whl",
+      "platform": "win_amd64",
+      "sha256": "8f4699be65ad9b5ef77e781c9133f18e1dabeef9c274e8c261390a9eac374dfb"
+    },
+    {
+      "artifact_id": 18262194685,
+      "artifact": "python-manylinux-x86_64",
+      "outer_sha256": "95b8b52ccb56f25e13c4d7b8eec87e609705ab0a7aa77fc41563d7e39c729a23",
+      "job": "linux (ubuntu-24.04, x86_64)",
+      "filename": "atomdb_sdk-0.4.2-py3-none-manylinux_2_28_x86_64.whl",
+      "platform": "manylinux_2_28_x86_64",
+      "sha256": "e26a640bdb6db788edc7f6cc234a0cc2597b5bcbf56713229d3111d2ac5e2a10"
+    },
+    {
+      "artifact_id": 18261828897,
+      "artifact": "python-native-windows-11-arm",
+      "outer_sha256": "08e84cba2417e889a9be489119e99529b7036663b1397b372275af8cdfeb96cc",
+      "job": "native (windows-11-arm, arm64, ARM64, aarch64-pc-windows-msvc)",
+      "filename": "atomdb_sdk-0.4.2-py3-none-win_arm64.whl",
+      "platform": "win_arm64",
+      "sha256": "ab88e720e0c3774cabd62154c1ce55c8dee585d4b10d6b2c8340c3a95cb6f817"
+    }
+  ]
+}
