@@ -1,6 +1,6 @@
 # SQL, data types, indexes and schema details
 
-Historical SQL checkpoints below retain their original product versions and test scope. Current product source is 0.4.1; consult SQL_COMPATIBILITY.md for the supported subset.
+Historical SQL checkpoints below retain their original product versions and test scope. Current product source is 0.4.2; consult SQL_COMPATIBILITY.md for the supported subset.
 
 Consolidated from the original engineering documents. Detailed evidence, commands and historic scope remain below; current release status is in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md).
 

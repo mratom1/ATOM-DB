@@ -1,6 +1,6 @@
 # Engine and SQL verification reports
 
-Historical reports below retain their actual versions and measured/tested outcomes. 0.4.1 exact-source CI evidence must be appended after verification, not inferred from older results.
+Historical reports below retain their actual versions and measured/tested outcomes. The stable 0.4.2 [release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2) used exact source `616673b` and all 13 release workflows / 36 jobs passed; see [current feature matrix](CURRENT_FEATURE_MATRIX.md). The historical reports below retain their actual original version/scope; these release gates are not a universal production claim.
 
 Consolidated from the original engineering documents. Detailed evidence, commands and historic scope remain below; current release status is in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md).
 

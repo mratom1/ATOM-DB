@@ -1,6 +1,6 @@
 # ATOM DB native C-compatible ABI v1
 
-Engine product source version is 0.4.1; ABI retains its independent version 1. This is
+Engine product source version is 0.4.2; ABI retains its independent version 1. This is
 the same independent embedded storage engine, not SQLite or another DB wrapper.
 The C ABI exposes the already tested raw and relational engine, authenticated
 encrypted open/create, full u64 record keys, typed prepared SQL parameters and

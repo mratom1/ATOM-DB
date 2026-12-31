@@ -1,8 +1,8 @@
-# ATOM DB Developer SDK အသုံးပြုနည်း (0.4.1 source preview)
+# ATOM DB Developer SDK အသုံးပြုနည်း (0.4.2 stable SDK)
 
-> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+> **Published stable SDK 0.4.2** — [GitHub release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2), [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.2), [PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/). Exact tested source `616673b`; eight native targets and Chromium/Firefox offline browser packages verified. Authenticated adaptive PQ compression is explicit opt-in for new PQ-only databases; old readers reject the new format at OPEN. Server/physical-device/other browser certification is separate.
 
-ယခု source version 0.4.1 ဖြစ်ပြီး ယခင် 0.4.0 download / local bundle နမူနာများကို အမှန်အတိုင်း ထိန်းထားသည်။ [0.4.1 package များ](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230) OS/CPU ၈ မျိုး CI နှင့် checksum စစ်ပြီး ထုတ်ထားသည်။
+ယခု source version 0.4.2 ဖြစ်ပြီး ယခင် 0.4.0 download / local bundle နမူနာများကို အမှန်အတိုင်း ထိန်းထားသည်။ [0.4.2 package များ](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2) OS/CPU ၈ မျိုး CI နှင့် checksum စစ်ပြီး ထုတ်ထားသည်။
 
 Developer တစ်ယောက်က ကိုယ်ရေးနေတဲ့ app / backend မှာ SQL ကို တိုက်ရိုက်ရေးပြီး ATOM DB ခေါ်သုံးနိုင်ပါတယ်။ SQLite ပေါ်မှာ ထပ်တင်ထားတာ မဟုတ်ပါဘူး။
 
@@ -18,7 +18,7 @@ Developer တစ်ယောက်က ကိုယ်ရေးနေတဲ့ ap
 
 - Python: python -m pip install --no-index packages/atomdb_sdk-0.4.0-py3-none-linux_x86_64.whl ပြီး python examples/developer/python/quickstart.py notes.atomdb
 - Go: cd examples/developer/go && go run . notes.atomdb
-- Node.js / TypeScript: ကိုယ်ပိုင် app မှာ `npm install @mratom/atomdb@0.4.1` လုပ်ပြီး (သို့မဟုတ် GitHub release မှ universal tarball ကို offline install လုပ်ပြီး) JS/TS နမူနာအတိုင်း import လုပ်ပါ။
+- Node.js / TypeScript: ကိုယ်ပိုင် app မှာ `npm install @mratom/atomdb@0.4.2` လုပ်ပြီး (သို့မဟုတ် GitHub release မှ universal tarball ကို offline install လုပ်ပြီး) JS/TS နမူနာအတိုင်း import လုပ်ပါ။
 - C#: ကိုယ်ပိုင် .NET 10 project တွင် dotnet add package AtomDb --version 0.4.0 --source /path/to/packages လုပ်ပါ။
 - C/C++: include/atomdb.h နှင့် native shared/static library ချိတ်ပြီး examples/developer/c/quickstart.c အတိုင်းခေါ်ပါ။
 - Java/Kotlin: sdk/android/atomdb-java.jar နှင့် native JNI library bundle သုံးပါ။ Android ABI native build လိုအပ်ချက်ကို Android Guide မှာ ဖတ်ပါ။
@@ -71,11 +71,11 @@ ATOM DB core ကို [Apache 2.0](LICENSE) အောက်တွင် persona
 
 ## GitHub မှ တိုက်ရိုက် code ဖြင့် သုံးခြင်း
 
-[Native SDK Release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.1-licensed-20261230) တွင် Windows/Linux/macOS x64/ARM64၊ Android AAR၊ iOS XCFramework ပါသည်။ ကိုက်ညီသော native archive ကို ဖြည်၊ SHA256SUMS စစ်ပြီး Python wrapper ကို Windows PowerShell တွင် `$env:PYTHONPATH = Join-Path (Get-Location) "sdk/python"`၊ Linux/macOS တွင် `export PYTHONPATH="$PWD/sdk/python"` ထည့်သုံးနိုင်သည်။ `from atomdb import connect` ဟု ခေါ်ပြီး encrypted CRUD လုပ်နိုင်သည်။ Linux x64 released bundle ကို သီးခြား consumer directory တွင် အစစ်အမှန် import/CRUD/reopen စမ်းအောင်ထားသည်။ [English guide အပြည့်အစုံ](DEVELOPER_QUICKSTART.md#direct-source--github-native-sdk-no-public-registry-required) နှင့် source examples ကို ကြည့်ပါ။
+[Native SDK Release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2) တွင် Windows/Linux/macOS x64/ARM64၊ Android AAR၊ iOS XCFramework ပါသည်။ ကိုက်ညီသော native archive ကို ဖြည်၊ SHA256SUMS စစ်ပြီး Python wrapper ကို Windows PowerShell တွင် `$env:PYTHONPATH = Join-Path (Get-Location) "sdk/python"`၊ Linux/macOS တွင် `export PYTHONPATH="$PWD/sdk/python"` ထည့်သုံးနိုင်သည်။ `from atomdb import connect` ဟု ခေါ်ပြီး encrypted CRUD လုပ်နိုင်သည်။ Linux x64 released bundle ကို သီးခြား consumer directory တွင် အစစ်အမှန် import/CRUD/reopen စမ်းအောင်ထားသည်။ [English guide အပြည့်အစုံ](DEVELOPER_QUICKSTART.md#direct-source--github-native-sdk-no-public-registry-required) နှင့် source examples ကို ကြည့်ပါ။
 
-`git clone https://github.com/mratom1/ATOM-DB.git` လုပ်၍ `cargo build --release --locked --lib` နဲ့ native library ကို ကိုယ်တိုင် build လုပ်နိုင်သည်။ Python `pip install atomdb-sdk==0.4.1` ကို PyPI တွင်တင်ပြီး Node 0.4.1 ကို [GitHub SDK](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.1-licensed-20261230/atomdb-embedded-0.4.1-universal-311103d.tgz) မှ `npm install https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.1-licensed-20261230/atomdb-embedded-0.4.1-universal-311103d.tgz` ဖြင့် ရယူနိုင်သည်။ npm registry တွင်လည်း 0.4.1 ကို အောင်မြင်စွာ တင်ပြီးဖြစ်၍ `npm install @mratom/atomdb@0.4.1` ဖြင့် install နိုင်သည်။ Platform ၆ မျိုးစလုံး CI အောင်ထားသည်။ pip က သက်ဆိုင်ရာ wheel တစ်ခုသာ download လုပ်သည်။ npm က native library ၆ မျိုးပါဝင်သည့် ~11.4 MB universal package ကို download လုပ်ပြီး runtime တွင် လိုအပ်သော library ကိုသာ load လုပ်သည်။ နှစ်မျိုးလုံး embedded/offline SDK ဖြစ်ပြီး server package မဟုတ်ပါ။
+`git clone https://github.com/mratom1/ATOM-DB.git` လုပ်၍ `cargo build --release --locked --lib` နဲ့ native library ကို ကိုယ်တိုင် build လုပ်နိုင်သည်။ Python `pip install atomdb-sdk==0.4.2` ကို PyPI တွင်တင်ပြီး Node 0.4.2 ကို [GitHub SDK](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.2/atomdb-embedded-0.4.2-universal-616673b.tgz) မှ `npm install https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.2/atomdb-embedded-0.4.2-universal-616673b.tgz` ဖြင့် ရယူနိုင်သည်။ npm registry တွင်လည်း 0.4.2 ကို အောင်မြင်စွာ တင်ပြီးဖြစ်၍ `npm install @mratom/atomdb@0.4.2` ဖြင့် install နိုင်သည်။ Platform ၆ မျိုးစလုံး CI အောင်ထားသည်။ pip က သက်ဆိုင်ရာ wheel တစ်ခုသာ download လုပ်သည်။ npm က native library ၆ မျိုးပါဝင်သည့် ~11.4 MB universal package ကို download လုပ်ပြီး runtime တွင် လိုအပ်သော library ကိုသာ load လုပ်သည်။ နှစ်မျိုးလုံး embedded/offline SDK ဖြစ်ပြီး server package မဟုတ်ပါ။
 
 
-**PyPI live — Python:** `python -m pip install atomdb-sdk==0.4.1`. [0.4.1 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.1/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
+**PyPI live — Python:** `python -m pip install atomdb-sdk==0.4.2`. [0.4.2 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
 
 မြန်မာ။ PyPI တွင် Python embedded SDK ကို တင်ပြီးဖြစ်သည်။ pip က ကိုယ့် OS/CPU အတွက် wheel တစ်ခုသာ ရွေးမည်။

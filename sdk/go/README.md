@@ -1,6 +1,6 @@
-# ATOM DB Go SDK 0.4.1 source (historical Linux x64 runtime tested)
+# ATOM DB Go SDK 0.4.2 source (historical Linux x64 runtime tested)
 
-> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+> **Published stable SDK 0.4.2** — [GitHub release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2), [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.2), [PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/). Exact tested source `616673b`; eight native targets and Chromium/Firefox offline browser packages verified. Authenticated adaptive PQ compression is explicit opt-in for new PQ-only databases; old readers reject the new format at OPEN. Server/physical-device/other browser certification is separate.
 Use module github.com/mratom1/ATOM-DB/sdk/go via local replace with this folder.
 Use the matching native library; from Developer SDK root source use-linux-sdk.sh
 to configure cgo link and runtime loader paths. Go 1.24.2 tested. The example

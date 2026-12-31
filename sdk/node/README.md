@@ -1,27 +1,29 @@
-# ATOM DB Node / TypeScript SDK (developer preview)
+# ATOM DB Node / TypeScript SDK (0.4.2 stable embedded SDK)
 
-> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+> **Published stable SDK 0.4.2** — [GitHub release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2), [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.2), [PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/). Exact tested source `616673b`; eight native targets and Chromium/Firefox offline browser packages verified. Authenticated adaptive PQ compression is explicit opt-in for new PQ-only databases; old readers reject the new format at OPEN. Server/physical-device/other browser certification is separate.
 
-Install verified 0.4.1 from [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.1), published with signed provenance and actual registry consumer verification:
+**Documentation correction:** the immutable 0.4.2 registry archives were built before final publication, so their bundled README may still contain the older candidate/0.4.1 wording. The actual package version, source, binaries and verified hashes are 0.4.2. Use this current GitHub guide for the correct install instructions; published archive bytes are intentionally unchanged.
 
-```sh
-npm install @mratom/atomdb@0.4.1
-```
-
-For offline install, use the matching native or [universal GitHub tarball](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.1-licensed-20261230/atomdb-embedded-0.4.1-universal-311103d.tgz):
+Install verified 0.4.2 from [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.2), published with signed provenance and actual registry consumer verification:
 
 ```sh
-npm install --offline /absolute/path/atomdb-embedded-0.4.1-universal-311103d.tgz
+npm install @mratom/atomdb@0.4.2
 ```
 
-The platform-specific npm package contains the independent Rust embedded engine
+For offline install, use the [universal GitHub tarball](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.2/atomdb-embedded-0.4.2-universal-616673b.tgz):
+
+```sh
+npm install --offline /absolute/path/atomdb-embedded-0.4.2-universal-616673b.tgz
+```
+
+The published universal npm package contains the independent Rust embedded engine
 and a Node-API addon, with TypeScript declarations. No account, license key,
 server, network service, or another database engine is required for embedded
 operations. It has no npm runtime dependencies and no install-time build hooks.
 Each platform artifact is produced only after a real, isolated offline npm
 installation and consumer CRUD test pass. Use the artifact for the exact host
 OS (Linux, macOS, Windows) and CPU (x64 or ARM64); do not infer availability
-from the CI configuration alone. Windows may require the matching Microsoft Visual C++ runtime. The universal tarball is assembled only after all six native packages pass and itself passes an isolated npm install and native consumer test on the assembler host. It contains all six architecture-specific native libraries. The historical 0.4.0 universal package remains available. The 0.4.1 GitHub universal SDK includes the current storage/cache fixes; all six native targets and the independent offline universal consumer passed. Confirm the exact published version with `npm view @mratom/atomdb version`.
+from the CI configuration alone. Windows may require the matching Microsoft Visual C++ runtime. The universal tarball is assembled only after all six native packages pass and itself passes an isolated npm install and native consumer test on the assembler host. It contains all six architecture-specific native libraries. Historical 0.4.0 and 0.4.1 universal packages remain available. The 0.4.2 universal SDK passed all six native targets, a fresh public-registry install, mandatory PQ owner rotation and adaptive PQ exact-row anchored reopen. [CI readback](https://github.com/mratom1/ATOM-DB/actions/runs/52893842206). Confirm the exact published version with `npm view @mratom/atomdb version`.
 
 ```js
 const { Database } = require('@mratom/atomdb');
@@ -51,7 +53,7 @@ packaged distributions.
 
 ## မြန်မာလို အသုံးပြုနည်း
 
-0.4.1 ကို `npm install @mratom/atomdb@0.4.1` ဖြင့် npm registry မှ သို့မဟုတ် GitHub release မှ ထည့်နိုင်သည်။ OS/CPU အလိုက် library ကို အလိုအလျောက် ရွေးပေးသည်။ Offline install အတွက် ကိုယ်သုံးမည့် OS နှင့် CPU architecture တူညီသည့် npm `.tgz` ဖိုင် သို့မဟုတ် universal GitHub tarball ကို ရွေးပြီး
+0.4.2 ကို `npm install @mratom/atomdb@0.4.2` ဖြင့် npm registry မှ သို့မဟုတ် GitHub release မှ ထည့်နိုင်သည်။ OS/CPU အလိုက် library ကို အလိုအလျောက် ရွေးပေးသည်။ Offline install အတွက် ကိုယ်သုံးမည့် OS နှင့် CPU architecture တူညီသည့် npm `.tgz` ဖိုင် သို့မဟုတ် universal GitHub tarball ကို ရွေးပြီး
 `npm install --offline` ဖြင့် ထည့်သွင်းနိုင်သည်။ အင်တာနက်၊ အကောင့်၊ license
 key သို့မဟုတ် server မလိုအပ်ဘဲ ကိုယ့်စက်အတွင်း database ဖန်တီးပြီး SQL ဖြင့်
 ဖတ်ခြင်း၊ ရေးခြင်း၊ ပြင်ခြင်းနှင့် ဖျက်ခြင်းများ လုပ်နိုင်သည်။ Password နှင့်
@@ -62,7 +64,7 @@ key သို့မဟုတ် server မလိုအပ်ဘဲ ကိုယ�
 ထွက်ရှိလာသည့် သက်ဆိုင်ရာ OS/CPU artifact ကိုသာ အတည်ပြုထားသည်ဟု မှတ်ယူပါ။
 
 ### Mandatory PQ-only owner storage (native capability required)
-New source builds with `pq-identity` expose `pqOwnerCapability()` (=3),
+The published 0.4.2 native package and appropriate source builds with `pq-identity` expose `pqOwnerCapability()` (=3),
 `generatePqOwner()`, `new Database(path,{create:true,pqOnly:{publicKey}})`,
 `captureRollbackAnchor()`, `rotatePqOwner(newPublicKey)`, and reopen with
 `{pqOnly:{publicKey,privateKey,anchor}}`. Retain the latest exact anchor and

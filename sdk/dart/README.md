@@ -1,6 +1,6 @@
-# ATOM DB Dart / Flutter FFI SDK (0.4.1, native ABI 1)
+# ATOM DB Dart / Flutter FFI SDK (0.4.2, native ABI 1)
 
-> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+> **Published stable SDK 0.4.2** — [GitHub release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2), [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.2), [PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/). Exact tested source `616673b`; eight native targets and Chromium/Firefox offline browser packages verified. Authenticated adaptive PQ compression is explicit opt-in for new PQ-only databases; old readers reject the new format at OPEN. Server/physical-device/other browser certification is separate.
 
 This package binds the independent ATOM DB core, not an existing database
 engine. Requires Dart 3.7+ with pinned ffi 2.2.0. Add a path dependency

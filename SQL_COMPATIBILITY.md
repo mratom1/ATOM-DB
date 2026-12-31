@@ -1,4 +1,4 @@
-# ATOM DB 0.4.1 SQL subset (experimental)
+# ATOM DB 0.4.2 SQL subset (experimental)
 
 Current consolidated scope: CURRENT_FEATURE_MATRIX.md and TEST_REPORT_ENGINE.md. Feature-specific sections below extend the initial SQL subset; later verified capabilities supersede earlier checkpoint limitations.
 Independent Rust tokenizer/parser and evaluator, no existing SQL engine. `atomdb rel-create FILE.atomdb`, `atomdb sql FILE.atomdb 'SCRIPT'` or `sql-file FILE.atomdb SCRIPT_PATH`, `rel-check FILE.atomdb`. Raw v1 commands remain separate. CLI emits tab-separated values/events; output during a script is provisional until `transaction=commit`.

@@ -1,6 +1,6 @@
 # Experimental .atomdb format v1
 
-Product source version 0.4.1 does not alter the native storage-format identifiers below. References to 0.4.0 identify when specific formats were introduced or tested, not a new on-disk format version.
+Product source version 0.4.2 retains existing native formats and adds the authenticated adaptive opt-in relational format for new PQ-only databases; old readers fail closed. Existing databases are not silently converted. See ADAPTIVE_PQ_COMPRESSION_CANDIDATE.md. References to 0.4.0 identify when specific formats were introduced or tested, not a new on-disk format version.
 All integers unsigned little endian. Offsets and IDs use checked u64 arithmetic. No encryption in v1. CRC32C uses standard Castagnoli polynomial, detects accidental corruption only.
 
 Two 4096-byte header slots at offsets 0 and 4096. Data region starts at 8192. Page ID 1 maps to 8192; `offset = 8192 + (id-1)*page_size`. Supported page sizes 4096, 8192, 16384, 32768, 65536. ID 0 is empty root/null pointer.

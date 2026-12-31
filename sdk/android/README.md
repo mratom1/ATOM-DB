@@ -1,16 +1,16 @@
-# Native Java/Kotlin JNI SDK (engine source 0.4.1, ABI 1)
+# Native Java/Kotlin JNI SDK (engine source 0.4.2, ABI 1)
 
-> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+> **Published stable SDK 0.4.2** — [GitHub release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2), [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.2), [PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/). Exact tested source `616673b`; eight native targets and Chromium/Firefox offline browser packages verified. Authenticated adaptive PQ compression is explicit opt-in for new PQ-only databases; old readers reject the new format at OPEN. Server/physical-device/other browser certification is separate.
 
 The Java API calls the existing independent Rust native C ABI through a
 thin standard JNI C adapter. No external storage engine, no separate format,
 and no raw JNI modified UTF-8 encoding for data. Source-compatible with
 Java 8 (built with --release 8 for library). Kotlin can call the Java API.
-Actual Linux JVM JNI native execution verified. Android JNI cross-build and
-runtime, Kotlin-specific compile, Windows JNI shim and packaged AAR not yet
-verified; prior core native Android library separately passed its C/Rust tests.
+Actual Linux JVM JNI native execution verified. Published [0.4.2 AAR](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.2/atomdb-android-0.4.2.aar) includes ARM64-v8a and x86_64 libraries; API36 x86_64 emulator actual encrypted/PQ/adaptive runtime passed. Physical Android ARM64 devices, Kotlin-specific application compile and Windows JNI shim remain separate verification.
 
 ## Android project integration
+
+Download the verified AAR above, add it to `libs/`, then `implementation(files("libs/atomdb-android-0.4.2.aar"))` in Gradle. The following source-build integration remains optional.
 
 Add Java source in java/com/atomdb to Android module source path. Bundle
 the matching actual ATOM DB native core libraries:

@@ -1,6 +1,10 @@
-# Python developer SDK (embedded preview)
+# Python developer SDK (0.4.2 stable embedded SDK)
 
-> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+> **Published stable SDK 0.4.2** — [GitHub release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2), [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.2), [PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/). Exact tested source `616673b`; eight native targets and Chromium/Firefox offline browser packages verified. Authenticated adaptive PQ compression is explicit opt-in for new PQ-only databases; old readers reject the new format at OPEN. Server/physical-device/other browser certification is separate.
+
+**Documentation correction:** the immutable 0.4.2 registry archives were built before final publication, so their bundled README may still contain the older candidate/0.4.1 wording. The actual package version, source, binaries and verified hashes are 0.4.2. Use this current GitHub guide for the correct install instructions; published archive bytes are intentionally unchanged.
+
+Install the public embedded SDK with `python -m pip install atomdb-sdk==0.4.2`, or use the [six verified offline wheels](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2). [Actual public wheel and install checks](https://github.com/mratom1/ATOM-DB/actions/runs/52893853402) passed. The six OS/CPU-native packages include mandatory PQ and optional adaptive compression.
 
 No third-party Python package is required. Use the native C ABI file built for the target OS:
 ```
@@ -28,7 +32,7 @@ The callback streams rows; do not accumulate unbounded results. Synchronous API,
 A verified platform Developer SDK wheel bundles its matching native library. Install
 local wheel with pip --no-index; from atomdb import connect, connect_remote,
 Unsigned. connect auto-locates native binary or ATOMDB_NATIVE_LIBRARY.
-Remote supports strict hybrid TLS by default and optional owner/reader key
+The published wheel is embedded-only and rejects remote access; separate source builds support strict hybrid TLS and optional owner/reader key
 challenge, pinned DB identity and CA/hostname. RemoteDatabase query is native
 parsed read-only, execute supports account-authorized single statements.
 Rows are provisional until success, callback or transport failures may leave
@@ -76,14 +80,14 @@ missing = db.get("items", 999)  # None
 
 မြန်မာ။ `typed=True` သုံးပြီး UUID၊ Decimal၊ Date/Time၊ Timestamp၊ JSON တို့ကို အများအပြား streaming ဖြင့် ထည့်နိုင်သည်။ ID တက်စဉ်၊ empty unindexed table လိုအပ်ပြီး မှားယွင်းလျှင် အကုန် rollback လုပ်သည်။
 
-## Platform wheel (registry candidate, native embedded preview)
+## Platform wheel (published native embedded SDK)
 
 Install a wheel produced and runtime-verified for your operating system and
 processor. No Rust compiler, network access, or separate native library path
 is required at application runtime:
 
 ```sh
-python -m pip install --no-index --no-deps /path/to/atomdb_sdk-0.4.1-py3-none-PLATFORM.whl
+python -m pip install --no-index --no-deps /path/to/atomdb_sdk-0.4.2-py3-none-PLATFORM.whl
 ```
 
 ```python
@@ -119,7 +123,7 @@ CI runtime အောင်သည့် OS များကိုသာ အတည�
 အလိုအလျောက် မတင်ထားပါ။
 
 
-**PyPI — Python:** `python -m pip install atomdb-sdk==0.4.1`. The previous 0.4.0 remains available. [0.4.1 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.1/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
+**PyPI — Python:** `python -m pip install atomdb-sdk==0.4.2`. The previous 0.4.0 remains available. [0.4.2 on PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/) includes all six Windows/Linux/macOS x64/ARM64 wheels. A fresh venv actually downloaded from PyPI and passed encrypted CRUD/reopen. This is the embedded SDK; server/PQ native builds are separate.
 
 မြန်မာ။ PyPI တွင် Python embedded SDK ကို တင်ပြီးဖြစ်သည်။ pip က ကိုယ့် OS/CPU အတွက် wheel တစ်ခုသာ ရွေးမည်။
 

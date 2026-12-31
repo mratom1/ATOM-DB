@@ -1,8 +1,8 @@
 # ATOM DB Studio (development)
 
-> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+> **Published stable SDK 0.4.2** — [GitHub release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2), [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.2), [PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/). Exact tested source `616673b`; eight native targets and Chromium/Firefox offline browser packages verified. Authenticated adaptive PQ compression is explicit opt-in for new PQ-only databases; old readers reject the new format at OPEN. Server/physical-device/other browser certification is separate.
 
-Community Studio source version 0.4.1; separate Studio Pro installer releases retain their actual tested versions until new builds pass.
+Community Studio source version 0.4.2; separate owner-signed [Windows 0.4.2](https://github.com/mratom1/ATOM-DB/releases/tag/studio-pro-0.4.2-windows) and [Linux 0.4.2](https://github.com/mratom1/ATOM-DB/releases/tag/studio-pro-0.4.2-linux) Studio Pro installers passed actual upgrade and launch; macOS Studio Pro 0.4.2 remains unqualified. This repository is the community source, not the separately distributed private Studio Pro.
 Flutter owner-management client calling the independent Rust native engine
 through the repository's Dart FFI SDK, with one native session in a worker
 isolate so database operations do not block the Flutter UI.

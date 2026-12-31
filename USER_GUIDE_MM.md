@@ -1,4 +1,4 @@
-# ATOM DB အသုံးပြုသူ လမ်းညွှန် (0.4.1 development preview)
+# ATOM DB အသုံးပြုသူ လမ်းညွှန် (0.4.2 stable SDK)
 
 ATOM DB သည် Rust ဖြင့် ကိုယ်ပိုင်တည်ဆောက်ထားသော database engine ဖြစ်ပြီး SQLite၊ PostgreSQL၊ MySQL တို့ကို အောက်ခံအဖြစ် မသုံးပါ။ ယခုအဆင့်တွင် native raw နှင့် relational SQL၊ encrypted storage၊ backup/recovery၊ self-hosted TLS server၊ SDK နှင့် Windows Studio preview ရှိသည်။ လက်ရှိ စမ်းသပ်အောင်မြင်သည့် scope၊ လုပ်ဆောင်ဆဲ feature နှင့် OS အခြေအနေကို [CURRENT_FEATURE_MATRIX.md](CURRENT_FEATURE_MATRIX.md) တွင် ကြည့်ပါ။ မစမ်းထားသည့် platform ကို အောင်မြင်သည်ဟု မဆိုသေးပါ။
 

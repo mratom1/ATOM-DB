@@ -1,6 +1,6 @@
-# ATOM DB 0.4.1 developer-preview source (Rust and native language SDKs)
+# ATOM DB 0.4.2 stable SDK source (Rust and native language SDKs)
 
-> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+> **Published stable SDK 0.4.2** — [GitHub release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2), [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.2), [PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/). Exact tested source `616673b`; eight native targets and Chromium/Firefox offline browser packages verified. Authenticated adaptive PQ compression is explicit opt-in for new PQ-only databases; old readers reject the new format at OPEN. Server/physical-device/other browser certification is separate.
 Use rustc 1.90 or newer. No external database engine. Standard audited cryptographic and OS-integration dependency crates are used. Offline build: `cargo build --release --offline`. Include via path dependency `atomdb = { path = "../ATOM-DB" }` (not published).
 
 ```rust
@@ -21,7 +21,7 @@ Logical export/import: `atomdb::record_stream::export(&mut source, writer)` and 
 
 0.3.0: `Db::cursor()` yields ordered `Result<(u64, Vec<u8>)>` incrementally while holding the source snapshot under exclusive lock, with terminal error surfaced once. `atomdb::compact::copy_to_new(&mut db, "new.atomdb")` creates a genuinely compacted verified copy, atomically publishes only a never-existing destination, and returns source/destination bytes plus live record count. No mutation of the old file. `atomdb compact old.atomdb new.atomdb` exposes this via CLI. An existing file is rejected. Keep the old file until application-level validation and backup are complete.
 
-## Relational Rust API (introduced in 0.4.0; retained in 0.4.1)
+## Relational Rust API (introduced in 0.4.0; retained in 0.4.2)
 Use `atomdb::relational::RelDb::create(path,4096)` for v2. `transaction()` returns RelTx: `create_table(name, Schema{columns:vec![Column{name, data_type:Type::Text, nullable:false}]})`, `insert(name,Row{id,values})`, `insert_many`, `bulk_insert_sorted`, `update`, `update_many`, `delete`, `get`, `scan`, then commit or rollback. Full `RelDb::check()` returns `(tables, total_rows)`. Raw v1 `Db` API unchanged; v2 not accepted by raw API. `atomdb::sql::execute_script(&mut db, script, visitor)` streams typed `Event` values; supported subset in SQL_COMPATIBILITY.md. Typed Rust API avoids constructing SQL from user strings; prepared typed SQL is implemented.
 
 

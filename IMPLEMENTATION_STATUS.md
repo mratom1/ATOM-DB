@@ -1,5 +1,10 @@
-# Current implementation status — ATOM DB 0.4.1
+# Current implementation status — ATOM DB 0.4.2
 
+## Current 0.4.2 stable SDK (2026-12-31)
+
+Exact tested source `616673bed3e6ddccce8f06436ee3148bffd41812`, [stable release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2), 13 workflows / 36 jobs passed, 28 public assets hash/readback verified. Eight native packages, Chromium/Firefox adaptive PQ browser runtimes, six Python wheels and universal npm package published. [npm actual registry runtime](https://github.com/mratom1/ATOM-DB/actions/runs/52893842206), [PyPI actual registry runtime](https://github.com/mratom1/ATOM-DB/actions/runs/52893853402). Owner-signed Studio Windows/Linux x64 0.4.2 upgrade verified; Mac Studio unqualified. Physical mobile devices and complete server/cluster deployment remain separate.
+
+The following 0.4.1 section is a historical checkpoint, preserved without renaming.
 
 ## 0.4.1 unified product version checkpoint (source and verified published SDKs)
 

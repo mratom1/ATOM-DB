@@ -1,13 +1,15 @@
-# ATOM DB browser OPFS SDK (0.4.1 scoped candidate)
+# ATOM DB browser OPFS SDK (0.4.2 verified release)
 
-> Source candidate 0.4.2; **not published**. Existing verified releases and registry packages remain 0.4.1 until all engine/Studio/platform gates pass. Do not relabel or reuse old artifacts for this version. Authenticated adaptive PQ format is explicit opt-in; old readers reject it at OPEN.
+> **Published stable SDK 0.4.2** — [GitHub release](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2), [npm](https://www.npmjs.com/package/@mratom/atomdb/v/0.4.2), [PyPI](https://pypi.org/project/atomdb-sdk/0.4.2/). Exact tested source `616673b`; eight native targets and Chromium/Firefox offline browser packages verified. Authenticated adaptive PQ compression is explicit opt-in for new PQ-only databases; old readers reject the new format at OPEN. Server/physical-device/other browser certification is separate.
 
 Runs the independent Rust engine as an explicitly enabled `wasm32-wasip1`
 module in a dedicated browser Worker. This is not a SQLite/IndexedDB replacement
 engine; database pages are the original ATOM format, directly persisted in OPFS.
 The WASI host shim is a small pinned I/O dependency (MIT/Apache-2.0), not a DB.
 
-## Build, host and use
+## Download or build, host and use
+
+Published exact-source [Chromium](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.2/atomdb-browser-pq-0.4.2-chromium-616673b.zip) and [Firefox](https://github.com/mratom1/ATOM-DB/releases/download/sdk-0.4.2/atomdb-browser-pq-0.4.2-firefox-616673b.zip) archives passed native browser OPFS adaptive PQ runtime, owner rotation and authenticated reopen. Safari/WebKit and physical mobile browsers not verified. Extract the archive, check its SHA-256 against the release manifest, serve the runtime assets from HTTPS or localhost. Source build instructions follow.
 
 Install Rust 1.90.0, the WASI target, Node 24, Python 3 and npm. From repo root:
 
@@ -79,14 +81,14 @@ data deletes the OPFS database. No recovery promise for browser eviction.
   process memory and abnormal termination cannot promise guaranteed erasure.
 - Explicit command whitelist and flat filesystem mount; existing WAL/PITR/shard
   sidecars fail closed. No browser authenticated journal/PITR, automatic externally durable anchor custody, live fresh-DEK re-encryption or trusted server mode,
-  multi-tab parallel writers, or physical Safari/Firefox certification claimed.
+  multi-tab parallel writers, or physical mobile/Safari/WebKit certification claimed.
   Never downgrade a PQ-only database; use the separately built native PQ reactor and explicit owner key/anchor API.
 - By default omitted password means ordinary **unencrypted** native DB; pass a
   nonempty password to create/open encrypted and preserve the same mode. Wrong
   password/unencrypted open rejects an encrypted DB. Same-origin malicious scripts
   or a compromised browser can access plaintext; use trusted code and restrictive
   CSP. The original desktop/native and ordinary WASI feature builds are unchanged.
-- The earlier candidate passed Chromium and Firefox CI. This revision adds physical sentinel locking and typed persistent sessions; cross-browser verification is tracked in CI. Browser engine-specific storage,
+- The released 0.4.2 passed actual Chromium and Firefox adaptive PQ CI, including physical sentinel locking and typed persistent sessions. Browser engine-specific storage,
   process-crash semantics, quota and long-duration/large-scale tests remain
   distinct. A browser may keep a lock briefly after forced termination; do not
   bypass it. Close/reopen the browser if needed. No general certification.

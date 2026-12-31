@@ -1,4 +1,4 @@
-# ATOM DB architecture (historical foundation 0.1.0, current 0.4.1 source)
+# ATOM DB architecture (historical foundation 0.1.0, current 0.4.2 source)
 
 **Current architecture and scope:** CURRENT_FEATURE_MATRIX.md, STORAGE_FORMAT.md, SECURITY_DETAILS.md, SQL_DETAILS.md, SECURITY.md and TEST_REPORT_ENGINE.md. The foundation below records how the engine began; subsequent independently implemented layers are not absent merely because they were future work in this foundation.
 

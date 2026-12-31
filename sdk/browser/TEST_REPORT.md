@@ -1,5 +1,10 @@
 # Browser OPFS candidate verification
 
+## 0.4.2 published exact CI scope (2026-12-31)
+
+[Actual Chromium and Firefox adaptive PQ runtime](https://github.com/mratom1/ATOM-DB/actions/runs/52803102304) passed on exact release source 616673b. Both [published browser archives](https://github.com/mratom1/ATOM-DB/releases/tag/sdk-0.4.2) passed actual native OPFS mandatory PQ and adaptive format, owner rotation, six denials and exact authenticated reopen; payload bytes match. Earlier reports below retain their original scope. Safari/WebKit, physical mobile browser and full production browser deployment remain separate.
+
+
 Base source `2ca25c1242b9868b091e65ff253da5c58f4ae88f`; Rust 1.90.0;
 Chrome for Testing headless shell 159.0.8154.112; local Linux cloud host.
 
