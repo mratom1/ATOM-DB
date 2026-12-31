@@ -1,0 +1,98 @@
+name: One-shot approved ATOM DB 0.4.2 registry dispatch
+on:
+  push:
+    branches: ['ops/dispatch-atomdb-042-registries-once-20261231']
+    paths: ['.github/workflows/dispatch-atomdb-042-registries-once.yml']
+permissions: {}
+concurrency:
+  group: atomdb-042-explicit-registry-dispatch-once
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: github.repository == 'mratom1/ATOM-DB' && github.ref == 'refs/heads/ops/dispatch-atomdb-042-registries-once-20261231' && github.event.created == true && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Verify approved release and dispatch existing exact scoped registry workflows once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,json,hashlib,base64,time,urllib.request,urllib.error,urllib.parse
+          REPO='mratom1/ATOM-DB'
+          HEAD='b9be04833df74b617d7ee6d5a5da42343cc00ae2'
+          TARGET='616673bed3e6ddccce8f06436ee3148bffd41812'
+          SCOPE='core-full_studio-windows-linux'
+          MANIFEST='f7a231f1a3ce38d33b9cbd7c598c2e1cbbbfd7ebdc87b7d3d92c1c5fba98d2b9'
+          PATH='.github/workflows/dispatch-atomdb-042-registries-once.yml'
+          def require(ok,msg):
+              if not ok:raise SystemExit(msg)
+          def api(path,body=None):
+              req=urllib.request.Request('https://api.github.com/repos/'+REPO+'/'+path,data=None if body is None else json.dumps(body).encode(),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'atomdb-approved-one-shot-dispatch','Content-Type':'application/json'},method='GET' if body is None else 'POST')
+              try:
+                  with urllib.request.urlopen(req,timeout=25) as r:
+                      raw=r.read()
+                      return json.loads(raw) if raw else None
+              except urllib.error.HTTPError as e:
+                  raise SystemExit('GitHub API refused request HTTP '+str(e.code)+'; no retry or bypass')
+          def main_exact():
+              require(api('git/ref/heads/main')['object']['sha']==HEAD,'main changed; stop')
+          def git_file(name,sha):
+              d=api('contents/release/'+name+'?ref='+HEAD)
+              raw=base64.b64decode(d['content'])
+              if sha is not None:require(hashlib.sha256(raw).hexdigest()==sha,'approved manifest changed: '+name)
+              return json.loads(raw)
+          event=json.load(open(os.environ['GITHUB_EVENT_PATH']))
+          require(event['created'] is True and event['before']=='0'*40 and event['after']==os.environ['GITHUB_SHA'],'not initial exact branch creation push')
+          c=api('git/commits/'+os.environ['GITHUB_SHA'])
+          require([p['sha'] for p in c['parents']]==[HEAD],'launcher parent not exact approved main')
+          delta=api('compare/'+HEAD+'...'+os.environ['GITHUB_SHA'])
+          require(delta['status']=='ahead' and delta['ahead_by']==1 and [x['filename'] for x in delta['files']]==[PATH] and delta['files'][0]['status']=='added','launcher tree change not exact single new file')
+          main_exact()
+          m=git_file('verified-release-0.4.2.json',MANIFEST)
+          approval=git_file('release-approved-0.4.2.json',None)
+          require(m['scope']==SCOPE and m['target']==TARGET and m['studio_missing_os']==['macos'] and approval=={'project':'ATOM DB','version':'0.4.2','manifest_sha256':MANIFEST,'publish':True,'scope':SCOPE,'studio_missing_os':['macos'],'target':TARGET,'tooling_commit':m['tooling_commit']},'master approval mismatch')
+          tag=api('git/ref/tags/sdk-0.4.2')['object']
+          require(tag['type']=='commit' and tag['sha']==TARGET,'stable tag source mismatch')
+          rel=api('releases/tags/sdk-0.4.2')
+          require(rel['id']==504854575 and rel['tag_name']=='sdk-0.4.2' and not rel['draft'] and not rel['prerelease'] and rel['target_commitish']==TARGET,'stable approved GitHub release missing')
+          assets={a['name']:a for a in rel['assets']}
+          require(len(assets)==28 and assets['website-release-metadata.json']['digest']=='sha256:1ad1b90d9ae67f908d7836c2ee95b16d6f4bcb50070536aa791c135eab4691cc' and assets['RELEASE-MANIFEST.json']['digest']=='sha256:0b76ab8f36f26d053e3e5947abe5d4c9f942d290c51886260d2829cbbc1fb1a9','public release integrity metadata changed')
+          for kind,workflow_id,filename,project,key,approval_name,registry in (
+              ('npm',473873641,'npm-packages-0.4.2.json','@mratom/atomdb','node_manifest_sha256','npm-publish-approved-0.4.2.json','https://registry.npmjs.org/@mratom%2Fatomdb/0.4.2'),
+              ('python',470523043,'python-packages-0.4.2.json','atomdb-sdk','python_manifest_sha256','pypi-publish-approved-0.4.2.json','https://pypi.org/pypi/atomdb-sdk/0.4.2/json')):
+              pkg=git_file(filename,m[key]);approval=git_file(approval_name,None)
+              require(approval=={'project':project,'version':'0.4.2','manifest_sha256':m[key],'publish':True} and pkg['source']==TARGET and pkg['version']=='0.4.2','registry approval mismatch')
+              expected=[pkg['universal']] if kind=='npm' else pkg['wheels']
+              require(all(assets[e['filename']]['digest']=='sha256:'+e['sha256'] and assets[e['filename']]['state']=='uploaded' for e in expected),'stable registry distribution asset mismatch')
+              wf=api('actions/workflows/'+str(workflow_id))
+              require(wf['id']==workflow_id and wf['state']=='active' and wf['path']=='.github/workflows/'+('publish-node-registry.yml' if kind=='npm' else 'publish-python-registry.yml'),'existing trusted workflow identity changed')
+              q='actions/workflows/'+str(workflow_id)+'/runs?branch=main&event=workflow_dispatch&head_sha='+HEAD+'&per_page=100'
+              prior=api(q)['workflow_runs']
+              if prior:
+                  print(kind,'already has exact main dispatch; not duplicating',[(x['id'],x['status']) for x in prior]);continue
+              # No credential or authorization header goes to public registry.
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(registry,headers={'User-Agent':'atomdb-approved-one-shot-dispatch'}),timeout=15) as response:
+                      require(response.status==200,'unexpected registry response')
+                  print(kind,'version already public; no duplicate dispatch');continue
+              except urllib.error.HTTPError as e:
+                  require(e.code==404,'registry check denied or failed; stop')
+              main_exact()
+              # Recheck just before creating the authorized dispatch. Dispatch POST is never retried.
+              if api(q)['workflow_runs']:
+                  print(kind,'dispatch appeared concurrently; not duplicating');continue
+              result=api('actions/workflows/'+str(workflow_id)+'/dispatches',{'ref':'main','inputs':{'release_scope':SCOPE}})
+              print(kind,'GitHub accepted explicit scoped workflow dispatch', result.get('workflow_run_id') if isinstance(result,dict) else '')
+              for _ in range(8):
+                  observed=api(q)['workflow_runs']
+                  if observed:
+                      print(kind,'exact workflow run readback',[(x['id'],x['status']) for x in observed]);break
+                  time.sleep(3)
+              else:raise SystemExit(kind+' dispatch accepted but readback pending; stop without retry')
+          PY
