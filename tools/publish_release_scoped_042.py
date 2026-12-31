@@ -13,6 +13,7 @@ from prepare_node_distribution import prepare as prepare_node
 from prepare_python_distribution import prepare as prepare_python
 from qa.package_browser_042 import verify_runtime
 from release_website_metadata_scoped_042 import write_metadata
+from studio_owner_provenance_042 import verify_provenance_token,verify_public_installer
 from publish_release_042 import check_manifest as check_full_core_manifest
 SCOPE='core-full_studio-windows-linux'
 TARGET='616673bed3e6ddccce8f06436ee3148bffd41812'
@@ -20,6 +21,7 @@ RUNS={'core':52803102033,'desktop-arm':52803102172,'apple':52803102156,'android'
 SCOPE_FILES={
  'tools/publish_release_scoped_042.py','tools/release_website_metadata_scoped_042.py',
  'tools/require_release_scoped_042.py','tools/qa/test_release_scoped_042.py',
+ 'tools/studio_owner_provenance_042.py','tools/qa/test_studio_owner_provenance_042.py',
  '.github/workflows/publish-release-scoped-042.yml',
  '.github/workflows/publish-node-registry.yml','.github/workflows/publish-python-registry.yml',
  'release/RELEASE-0.4.2-SCOPED-PROCEDURE.md',
@@ -237,7 +239,15 @@ def verify_studio(m,studio_path):
         # Studio owner approval explicitly enumerates the built architectures;
         # it must have a CI artifact/library proof for every owner-verified build.
         need(set(p.get('architectures',[]))=={x['platform'] for x in proofs}==platforms,'Studio architecture proof missing')
-        for proof in proofs:verify_studio_engine(proof,m['target'],cache)
+        independent={}
+        for proof in proofs:
+            if proof.get('kind')=='owner-signed-studio-native-rebuild':
+                v=verify_provenance_token(proof,m['target'])
+                for ref in (v['engine_source'],m['target']):
+                    if ref not in cache:cache[ref]=engine_inputs(ref)
+                need(cache[v['engine_source']]==cache[m['target']],'Studio independent rebuild source inputs differ from exact release')
+                independent[proof['platform']]=v
+            else:verify_studio_engine(proof,m['target'],cache)
         r=api(f"releases/{p['release_id']}")
         need(r.get('id')==p['release_id'] and r.get('tag_name')==p['tag'] and not r.get('draft') and not r.get('prerelease'),'Studio release not stable/verified')
         actual={a['name']:a for a in r['assets']}
@@ -257,6 +267,11 @@ def verify_studio(m,studio_path):
                 need(name in actual and actual[name].get('digest')=='sha256:'+a['sha256'] and actual[name].get('state')=='uploaded','Studio asset digest missing/conflicting')
                 gh('release','download',p['tag'],'--repo',REPO,'--dir',d,'--pattern',name)
                 need(sha256(d/name)==a['sha256'],'Studio public readback digest mismatch')
+            for platform,v in independent.items():
+                need(p['owner_signed_manifest']=='studio-pro-release.manifest','incorrect independent installed manifest asset')
+                a=next(x for x in installers if x['platform']==platform)
+                need(a['filename']==v['installer']['filename'] and a['sha256']==v['installer']['sha256'] and a['bytes']==v['installer']['bytes'],'Studio installer approval/provenance mismatch')
+                verify_public_installer(v,r,d)
 def verify_consolidated_desktop(entry,target,d):
     run_artifact(entry,d)
     arch=entry['platform'].split('-')[1]
